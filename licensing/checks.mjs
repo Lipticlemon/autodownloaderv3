@@ -1,0 +1,105 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync } from 'node:fs';
+import { dirname,join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import worker,{LicenseStore} from './worker.mjs';
+const records=new Map(),devices=new Map(),attempts=new Map(),rates=new Map(),preferences=new Map();
+class Sql {
+  exec(q,...a){
+    if(q.startsWith('CREATE TABLE')||q.startsWith('CREATE INDEX'))return [];
+    if(q.startsWith('INSERT INTO licenses')){const [id,hash,label,max,days,created]=a;records.set(id,{id,key_hash:hash,label,max_devices:max,days,created_at:created,activated_at:null,expires_at:null,enabled:1,message:''});return [];}
+    if(q.startsWith('SELECT * FROM licenses WHERE key_hash='))return [...records.values()].filter(x=>x.key_hash===a[0]).map(x=>({...x}));
+    if(q.startsWith('SELECT revision,quality,names FROM license_preferences'))return preferences.has(a[0])?[{...preferences.get(a[0])}]:[];
+    if(q.startsWith('INSERT INTO license_preferences')){preferences.set(a[0],{revision:a[1],quality:a[2],names:a[3]});return [];}
+    if(q.startsWith('SELECT * FROM licenses WHERE id='))return records.has(a[0])?[{...records.get(a[0])}]:[];
+    if(q.startsWith('UPDATE licenses SET expires_at=')){records.get(a[1]).expires_at=a[0];return [];}
+    if(q.startsWith('SELECT id,activated_at FROM licenses'))return records.has(a[0])?[{id:a[0],activated_at:records.get(a[0]).activated_at}]:[];
+    if(q.startsWith('SELECT device_id FROM devices')){const x=devices.get(a[0]+'|'+a[1]);return x?[x]:[];}
+    if(q.startsWith('SELECT count(*)'))return [{total:[...devices.values()].filter(x=>x.license_id===a[0]).length}];
+    if(q.startsWith('UPDATE licenses SET activated_at')){Object.assign(records.get(a[2]),{activated_at:a[0],expires_at:a[1]});return [];}
+    if(q.startsWith('INSERT INTO devices')){const [license_id,device_id,last_ip,last_seen]=a;devices.set(license_id+'|'+device_id,{license_id,device_id,last_ip,last_seen});return [];}
+    if(q.startsWith('UPDATE licenses SET max_devices')){Object.assign(records.get(a[5]),{max_devices:a[0],enabled:a[1],message:a[2],days:a[3],expires_at:a[4]});return [];}
+    if(q.startsWith('DELETE FROM devices')){devices.delete(a[0]+'|'+a[1]);return [];}
+    if(q.startsWith('SELECT id,label,'))return [...records.values()].map(({key_hash,...other})=>({...other}));
+    if(q.startsWith('SELECT license_id,'))return [...devices.values()];
+    if(q.startsWith('SELECT attempts,started'))return attempts.has(a[0])?[{...attempts.get(a[0])}]:[];
+    if(q.startsWith('INSERT INTO login_attempts')){attempts.set(a[0],{attempts:1,started:a[1]});return [];}
+    if(q.startsWith('UPDATE login_attempts')){attempts.get(a[0]).attempts++;return [];}
+    if(q.startsWith('DELETE FROM login_attempts')){attempts.delete(a[0]);return [];}
+    if(q.startsWith('DELETE FROM validation_rates')){for(const [k,v] of rates){if(v.started<a[0])rates.delete(k);}return [];}
+    if(q.startsWith('SELECT requests,started'))return rates.has(a[0])?[{...rates.get(a[0])}]:[];
+    if(q.startsWith('INSERT INTO validation_rates')){rates.set(a[0],{requests:1,started:a[1]});return [];}
+    if(q.startsWith('UPDATE validation_rates')){rates.get(a[0]).requests++;return [];}
+    throw Error('Unexpected SQL: '+q);
+  }
+}
+const secret='test-only-super-long-random-administrator-value';
+const dbPath=join(dirname(fileURLToPath(import.meta.url)),'runs',crypto.randomUUID(),'checks.sqlite');
+const py='import json,sqlite3,sys\np=json.loads(sys.argv[1]); c=sqlite3.connect(p["db"]); c.row_factory=sqlite3.Row; r=c.execute(p["q"],p["a"]); out=[dict(x) for x in r.fetchall()] if r.description else []; c.commit(); c.close(); print(json.dumps(out))';
+class RealSql { constructor(){mkdirSync(dirname(dbPath),{recursive:true});} exec(q,...a){const p=spawnSync('python',['-c',py,JSON.stringify({db:dbPath,q,a})],{encoding:'utf8'});if(p.status!==0)throw Error(p.stderr);return JSON.parse(p.stdout);} }
+const env={ADMIN_TOKEN:secret};const store=new LicenseStore({storage:{sql:process.env.REAL_SQLITE==='1'?new RealSql():new Sql()}},env);
+env.LICENSES={idFromName:()=>1,get:()=>({fetch:(url,opts)=>store.fetch(new Request(url,opts))})};
+const origin='https://license.example';let cookie='';
+const css=await (await worker.fetch(new Request(origin+'/admin.css'),env)).text();
+assert.match(css,/\[hidden\]\s*\{\s*display\s*:\s*none\s*!important\s*\}/,'Hidden portal forms must stay hidden despite form display styles.');
+async function request(path,data={},options={}){const headers={'content-type':'application/json'};if(!options.noOrigin)headers.origin=origin;Object.assign(headers,options.headers);if(cookie&&!options.noCookie)headers.cookie=cookie;if(options.ip)headers['cf-connecting-ip']=options.ip;const response=await worker.fetch(new Request(origin+path,{method:'POST',headers,body:JSON.stringify(data)}),env);const parsed=await response.json();return {response,parsed};}
+let r=await request('/api/admin/list');assert.equal(r.response.status,401);
+r=await request('/api/admin/login',{password:secret},{noOrigin:true});assert.equal(r.response.status,403);
+r=await request('/api/admin/login',{password:secret},{headers:{origin:'https://evil.example'}});assert.equal(r.response.status,403);
+for(let i=0;i<5;i++){r=await request('/api/admin/login',{password:'wrong'},{ip:'198.51.100.1'});assert.equal(r.response.status,401);}
+r=await request('/api/admin/login',{password:secret},{ip:'198.51.100.1'});assert.equal(r.response.status,429);
+r=await request('/api/admin/login',{password:secret},{ip:'198.51.100.2'});assert.equal(r.response.status,200);
+const set=r.response.headers.get('set-cookie');assert.match(set,/HttpOnly/);assert.match(set,/Secure/);assert.match(set,/SameSite=Strict/);assert.match(set,/Max-Age=14400(?:;|$)/);cookie=set.split(';')[0];
+assert(!JSON.stringify(r.parsed).includes(secret));
+const standardCookie=cookie, realNow=Date.now;
+try {
+  Date.now=()=>realNow()+4*3600000+1000;
+  r=await request('/api/admin/list');assert.equal(r.response.status,401,'Standard sessions must expire after four hours');
+} finally { Date.now=realNow; }
+r=await request('/api/admin/login',{password:secret,remember:true},{ip:'198.51.100.3'});assert.equal(r.response.status,200);
+const rememberedSet=r.response.headers.get('set-cookie');assert.match(rememberedSet,/HttpOnly/);assert.match(rememberedSet,/Secure/);assert.match(rememberedSet,/SameSite=Strict/);assert.match(rememberedSet,/Max-Age=2592000(?:;|$)/);cookie=rememberedSet.split(';')[0];
+const rememberedCookie=cookie;
+try {
+  Date.now=()=>realNow()+5*3600000;
+  r=await request('/api/admin/list');assert.equal(r.response.status,200,'Remembered session must survive a normal four-hour expiry');
+  Date.now=()=>realNow()+30*86400000+1000;
+  r=await request('/api/admin/list');assert.equal(r.response.status,401,'Remembered sessions must expire after thirty days');
+} finally { Date.now=realNow; }
+env.ADMIN_TOKEN='different-rotated-super-long-administrator-value';r=await request('/api/admin/list');assert.equal(r.response.status,401,'Password rotation must invalidate remembered sessions');env.ADMIN_TOKEN=secret;
+cookie=rememberedCookie.slice(0,-1)+(rememberedCookie.endsWith('a')?'b':'a');r=await request('/api/admin/list');assert.equal(r.response.status,401,'Tampered remembered sessions must fail');
+cookie=standardCookie;
+r=await request('/api/admin/create',{label:'Customer',maxDevices:1,days:30});assert.equal(r.response.status,200);const {id,key}=r.parsed;assert.match(key,/^CD-[\w-]{32}$/);assert(!JSON.stringify([...store.sql.exec('SELECT * FROM licenses WHERE id=?',id)]).includes(key));
+const one='a'.repeat(64),two='b'.repeat(64);
+r=await request('/api/validate',{key,deviceId:one},{ip:'203.0.113.22'});assert.equal(r.parsed.status,'active');assert(r.parsed.expiresAt);const firstExpiry=r.parsed.expiresAt;
+const names=['One','Two','Three','Four','Five'];
+r=await request('/api/preferences',{key,deviceId:one,action:'read'});assert.equal(r.parsed.revision,0);
+r=await request('/api/preferences',{key,deviceId:one,action:'write',revision:0,quality:2,names});assert.equal(r.parsed.revision,1);
+r=await request('/api/preferences',{key,deviceId:one,action:'read'});assert.equal(r.parsed.quality,2);assert.deepEqual(r.parsed.names,names);
+r=await request('/api/preferences',{key,deviceId:one,action:'write',revision:0,quality:0,names});assert.equal(r.response.status,409);
+r=await request('/api/preferences',{key,deviceId:two,action:'read'});assert.equal(r.response.status,403);
+r=await request('/api/validate',{key,deviceId:one},{ip:'203.0.113.23'});assert.equal(r.parsed.expiresAt,firstExpiry);
+r=await request('/api/validate',{key,deviceId:two});assert.equal(r.parsed.status,'device_limit');
+r=await request('/api/admin/list');assert.equal(r.parsed.devices[0].last_ip,'203.0.113.23');assert(!JSON.stringify(r.parsed).includes(key));
+r=await request('/api/admin/remove-device',{id,deviceId:one});assert.equal(r.response.status,200);
+r=await request('/api/validate',{key,deviceId:two});assert.equal(r.parsed.status,'active');
+r=await request('/api/admin/edit',{id,enabled:false,maxDevices:1,days:30,message:'Payment expired'});assert.equal(r.response.status,200);
+r=await request('/api/preferences',{key,deviceId:two,action:'read'});assert.equal(r.response.status,403);
+r=await request('/api/validate',{key,deviceId:two});assert.equal(r.parsed.status,'revoked');assert.equal(r.parsed.message,'Payment expired');
+r=await request('/api/admin/edit',{id,enabled:true,maxDevices:2,days:30,message:''});assert.equal(r.response.status,200);
+r=await request('/api/validate',{key,deviceId:two});assert.equal(r.parsed.status,'active');
+r=await request('/api/validate',{key,deviceId:one});assert.equal(r.parsed.status,'active');
+r=await request('/api/admin/edit',{id,enabled:true,maxDevices:1,days:30,message:''});assert.equal(r.response.status,400);assert.match(r.parsed.error,/Remove devices/);
+r=await request('/api/admin/edit',{id,enabled:true,maxDevices:2,days:60,message:''});assert.equal(r.response.status,200);
+r=await request('/api/validate',{key,deviceId:one});assert(Date.parse(r.parsed.expiresAt)-Date.parse(firstExpiry)>29*86400000);
+store.sql.exec('UPDATE licenses SET expires_at=? WHERE id=?','2000-01-01T00:00:00.000Z',id);r=await request('/api/validate',{key,deviceId:two});assert.equal(r.parsed.status,'expired');
+r=await request('/api/admin/create',{label:'Unlimited',maxDevices:1,days:0});assert.equal(r.response.status,200);const unlimited=r.parsed.key;
+r=await request('/api/validate',{key:unlimited,deviceId:one});assert.equal(r.parsed.status,'active');assert.equal(r.parsed.expiresAt,null);
+r=await request('/api/preferences',{key:unlimited,deviceId:one,action:'read'});assert.equal(r.parsed.revision,0,'Each license has its own preferences');
+const fresh=await request('/api/admin/create',{label:'Concurrent',maxDevices:1,days:7});const race=await Promise.all([request('/api/validate',{key:fresh.parsed.key,deviceId:one}),request('/api/validate',{key:fresh.parsed.key,deviceId:two})]);assert.deepEqual(race.map(x=>x.parsed.status).sort(),['active','device_limit']);
+if(process.env.REAL_SQLITE!=='1'){for(let i=0;i<120;i++){r=await request('/api/validate',{key:unlimited,deviceId:one},{ip:'192.0.2.20'});assert.equal(r.parsed.status,'active');}r=await request('/api/validate',{key:unlimited,deviceId:one},{ip:'192.0.2.20'});assert.equal(r.response.status,429);}
+r=await request('/api/validate',{key:unlimited,deviceId:one},{ip:'192.0.2.21'});assert.equal(r.parsed.status,'active');
+r=await request('/api/admin/list',{}, {headers:{origin:'https://evil.example'}});assert.equal(r.response.status,403);
+const saved=cookie;const dot=cookie.lastIndexOf('.');cookie=cookie.slice(0,dot+1)+(cookie[dot+1]==='a'?'b':'a')+cookie.slice(dot+2);r=await request('/api/admin/list');assert.equal(r.response.status,401);cookie=saved;
+r=await request('/api/admin/logout');assert.match(r.response.headers.get('set-cookie'),/Max-Age=0/);
+console.log('PASS login rate limiting, secure cookie, CSRF, hashed keys, expiry, device limits/concurrency/reset, IP, revocation, unlimited keys and tamper rejection');

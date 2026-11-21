@@ -1,0 +1,14 @@
+{
+  "name": "autodownloader-workspace",
+  "private": true,
+  "version": "2.0.0",
+  "workspaces": [
+    "v2"
+  ],
+  "scripts": {
+    "dev": "npm run dev --workspace=clip-downloader-v2",
+    "build": "npm run build --workspace=clip-downloader-v2",
+    "lint": "npm run lint --workspace=clip-downloader-v2",
+    "test": "npx --yes tsx --test v2/tests/webRuntime.test.ts"
+  }
+}

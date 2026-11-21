@@ -1,0 +1,8 @@
+#define YtDlpUrl "https://github.com/yt-dlp/yt-dlp/releases/download/2026.10.26/yt-dlp.exe"
+#define YtDlpSha256 "f5389d3698ecde4ef06f4e6b1ce0294fe9ac1396228c8990b8d3416d6d177a7d"
+#define NodeUrl "https://nodejs.org/dist/v24.22.3/node-v24.22.3-win-x64.7z"
+#define NodeSha256 "e15e37b60cca7eeadad76e52515a19729c91fe7f4ed3dc3299ac66ce9dc940f7"
+#define NodeRoot "node-v24.22.3-win-x64"
+#define FfmpegUrl "https://github.com/GyanD/codexffmpeg/releases/download/9.0.2/ffmpeg-9.0.2-essentials_build.7z"
+#define FfmpegSha256 "4705843ccaaf54257c16ad90f3e952ece33c17df964ecf7bfdbb0f49c7171077"
+#define FfmpegRoot "ffmpeg-9.0.2-essentials_build"

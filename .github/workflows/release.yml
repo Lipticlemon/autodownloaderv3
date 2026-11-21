@@ -1,0 +1,85 @@
+name: Build and Release Clip Downloader
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+    inputs:
+      notes:
+        description: 'Release notes shown in the auto-updater'
+        required: true
+        default: 'Application improvements and fixes.'
+        type: string
+      deploy:
+        description: 'Sign and deploy update to Cloudflare (autodownloader-updates)'
+        required: true
+        default: true
+        type: boolean
+
+jobs:
+  build-and-release:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: powershell
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Install yt-dlp for checks
+        run: |
+          [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+          $toolsDir = Join-Path $env:RUNNER_TEMP 'tools'
+          New-Item -ItemType Directory -Force -Path $toolsDir | Out-Null
+          Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe' -OutFile (Join-Path $toolsDir 'yt-dlp.exe')
+          Add-Content -Path $env:GITHUB_PATH -Value $toolsDir
+          
+      - name: Build and run application checks
+        run: .\clip-downloader\checks\run-checks.ps1
+
+      - name: Run Cloudflare publisher checks
+        run: .\cloudflare\checks\publish-checks.ps1
+
+      - name: Obfuscate release binaries
+        run: |
+          $obfTools = Join-Path $env:RUNNER_TEMP 'obfuscar'
+          dotnet tool install --tool-path $obfTools Obfuscar.GlobalTool
+          if ($LASTEXITCODE -ne 0) { throw 'Failed to install Obfuscar.GlobalTool.' }
+          Push-Location clip-downloader
+          try {
+            & (Join-Path $obfTools 'obfuscar.console.exe') obfuscar.xml
+            if ($LASTEXITCODE -ne 0) { throw 'Obfuscar failed.' }
+            Copy-Item -Force 'bin-obfuscated\Clip Downloader.exe' 'bin\Clip Downloader.exe'
+            Copy-Item -Force 'bin-obfuscated\Clip Downloader.Updater.exe' 'bin\Clip Downloader.Updater.exe'
+            Remove-Item -Recurse -Force 'bin-obfuscated'
+          } finally {
+            Pop-Location
+          }
+          
+      - name: Upload built binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: clip-downloader-bin
+          path: clip-downloader/bin/
+
+      - name: Sign and deploy release to Cloudflare
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.deploy }}
+        env:
+          UPDATE_SIGNING_KEY_XML: ${{ secrets.UPDATE_SIGNING_KEY_XML }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          RELEASE_NOTES: ${{ inputs.notes }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:UPDATE_SIGNING_KEY_XML)) {
+            throw 'Missing GitHub Actions secret: UPDATE_SIGNING_KEY_XML'
+          }
+          if ([string]::IsNullOrWhiteSpace($env:CLOUDFLARE_API_TOKEN)) {
+            throw 'Missing GitHub Actions secret: CLOUDFLARE_API_TOKEN'
+          }
+          .\cloudflare\publish-release.ps1 -Notes $env:RELEASE_NOTES -Deploy
+
+      - name: Upload signed release package
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.deploy }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: clip-downloader-release
+          path: cloudflare/releases/

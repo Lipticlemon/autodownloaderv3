@@ -1,0 +1,15 @@
+Clip Downloader for Windows
+
+This installer sets up Clip Downloader for your Windows account. Administrator permission is not required. Choose an installation folder and an optional desktop shortcut, then select Install.
+
+Internet access is required during installation. Setup downloads verified copies of yt-dlp, FFmpeg and the Node.js runtime directly from their upstream providers, and places them privately inside Clip Downloader. It does not install them system-wide or change PATH.
+
+The app requires a valid license key and an internet connection each time it opens. Obtain a key from the app owner before starting the app.
+
+Requirements: 64-bit Windows 10 version 2004 or later, or Windows 11, with Microsoft .NET Framework 4.8. Allow about 1 GB of free space during setup for downloaded and temporary files.
+
+The app uses your Downloads\Clip Downloader folder by default. You can change the save folder from the app. Your preferences and downloaded videos are kept when you uninstall the app.
+
+This version includes application updates. Existing older copies need this installer once to enable them; future app updates can be installed from Clip Downloader. App updates keep your tools, preferences and downloaded videos.
+
+Third-party components retain their own licenses. See THIRD-PARTY-NOTICES.txt in the installation folder for their projects, source code and license information.

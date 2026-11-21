@@ -1,0 +1,24 @@
+Clip Downloader third-party components
+
+The setup program downloads these unmodified tools directly from their upstream providers after the user starts installation. They run as separate programs. No browser cookies, credentials or machine-specific settings are included in the installer.
+
+yt-dlp 2026.10.26
+Project and source: https://github.com/yt-dlp/yt-dlp
+Release: https://github.com/yt-dlp/yt-dlp/releases/tag/2026.10.26
+Licensing: https://github.com/yt-dlp/yt-dlp#license
+The project source is under the Unlicense; its Windows executable bundles additional third-party components and GPLv3+ code. See upstream licensing details and release sources for the executable's licenses. yt-dlp can update its own private copy from upstream when automatic updates are enabled.
+
+Node.js 24.22.3 LTS
+Project and source: https://nodejs.org/ and https://github.com/nodejs/node
+Release archive: https://nodejs.org/dist/v24.22.3/
+License: MIT and bundled third-party notices. The original archive's LICENSE is installed as tools\node\LICENSE.
+
+FFmpeg 9.0.2 essentials build by Gyan Doshi
+FFmpeg project/source: https://ffmpeg.org/ and https://github.com/FFmpeg/FFmpeg
+Build provider: https://www.gyan.dev/ffmpeg/builds/
+Exact build release: https://github.com/GyanD/codexffmpeg/releases/tag/9.0.2
+License: GPLv3 with third-party components. The provider's LICENSE and README are installed with the private binaries. Source and build information are linked by the provider and release. FFmpeg's legal information: https://ffmpeg.org/legal.html
+
+Only Clip Downloader's private copies are removed by its uninstaller. Your separately installed tools, preferences and downloaded videos are left in place.
+
+Pinned download URLs and SHA-256 checksums are recorded in dependencies.json.

@@ -1,0 +1,286 @@
+use crate::license::is_session_verified;
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::fs::{self, OpenOptions};
+use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
+use tauri::{AppHandle, Emitter};
+
+pub const ENGINE_MANIFEST_URL: &str = "https://autodownloader-r2.digital-world-9896a4.workers.dev/engine/latest.json";
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct DownloadRequest {
+    pub id: String,
+    pub url: String,
+    pub folder: String,
+    pub quality: String,
+    pub audio_only: bool,
+    pub playlist: bool,
+    pub file_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ProgressPayload {
+    pub id: String,
+    pub stage: String,
+    pub detail: String,
+    pub percent: Option<f64>,
+    pub output_path: Option<String>,
+}
+
+#[derive(Default)]
+pub struct ActiveDownloads {
+    pids: Arc<Mutex<HashMap<String, u32>>>,
+}
+
+impl ActiveDownloads {
+    pub fn cancel(&self, id: &str) -> bool {
+        if let Ok(mut map) = self.pids.lock() {
+            if let Some(pid) = map.remove(id) {
+                kill_process_tree(pid);
+                return true;
+            }
+        }
+        false
+    }
+}
+
+pub fn sanitize_engine_text(text: &str) -> String {
+    let url_re = Regex::new(r"(?i)https?://\S*yt[-_]?dlp\S*").unwrap();
+    let exe_re = Regex::new(r"(?i)yt[-_]?dlp\.exe").unwrap();
+    let name_re = Regex::new(r"(?i)yt[-_]?dlp").unwrap();
+    let step1 = url_re.replace_all(text, "the update server");
+    let step2 = exe_re.replace_all(&step1, "clip-engine.exe");
+    name_re.replace_all(&step2, "download engine").into_owned()
+}
+
+pub fn validate_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains('\n') || trimmed.contains('\r') || trimmed.starts_with('-') {
+        return Err("Enter a valid http:// or https:// video link.".into());
+    }
+    let parsed = reqwest::Url::parse(trimmed).map_err(|_| "Enter a valid http:// or https:// video link.".to_string())?;
+    if (parsed.scheme() != "http" && parsed.scheme() != "https") || !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("Only standard http:// and https:// links without embedded credentials are allowed.".into());
+    }
+    Ok(parsed.to_string())
+}
+
+pub fn normalize_file_name(raw: Option<&str>) -> Result<Option<String>, String> {
+    let Some(val) = raw else { return Ok(None); };
+    let trimmed = val.trim().trim_end_matches(|c| c == '.' || c == ' ');
+    if trimmed.is_empty() { return Ok(None); }
+    if trimmed.len() > 120 { return Err("File name must be 120 characters or fewer.".into()); }
+    let bad = ['<', '>', ':', '"', '/', '\\', '|', '?', '*', '\n', '\r'];
+    if trimmed.chars().any(|c| bad.contains(&c)) || trimmed == "." || trimmed == ".." {
+        return Err("File name contains characters Windows does not allow.".into());
+    }
+    let upper = trimmed.split('.').next().unwrap_or("").to_ascii_uppercase();
+    let reserved = ["CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"];
+    if reserved.contains(&upper.as_str()) {
+        return Err("That file name is reserved by Windows.".into());
+    }
+    Ok(Some(trimmed.to_string()))
+}
+
+pub fn reserve_custom_name(folder: &Path, requested: &str) -> Result<(String, Option<PathBuf>), String> {
+    if !folder.exists() {
+        fs::create_dir_all(folder).map_err(|e| format!("Could not create download folder: {e}"))?;
+    }
+    for index in 1..=10000 {
+        let candidate = if index == 1 { requested.to_string() } else { format!("{requested} ({index})") };
+        let conflict = fs::read_dir(folder)
+            .map_err(|e| e.to_string())?
+            .filter_map(|e| e.ok())
+            .any(|entry| {
+                let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+                let lower = candidate.to_ascii_lowercase();
+                name == lower || name.starts_with(&format!("{lower}."))
+            });
+        if conflict { continue; }
+        let lock_path = folder.join(format!("{candidate}.clip-reserve"));
+        match OpenOptions::new().write(true).create_new(true).open(&lock_path) {
+            Ok(_) => return Ok((candidate, Some(lock_path))),
+            Err(_) => continue,
+        }
+    }
+    Err("Too many files already use this name. Choose another file name.".into())
+}
+
+pub fn runtime_engine_path() -> PathBuf {
+    dirs::data_local_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("ClipDownloader")
+        .join("runtime")
+        .join("clip-engine.exe")
+}
+
+pub fn run_download(app: AppHandle, active: Arc<Mutex<HashMap<String, u32>>>, req: DownloadRequest) -> Result<(), String> {
+    if !is_session_verified() {
+        return Err("Activation required. Restart Clip Downloader to verify your license.".into());
+    }
+    let url = validate_url(&req.url)?;
+    let folder = PathBuf::from(&req.folder);
+    let custom = normalize_file_name(req.file_name.as_deref())?;
+    let (template, lock_path) = match custom {
+        Some(name) if !req.playlist => {
+            let (reserved, lock) = reserve_custom_name(&folder, &name)?;
+            (format!("{}.%(ext)s", reserved.replace('%', "%%")), lock)
+        }
+        Some(name) => (format!("{} - %(playlist_index)03d [%(id).80B].%(ext)s", name.replace('%', "%%")), None),
+        None => ("%(title).180B [%(id)s].%(ext)s".into(), None),
+    };
+
+    let engine = runtime_engine_path();
+    if !engine.exists() {
+        if let Some(lock) = lock_path { let _ = fs::remove_file(lock); }
+        return Err("The download engine was not found. Reinstall Clip Downloader to restore it.".into());
+    }
+
+    let mut args = vec![
+        "--ignore-config".to_string(),
+        "--no-simulate".into(),
+        "--concurrent-fragments".into(),
+        "4".into(),
+        "--newline".into(),
+        "--progress".into(),
+        "--no-color".into(),
+        "--encoding".into(),
+        "utf-8".into(),
+        "--no-mtime".into(),
+        "--windows-filenames".into(),
+        "--paths".into(),
+        req.folder.clone(),
+        "--output".into(),
+        template,
+        if req.playlist { "--yes-playlist".into() } else { "--no-playlist".into() },
+        "--progress-template".into(),
+        "download:GUI_PROGRESS|%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s".into(),
+    ];
+
+    if req.audio_only {
+        args.extend(["-x".into(), "--audio-format".into(), "mp3".into(), "--audio-quality".into(), "0".into()]);
+    } else {
+        let filter = match req.quality.as_str() {
+            "1080p" => "[height<=1080]",
+            "720p" => "[height<=720]",
+            _ => "",
+        };
+        args.extend([
+            "--format".into(),
+            format!("bv*{filter}+ba/b{filter}"),
+            "--merge-output-format".into(),
+            "mp4".into(),
+            "--remux-video".into(),
+            "mp4".into(),
+        ]);
+    }
+    args.push("--".into());
+    args.push(url);
+
+    let mut cmd = Command::new(&engine);
+    cmd.args(&args).stdout(Stdio::piped()).stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    }
+
+    let mut child = cmd.spawn().map_err(|e| {
+        if let Some(ref lock) = lock_path { let _ = fs::remove_file(lock); }
+        format!("Could not start download engine: {e}")
+    })?;
+
+    let pid = child.id();
+    if let Ok(mut map) = active.lock() { map.insert(req.id.clone(), pid); }
+
+    if let Some(stdout) = child.stdout.take() {
+        let reader = BufReader::new(stdout);
+        for line in reader.lines().map_while(Result::ok) {
+            let clean = sanitize_engine_text(&line);
+            if let Some(rest) = clean.strip_prefix("GUI_PROGRESS|") {
+                let parts: Vec<&str> = rest.split('|').collect();
+                let pct = parts.first().and_then(|p| p.trim().trim_end_matches('%').parse::<f64>().ok());
+                let detail = format!("{}  {}", parts.get(1).unwrap_or(&"").trim(), parts.get(2).unwrap_or(&"").trim()).trim().to_string();
+                let _ = app.emit("download-progress", ProgressPayload {
+                    id: req.id.clone(),
+                    stage: "Downloading".into(),
+                    detail,
+                    percent: pct,
+                    output_path: None,
+                });
+            } else {
+                let _ = app.emit("download-log", serde_json::json!({ "id": req.id, "line": clean }));
+            }
+        }
+    }
+
+    let status = child.wait().map_err(|e| e.to_string())?;
+    if let Ok(mut map) = active.lock() { map.remove(&req.id); }
+    if let Some(lock) = lock_path { let _ = fs::remove_file(lock); }
+
+    if status.success() {
+        let _ = app.emit("download-progress", ProgressPayload {
+            id: req.id.clone(),
+            stage: "Completed".into(),
+            detail: "Saved to download folder.".into(),
+            percent: Some(100.0),
+            output_path: Some(req.folder),
+        });
+        Ok(())
+    } else {
+        Err("Download failed. Open Details for more information.".into())
+    }
+}
+
+fn kill_process_tree(pid: u32) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let _ = Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .creation_flags(0x08000000)
+            .output();
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = pid;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitizes_yt_dlp_strings_and_urls() {
+        let cleaned = sanitize_engine_text("ERROR: yt-dlp.exe failed at https://github.com/yt-dlp/yt-dlp/releases");
+        assert!(!cleaned.to_ascii_lowercase().contains("yt-dlp"));
+        assert!(cleaned.contains("clip-engine.exe"));
+        assert!(cleaned.contains("the update server"));
+    }
+
+    #[test]
+    fn rejects_unsafe_urls_and_reserved_names() {
+        assert!(validate_url("file:///C:/Windows/win.ini").is_err());
+        assert!(validate_url("--exec calc.exe").is_err());
+        assert!(validate_url("https://example.com/watch?v=1").is_ok());
+        assert!(normalize_file_name(Some("CON")).is_err());
+        assert!(normalize_file_name(Some("my clip")).unwrap().as_deref() == Some("my clip"));
+    }
+
+    #[test]
+    fn atomic_reservation_prevents_concurrent_collision() {
+        let dir = std::env::temp_dir().join(format!("clip-v2-res-{}", uuid::Uuid::new_v4().simple()));
+        let (first, lock1) = reserve_custom_name(&dir, "clip").unwrap();
+        let (second, lock2) = reserve_custom_name(&dir, "clip").unwrap();
+        assert_eq!(first, "clip");
+        assert_eq!(second, "clip (2)");
+        if let Some(p) = lock1 { let _ = fs::remove_file(p); }
+        if let Some(p) = lock2 { let _ = fs::remove_file(p); }
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

@@ -1,0 +1,43 @@
+# User data and machine-specific diagnostics
+**/settings.json
+**/license.dat
+**/license.dat.*.tmp
+**/startup-backup.json
+**/installer-smoke-current.json
+**/*.log
+**/*.dpapi
+**/*-runs/
+**/runs/
+**/test-output/
+**/cancel-output/
+# Generated binaries and build tools
+**/bin/
+**/dist/
+**/tools/
+**/cache/
+**/*.exe
+**/*.dll
+**/*.pdb
+**/preview*.png
+# Media is excluded except the synthetic integration fixture
+*.mp4
+*.mp3
+*.webm
+*.part
+!clip-downloader/checks/fixture.mp4
+# Deliberately published distributable
+!downloads/*.exe
+# Synthetic inputs for the documented concurrency reproduction
+!docs/audit-repros/first.mp4
+!docs/audit-repros/second.mp4
+# Local release verification outputs
+/app-update-preview.png
+/live-update-smoke/
+/live-update-result.json
+/live-smoke.ps1
+/installer-smoke/
+/production-backup/
+/bootstrap-result.json
+/license-live-check.ps1
+/licensing/runs/
+/licensing/admin-ui.txt

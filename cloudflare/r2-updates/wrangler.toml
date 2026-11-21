@@ -1,0 +1,7 @@
+name = "autodownloader-r2"
+main = "worker.mjs"
+compatibility_date = "2026-11-15"
+
+[[r2_buckets]]
+binding = "RELEASES"
+bucket_name = "autodownloader"

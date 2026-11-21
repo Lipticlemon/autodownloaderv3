@@ -1,0 +1,44 @@
+name: Test and Deploy Licensing Worker
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'licensing/**'
+      - '.github/workflows/licensing.yml'
+  workflow_dispatch:
+    inputs:
+      deploy:
+        description: 'Deploy licensing Worker to Cloudflare (retains ADMIN_TOKEN and LICENSES Durable Object)'
+        required: true
+        default: true
+        type: boolean
+
+jobs:
+  licensing:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Build admin UI and run licensing checks
+        run: |
+          node licensing/build-admin.mjs
+          node licensing/checks.mjs
+
+      - name: Deploy licensing Worker to Cloudflare
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.deploy }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: '9896a4c0c345223437f41149b497c25e'
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
+            echo "Missing GitHub Actions secret: CLOUDFLARE_API_TOKEN" >&2
+            exit 1
+          fi
+          npx --yes wrangler deploy --config licensing/wrangler.toml --keep-vars

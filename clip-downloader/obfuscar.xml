@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Obfuscator>
+  <Var name="InPath" value="bin" />
+  <Var name="OutPath" value="bin-obfuscated" />
+  <Var name="KeepPublicApi" value="false" />
+  <Var name="HidePrivateApi" value="true" />
+  <Var name="RenameProperties" value="true" />
+  <Var name="RenameEvents" value="true" />
+  <Var name="RenameFields" value="true" />
+  <Var name="ReuseNames" value="true" />
+  <Var name="UseUnicodeNames" value="true" />
+  <Var name="HideStrings" value="true" />
+  <Var name="OptimizeMethods" value="true" />
+  <Var name="SuppressIldasm" value="true" />
+  <AssemblySearchPath path="C:\Windows\Microsoft.NET\Framework64\v4.0.30319" />
+  <Module file="$(InPath)\Clip Downloader.exe">
+    <SkipType name="ClipDownloader.AppUpdateConfig" skipProperties="true" skipMethods="true" skipFields="true" skipStringHiding="true" />
+    <SkipType name="ClipDownloader.AppSettings" skipProperties="true" skipMethods="true" skipFields="true" />
+    <SkipType name="ClipDownloader.UpdateJob" skipProperties="true" skipMethods="true" skipFields="true" />
+    <SkipType name="ClipDownloader.AppRelease" skipProperties="true" skipMethods="true" skipFields="true" />
+    <SkipType rx="^&lt;&gt;f__AnonymousType.*$" skipProperties="true" skipMethods="true" skipFields="true" />
+  </Module>
+  <Module file="$(InPath)\Clip Downloader.Updater.exe">
+    <SkipType name="ClipDownloader.AppUpdateConfig" skipProperties="true" skipMethods="true" skipFields="true" skipStringHiding="true" />
+    <SkipType name="ClipDownloader.AppSettings" skipProperties="true" skipMethods="true" skipFields="true" />
+    <SkipType name="ClipDownloader.UpdateJob" skipProperties="true" skipMethods="true" skipFields="true" />
+    <SkipType name="ClipDownloader.AppRelease" skipProperties="true" skipMethods="true" skipFields="true" />
+    <SkipType rx="^&lt;&gt;f__AnonymousType.*$" skipProperties="true" skipMethods="true" skipFields="true" />
+  </Module>
+</Obfuscator>

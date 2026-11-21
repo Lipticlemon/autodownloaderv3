@@ -1,0 +1,5 @@
+{
+  "name": "Clip Downloader",
+  "description": "Paste a video link, choose quality, optionally set a file name, and download clips without terminal commands.",
+  "requestFramePermissions": []
+}
