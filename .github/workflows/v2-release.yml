@@ -104,9 +104,17 @@ jobs:
               throw 'Missing GitHub Actions secret: TAURI_SIGNING_PRIVATE_KEY is required when deploy=true.'
             }
             Write-Host 'TAURI_SIGNING_PRIVATE_KEY not set — building unsigned NSIS installer for CI verification.'
-            npx --yes @tauri-apps/cli@^2.2.0 build --config '{"bundle":{"createUpdaterArtifacts":false}}'
+            $overridePath = Join-Path (Get-Location) 'src-tauri/tauri.unsigned.json'
+            Set-Content -Path $overridePath -Value '{"bundle":{"createUpdaterArtifacts":false}}' -Encoding utf8NoBOM
+            try {
+              npx --yes @tauri-apps/cli@^2.2.0 build --config $overridePath
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            } finally {
+              Remove-Item -Force -ErrorAction SilentlyContinue $overridePath
+            }
           } else {
             npx --yes @tauri-apps/cli@^2.2.0 build
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
 
       - name: Upload v2 build artifacts
