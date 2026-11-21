@@ -120,7 +120,7 @@ mod tests {
         assert_eq!(fallback.folder_slots.len(), 5);
         assert_eq!(fallback.theme, "dark");
 
-        fs::write(&file, r#"{"DownloadFolder":"D:\Clips","QualityIndex":1,"SelectedFolderSlot":2,"FolderSlotNames":["A","B","C","D","E"]}"#).unwrap();
+        fs::write(&file, r#"{"DownloadFolder":"D:\\Clips","QualityIndex":1,"SelectedFolderSlot":2,"FolderSlotNames":["A","B","C","D","E"]}"#).unwrap();
         let migrated = load_or_migrate(&file);
         assert_eq!(migrated.download_folder, r"D:\Clips");
         assert_eq!(migrated.quality_index, 1);

@@ -33,7 +33,7 @@ pub struct ProgressPayload {
 
 #[derive(Default)]
 pub struct ActiveDownloads {
-    pids: Arc<Mutex<HashMap<String, u32>>>,
+    pub pids: Arc<Mutex<HashMap<String, u32>>>,
 }
 
 impl ActiveDownloads {
