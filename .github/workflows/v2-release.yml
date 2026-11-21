@@ -33,13 +33,16 @@ jobs:
 
       - name: Setup Rust stable
         uses: dtolnay/rust-toolchain@stable
+
       - name: Strip UTF-8 BOM from tauri.conf.json
         run: node -e "const fs = require('fs'); const p = 'v2/src-tauri/tauri.conf.json'; const s = fs.readFileSync(p, 'utf8').replace(/^\uFEFF/, ''); JSON.parse(s); fs.writeFileSync(p, s, 'utf8');"
+
       - name: Ensure Tauri app icons exist
         shell: powershell
         run: |
-          New-Item -ItemType Directory -Force -Path "v2/src-tauri/icons" | Out-Null
-          if (-not (Test-Path "v2/src-tauri/icons/icon.ico")) {
+          $iconsDir = Join-Path (Get-Location) "v2/src-tauri/icons"
+          New-Item -ItemType Directory -Force -Path $iconsDir | Out-Null
+          if (-not (Test-Path (Join-Path $iconsDir "icon.ico"))) {
             Add-Type -AssemblyName System.Drawing
             $bmp = New-Object System.Drawing.Bitmap(256, 256)
             $g = [System.Drawing.Graphics]::FromImage($bmp)
@@ -52,13 +55,21 @@ jobs:
             $g.DrawLine($pen, 176, 132, 128, 180)
             $g.DrawLine($pen, 68, 204, 188, 204)
             $g.Dispose()
+
+            function Save-ResizedPng($source, [int]$size, [string]$destPath) {
+              $resized = New-Object System.Drawing.Bitmap($source, $size, $size)
+              $resized.Save($destPath, [System.Drawing.Imaging.ImageFormat]::Png)
+              $resized.Dispose()
+            }
+
             $ms = New-Object System.IO.MemoryStream
             $bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
             $png = $ms.ToArray()
-            [IO.File]::WriteAllBytes("v2/src-tauri/icons/icon.png", $png)
-            [IO.File]::WriteAllBytes("v2/src-tauri/icons/128x128@2x.png", $png)
-            [IO.File]::WriteAllBytes("v2/src-tauri/icons/128x128.png", $png)
-            [IO.File]::WriteAllBytes("v2/src-tauri/icons/32x32.png", $png)
+            [IO.File]::WriteAllBytes((Join-Path $iconsDir "icon.png"), $png)
+            [IO.File]::WriteAllBytes((Join-Path $iconsDir "128x128@2x.png"), $png)
+            Save-ResizedPng $bmp 128 (Join-Path $iconsDir "128x128.png")
+            Save-ResizedPng $bmp 32 (Join-Path $iconsDir "32x32.png")
+
             $ico = New-Object System.IO.MemoryStream
             $bw = New-Object System.IO.BinaryWriter($ico)
             $bw.Write([uint16]0); $bw.Write([uint16]1); $bw.Write([uint16]1)
@@ -66,13 +77,9 @@ jobs:
             $bw.Write([uint16]1); $bw.Write([uint16]32)
             $bw.Write([uint32]$png.Length); $bw.Write([uint32]22)
             $bw.Write($png); $bw.Flush()
-            [IO.File]::WriteAllBytes("v2/src-tauri/icons/icon.ico", $ico.ToArray())
+            [IO.File]::WriteAllBytes((Join-Path $iconsDir "icon.ico"), $ico.ToArray())
             $bmp.Dispose()
           }
-
-      - name: Run Rust unit tests
-        working-directory: v2/src-tauri
-        run: cargo test
 
       - name: Install frontend dependencies and build
         working-directory: v2
@@ -80,12 +87,27 @@ jobs:
           npm install
           npm run build
 
+      - name: Run Rust unit tests
+        working-directory: v2/src-tauri
+        run: cargo test
+
       - name: Build Tauri v2 Windows installer and updater bundle
         working-directory: v2
+        shell: pwsh
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: npx tauri build
+          SHOULD_DEPLOY: ${{ github.event_name == 'workflow_dispatch' && inputs.deploy }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)) {
+            if ($env:SHOULD_DEPLOY -eq 'true') {
+              throw 'Missing GitHub Actions secret: TAURI_SIGNING_PRIVATE_KEY is required when deploy=true.'
+            }
+            Write-Host 'TAURI_SIGNING_PRIVATE_KEY not set — building unsigned NSIS installer for CI verification.'
+            npx --yes @tauri-apps/cli@^2.2.0 build --config '{"bundle":{"createUpdaterArtifacts":false}}'
+          } else {
+            npx --yes @tauri-apps/cli@^2.2.0 build
+          }
 
       - name: Upload v2 build artifacts
         uses: actions/upload-artifact@v4
@@ -102,11 +124,13 @@ jobs:
           RELEASE_NOTES: ${{ inputs.notes }}
         run: |
           $nsisDir = 'v2/src-tauri/target/release/bundle/nsis'
-          $zip = Get-ChildItem -Path $nsisDir -Filter '*.nsis.zip' | Select-Object -First 1
-          $sig = Get-ChildItem -Path $nsisDir -Filter '*.nsis.zip.sig' | Select-Object -First 1
-          if (-not $zip -or -not $sig) { throw 'Signed Tauri updater artifacts (.nsis.zip and .sig) not found.' }
-          $pkgName = $zip.Name
-          npx --yes wrangler r2 object put "autodownloader/v2/packages/$pkgName" --file $zip.FullName --remote
+          $sig = Get-ChildItem -Path $nsisDir -Filter '*.sig' | Select-Object -First 1
+          if (-not $sig) { throw 'Signed Tauri updater signature (.sig) not found.' }
+          $payloadPath = $sig.FullName -replace '\.sig$', ''
+          if (-not (Test-Path $payloadPath)) { throw "Updater payload not found at $payloadPath" }
+          $payload = Get-Item $payloadPath
+          $pkgName = $payload.Name
+          npx --yes wrangler r2 object put "autodownloader/v2/packages/$pkgName" --file $payload.FullName --remote
           $conf = Get-Content 'v2/src-tauri/tauri.conf.json' -Raw | ConvertFrom-Json
           $manifest = @{
             version = $conf.version
