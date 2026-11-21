@@ -137,8 +137,12 @@ jobs:
           $payloadPath = $sig.FullName -replace '\.sig$', ''
           if (-not (Test-Path $payloadPath)) { throw "Updater payload not found at $payloadPath" }
           $payload = Get-Item $payloadPath
-          $pkgName = $payload.Name
+          $pkgName = ($payload.Name -replace '[^A-Za-z0-9._-]+', '-').Trim('-')
+          if ($pkgName -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$') {
+            throw "Sanitized package name '$pkgName' is invalid for autodownloader-r2."
+          }
           npx --yes wrangler r2 object put "autodownloader/v2/packages/$pkgName" --file $payload.FullName --remote
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $conf = Get-Content 'v2/src-tauri/tauri.conf.json' -Raw | ConvertFrom-Json
           $manifest = @{
             version = $conf.version

@@ -1,6 +1,6 @@
 import './styles.css';
 import { api, AppSettings } from './api';
-import { escapeHtml } from './webRuntime';
+import { escapeHtml, shouldRunAutoUpdateCheck } from './webRuntime';
 
 const PLATFORMS = [
   { name: 'All', color: '#6c52e8' },
@@ -21,6 +21,8 @@ let currentJobId: string | null = null;
 let audioOnlyChecked = false;
 let playlistChecked = false;
 let listenersBound = false;
+let autoUpdateCheckedThisSession = false;
+let checkingUpdates = false;
 
 let progressState = {
   stage: 'Ready when you are',
@@ -208,9 +210,14 @@ function renderMain() {
         </div>
         <div class="progress-track"><div id="progressFill" class="progress-fill" style="width:${Math.min(100, Math.max(0, progressState.percent))}%"></div></div>
         <div id="detailText" class="subtitle">${escapeHtml(progressState.detail)}</div>
-        <div style="margin-top:10px;display:flex;justify-content:space-between;">
+        <div style="margin-top:10px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
           <button id="toggleLogs" class="btn" aria-expanded="${showLogs ? 'true' : 'false'}">${showLogs ? 'Hide details' : 'Show details'}</button>
-          <button id="updateBtn" class="btn">Check app updates</button>
+          <div style="display:flex;align-items:center;gap:12px;">
+            <label style="display:flex;gap:6px;align-items:center;font-size:13px;cursor:pointer;">
+              <input id="autoUpdateAppChk" type="checkbox" ${settings.AutoUpdateApp ? 'checked' : ''} /> Auto-update app
+            </label>
+            <button id="updateBtn" class="btn">Check app updates</button>
+          </div>
         </div>
         ${showLogs ? `<div id="consoleBox" class="console">${escapedLogs || 'No engine output yet.'}</div>` : ''}
       </div>
@@ -292,24 +299,13 @@ function renderMain() {
     renderMain();
   };
 
-  (document.getElementById('updateBtn') as HTMLButtonElement).onclick = async () => {
-    progressState.stage = 'Checking for updates...';
-    updateProgressDOM();
-    try {
-      const update = await api.checkAppUpdates();
-      if (update) {
-        progressState.stage = `Installing v${update.version}...`;
-        updateProgressDOM();
-        await update.downloadAndInstall();
-      } else {
-        progressState.stage = 'You are up to date';
-        updateProgressDOM();
-      }
-    } catch (err) {
-      progressState.stage = 'Update check failed';
-      progressState.detail = err instanceof Error ? err.message : String(err);
-      updateProgressDOM();
-    }
+  (document.getElementById('autoUpdateAppChk') as HTMLInputElement).onchange = async (e) => {
+    settings.AutoUpdateApp = (e.target as HTMLInputElement).checked;
+    await api.saveSettings(settings);
+  };
+
+  (document.getElementById('updateBtn') as HTMLButtonElement).onclick = () => {
+    void runAppUpdateCheck(false);
   };
 
   (document.getElementById('downloadBtn') as HTMLButtonElement).onclick = async () => {
@@ -357,6 +353,37 @@ function renderMain() {
   };
 }
 
+async function runAppUpdateCheck(isBackground: boolean) {
+  if (checkingUpdates) return;
+  if (isBackground && currentJobId) return;
+  checkingUpdates = true;
+  if (!isBackground) {
+    progressState.stage = 'Checking for updates...';
+    updateProgressDOM();
+  }
+  try {
+    const update = await api.checkAppUpdates();
+    if (update) {
+      if (isBackground && currentJobId) return;
+      progressState.stage = `Installing v${update.version}...`;
+      progressState.detail = 'Downloading and installing signed app update...';
+      updateProgressDOM();
+      await update.downloadAndInstall();
+    } else if (!isBackground) {
+      progressState.stage = 'You are up to date';
+      updateProgressDOM();
+    }
+  } catch (err) {
+    if (!isBackground) {
+      progressState.stage = 'Update check failed';
+      progressState.detail = err instanceof Error ? err.message : String(err);
+      updateProgressDOM();
+    }
+  } finally {
+    checkingUpdates = false;
+  }
+}
+
 async function startMain() {
   settings = await api.loadSettings();
   if (!listenersBound) {
@@ -380,6 +407,10 @@ async function startMain() {
     });
   }
   renderMain();
+  if (shouldRunAutoUpdateCheck(settings, autoUpdateCheckedThisSession)) {
+    autoUpdateCheckedThisSession = true;
+    void runAppUpdateCheck(true);
+  }
 }
 
 (async () => {

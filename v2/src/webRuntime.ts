@@ -182,6 +182,21 @@ export function normalizeSettings(input: Partial<AppSettings> | null | undefined
   return s;
 }
 
+export function shouldRunAutoUpdateCheck(
+  settings: Pick<AppSettings, 'AutoUpdateApp'>,
+  alreadyCheckedThisSession: boolean
+): boolean {
+  return Boolean(settings.AutoUpdateApp) && !alreadyCheckedThisSession;
+}
+
+export function sanitizeR2PackageName(fileName: string): string {
+  const cleaned = fileName.replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '');
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(cleaned)) {
+    throw new Error(`Package name "${fileName}" cannot be sanitized for R2.`);
+  }
+  return cleaned;
+}
+
 const SETTINGS_STORAGE_KEY = 'clip_downloader_v2_settings';
 const LICENSE_STORAGE_KEY = 'clip_downloader_v2_license';
 

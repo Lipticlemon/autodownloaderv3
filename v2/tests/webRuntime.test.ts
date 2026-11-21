@@ -5,6 +5,8 @@ import {
   normalizeFileName,
   normalizeSettings,
   sanitizeEngineText,
+  sanitizeR2PackageName,
+  shouldRunAutoUpdateCheck,
   validateLicenseKeyFormat,
   validateUrl,
 } from '../src/webRuntime';
@@ -65,4 +67,18 @@ test('validateLicenseKeyFormat checks empty and CD- prefix format', () => {
 
 test('escapeHtml escapes special HTML characters', () => {
   assert.equal(escapeHtml('<script>"a"&\'b\'</script>'), '&lt;script&gt;&quot;a&quot;&amp;&#39;b&#39;&lt;/script&gt;');
+});
+
+test('shouldRunAutoUpdateCheck only runs once per session when AutoUpdateApp is enabled', () => {
+  assert.equal(shouldRunAutoUpdateCheck({ AutoUpdateApp: true }, false), true);
+  assert.equal(shouldRunAutoUpdateCheck({ AutoUpdateApp: true }, true), false);
+  assert.equal(shouldRunAutoUpdateCheck({ AutoUpdateApp: false }, false), false);
+});
+
+test('sanitizeR2PackageName converts spaces to hyphens to match R2 SAFE_SEGMENT', () => {
+  assert.equal(
+    sanitizeR2PackageName('Clip Downloader_2.0.0_x64-setup.exe'),
+    'Clip-Downloader_2.0.0_x64-setup.exe'
+  );
+  assert.throws(() => sanitizeR2PackageName('   '), /cannot be sanitized/);
 });
