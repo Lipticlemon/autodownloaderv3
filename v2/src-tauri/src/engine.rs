@@ -1,4 +1,5 @@
 use crate::license::is_session_verified;
+use obfstr::{obfstr, obfstring};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -9,7 +10,10 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter};
 
-pub const ENGINE_MANIFEST_URL: &str = "https://autodownloader-r2.digital-world-9896a4.workers.dev/engine/latest.json";
+#[allow(dead_code)]
+pub fn engine_manifest_url() -> String {
+    obfstring!("https://autodownloader-r2.digital-world-9896a4.workers.dev/engine/latest.json")
+}
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct DownloadRequest {
@@ -49,12 +53,12 @@ impl ActiveDownloads {
 }
 
 pub fn sanitize_engine_text(text: &str) -> String {
-    let url_re = Regex::new(r"(?i)https?://\S*yt[-_]?dlp\S*").unwrap();
-    let exe_re = Regex::new(r"(?i)yt[-_]?dlp\.exe").unwrap();
-    let name_re = Regex::new(r"(?i)yt[-_]?dlp").unwrap();
-    let step1 = url_re.replace_all(text, "the update server");
-    let step2 = exe_re.replace_all(&step1, "clip-engine.exe");
-    name_re.replace_all(&step2, "download engine").into_owned()
+    let url_re = Regex::new(obfstr!("(?i)https?://\\S*yt[-_]?dlp\\S*")).unwrap();
+    let exe_re = Regex::new(obfstr!("(?i)yt[-_]?dlp\\.exe")).unwrap();
+    let name_re = Regex::new(obfstr!("(?i)yt[-_]?dlp")).unwrap();
+    let step1 = url_re.replace_all(text, obfstr!("the update server"));
+    let step2 = exe_re.replace_all(&step1, obfstr!("clip-engine.exe"));
+    name_re.replace_all(&step2, obfstr!("download engine")).into_owned()
 }
 
 pub fn validate_url(raw: &str) -> Result<String, String> {
@@ -113,9 +117,9 @@ pub fn reserve_custom_name(folder: &Path, requested: &str) -> Result<(String, Op
 pub fn runtime_engine_path() -> PathBuf {
     dirs::data_local_dir()
         .unwrap_or_else(|| PathBuf::from("."))
-        .join("ClipDownloader")
-        .join("runtime")
-        .join("clip-engine.exe")
+        .join(obfstr!("ClipDownloader"))
+        .join(obfstr!("runtime"))
+        .join(obfstr!("clip-engine.exe"))
 }
 
 pub fn run_download(app: AppHandle, active: Arc<Mutex<HashMap<String, u32>>>, req: DownloadRequest) -> Result<(), String> {
@@ -141,40 +145,50 @@ pub fn run_download(app: AppHandle, active: Arc<Mutex<HashMap<String, u32>>>, re
     }
 
     let mut args = vec![
-        "--ignore-config".to_string(),
-        "--no-simulate".into(),
-        "--concurrent-fragments".into(),
+        obfstring!("--ignore-config"),
+        obfstring!("--no-simulate"),
+        obfstring!("--concurrent-fragments"),
         "4".into(),
-        "--newline".into(),
-        "--progress".into(),
-        "--no-color".into(),
-        "--encoding".into(),
+        obfstring!("--newline"),
+        obfstring!("--progress"),
+        obfstring!("--no-color"),
+        obfstring!("--encoding"),
         "utf-8".into(),
-        "--no-mtime".into(),
-        "--windows-filenames".into(),
-        "--paths".into(),
+        obfstring!("--no-mtime"),
+        obfstring!("--windows-filenames"),
+        obfstring!("--paths"),
         req.folder.clone(),
-        "--output".into(),
+        obfstring!("--output"),
         template,
-        if req.playlist { "--yes-playlist".into() } else { "--no-playlist".into() },
-        "--progress-template".into(),
-        "download:GUI_PROGRESS|%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s".into(),
+        if req.playlist {
+            obfstring!("--yes-playlist")
+        } else {
+            obfstring!("--no-playlist")
+        },
+        obfstring!("--progress-template"),
+        obfstring!("download:GUI_PROGRESS|%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s"),
     ];
 
     if req.audio_only {
-        args.extend(["-x".into(), "--audio-format".into(), "mp3".into(), "--audio-quality".into(), "0".into()]);
+        args.extend([
+            "-x".into(),
+            obfstring!("--audio-format"),
+            "mp3".into(),
+            obfstring!("--audio-quality"),
+            "0".into(),
+        ]);
     } else {
         let filter = match req.quality.as_str() {
-            "1080p" => "[height<=1080]",
-            "720p" => "[height<=720]",
-            _ => "",
+            "1080p" => obfstring!("[height<=1080]"),
+            "720p" => obfstring!("[height<=720]"),
+            _ => String::new(),
         };
         args.extend([
-            "--format".into(),
+            obfstring!("--format"),
             format!("bv*{filter}+ba/b{filter}"),
-            "--merge-output-format".into(),
+            obfstring!("--merge-output-format"),
             "mp4".into(),
-            "--remux-video".into(),
+            obfstring!("--remux-video"),
             "mp4".into(),
         ]);
     }

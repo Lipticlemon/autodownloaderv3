@@ -1,5 +1,6 @@
-// Deploy with a single SQLite-backed Durable Object binding named LICENSES and
-// a high-entropy secret_text binding named ADMIN_TOKEN. Never commit the token.
+// Deploy with a single SQLite-backed Durable Object binding named LICENSES,
+// a high-entropy secret_text binding named ADMIN_TOKEN, and an optional Ed25519
+// PKCS#8 base64 secret_text binding named LICENSE_SIGNING_PRIVATE_KEY. Never commit secrets.
 const enc = new TextEncoder();
 const json = (value, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' } });
 const fail = (message, status = 400) => json({ error: message }, status);
@@ -20,12 +21,16 @@ async function authenticated(token, secret) {
 }
 function b64(bytes){return btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');}
 function unb64(s){return Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0));}
+function stdB64(bytes){return btoa(String.fromCharCode(...new Uint8Array(bytes)));}
+function fromStdB64(s){return Uint8Array.from(atob(s),c=>c.charCodeAt(0));}
 async function sessionKey(secret){return crypto.subtle.importKey('raw',enc.encode(secret),{name:'HMAC',hash:'SHA-256'},false,['sign','verify']);}
 const SESSION_SECONDS=4*3600, REMEMBER_SECONDS=30*86400;
 async function newSession(secret,seconds){const value=String(Date.now()+seconds*1000)+'.'+b64(crypto.getRandomValues(new Uint8Array(24)));return value+'.'+b64(await crypto.subtle.sign('HMAC',await sessionKey(secret),enc.encode(value)));}
 async function validSession(request,secret){if(typeof secret!=='string'||secret.length<32)return false;const match=(request.headers.get('cookie')||'').match(/(?:^|;\s*)clip_admin=([^;]+)/);if(!match)return false;const parts=match[1].split('.');if(parts.length!==3||!/^\d{13}$/.test(parts[0])||!/^[A-Za-z0-9_-]{32}$/.test(parts[1])||!/^[A-Za-z0-9_-]{43}$/.test(parts[2]))return false;const expires=Number(parts[0]);if(expires<=Date.now()||expires>Date.now()+REMEMBER_SECONDS*1000)return false;try{return await crypto.subtle.verify('HMAC',await sessionKey(secret),unb64(parts[2]),enc.encode(parts[0]+'.'+parts[1]));}catch{return false;}}
 function validKey(key){return typeof key==='string'&&/^CD-[A-Za-z0-9_-]{32}$/.test(key);}
 function validDevice(id){return typeof id==='string'&&/^[a-f0-9]{64}$/.test(id);}
+function validNonce(nonce){return typeof nonce==='string'&&/^[a-f0-9]{16,64}$/i.test(nonce);}
+async function signLicenseProof(privateKeyB64,{nonce,deviceId,expiresAt}){if(typeof privateKeyB64!=='string'||!privateKeyB64.trim()||!validNonce(nonce))return null;const cleaned=privateKeyB64.replace(/-----BEGIN [^-]+-----|-----END [^-]+-----|\s+/g,'');const key=await crypto.subtle.importKey('pkcs8',fromStdB64(cleaned),{name:'Ed25519'},false,['sign']);const issuedAt=Math.floor(Date.now()/1000);const canonical=`clip-license-v2|${nonce}|${deviceId}|active|${expiresAt||''}|${issuedAt}`;const sig=await crypto.subtle.sign('Ed25519',key,enc.encode(canonical));return {nonce,issuedAt,signature:stdB64(sig)};}
 function randomKey(){const b=crypto.getRandomValues(new Uint8Array(24)); return 'CD-'+btoa(String.fromCharCode(...b)).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');}
 function safeMessage(value){return typeof value==='string'&&value.length<=400&&!/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(value);}
 
@@ -56,8 +61,9 @@ export default {async fetch(request,env){
   }
   if(route==='/api/validate'||route==='/api/preferences'){
     if(!validKey(data.key)||!validDevice(data.deviceId)) return json({status:'invalid',message:'Invalid license key or device.',expiresAt:null});
+    if(route==='/api/validate' && data.nonce!==undefined && data.nonce!==null && !validNonce(data.nonce)) return fail('Invalid nonce.');
     if(route==='/api/preferences' && (!['read','write'].includes(data.action) || (data.action==='write' && (!Number.isInteger(data.revision)||data.revision<0||!Number.isInteger(data.quality)||data.quality<0||data.quality>2||!Array.isArray(data.names)||data.names.length!==5||!data.names.every(n=>typeof n==='string'&&n.trim().length>=1&&n.length<=40&&!/[\u0000-\u001f\u007f]/.test(n)))))) return fail('Invalid preferences.');
-    const ip=(request.headers.get('cf-connecting-ip')||'').slice(0,64);data={hash:await digest(data.key),deviceId:data.deviceId,ip,ipHash:await digest(ip||'unknown'),action:data.action,revision:data.revision,quality:data.quality,names:data.names};
+    const ip=(request.headers.get('cf-connecting-ip')||'').slice(0,64);data={hash:await digest(data.key),deviceId:data.deviceId,nonce:route==='/api/validate'&&validNonce(data.nonce)?data.nonce:null,ip,ipHash:await digest(ip||'unknown'),action:data.action,revision:data.revision,quality:data.quality,names:data.names};
   } else if(route==='/api/admin/create') {
     if(!Number.isInteger(data.maxDevices)||data.maxDevices<1||data.maxDevices>10000||!Number.isInteger(data.days)||data.days<0||data.days>36500||typeof data.label!=='string'||data.label.length>120) return fail('Enter a label, 1–10000 devices and 0–36500 days.');
     const key=randomKey(); data={hash:await digest(key),label:data.label.trim(),maxDevices:data.maxDevices,days:data.days,key};
@@ -113,7 +119,12 @@ export class LicenseStore {
       const expires=row.expires_at||(row.days===0?null:new Date(Date.now()+row.days*86400000).toISOString());
       if(!row.activated_at) sql.exec('UPDATE licenses SET activated_at=?,expires_at=? WHERE id=?',now,expires,row.id);
       sql.exec('INSERT INTO devices (license_id,device_id,last_ip,last_seen) VALUES (?,?,?,?) ON CONFLICT(license_id,device_id) DO UPDATE SET last_ip=excluded.last_ip,last_seen=excluded.last_seen',row.id,data.deviceId,data.ip,now);
-      return json({status:'active',message:'License active.',expiresAt:expires});
+      const response={status:'active',message:'License active.',expiresAt:expires};
+      if(data.nonce&&this.env.LICENSE_SIGNING_PRIVATE_KEY){
+        const proof=await signLicenseProof(this.env.LICENSE_SIGNING_PRIVATE_KEY,{nonce:data.nonce,deviceId:data.deviceId,expiresAt:expires});
+        if(proof) response.proof=proof;
+      }
+      return json(response);
     }
     if(route==='/api/admin/create'){
       const id='L-'+crypto.randomUUID();sql.exec('INSERT INTO licenses (id,key_hash,label,max_devices,days,created_at) VALUES (?,?,?,?,?,?)',id,data.hash,data.label,data.maxDevices,data.days,now);

@@ -102,4 +102,34 @@ r=await request('/api/validate',{key:unlimited,deviceId:one},{ip:'192.0.2.21'});
 r=await request('/api/admin/list',{}, {headers:{origin:'https://evil.example'}});assert.equal(r.response.status,403);
 const saved=cookie;const dot=cookie.lastIndexOf('.');cookie=cookie.slice(0,dot+1)+(cookie[dot+1]==='a'?'b':'a')+cookie.slice(dot+2);r=await request('/api/admin/list');assert.equal(r.response.status,401);cookie=saved;
 r=await request('/api/admin/logout');assert.match(r.response.headers.get('set-cookie'),/Max-Age=0/);
-console.log('PASS login rate limiting, secure cookie, CSRF, hashed keys, expiry, device limits/concurrency/reset, IP, revocation, unlimited keys and tamper rejection');
+// Ed25519 challenge-response proof tests (Upgrade 2)
+const keyPair=await crypto.subtle.generateKey('Ed25519',true,['sign','verify']);
+const pkcs8=new Uint8Array(await crypto.subtle.exportKey('pkcs8',keyPair.privateKey));
+const rawPub=new Uint8Array(await crypto.subtle.exportKey('raw',keyPair.publicKey));
+assert.equal(rawPub.length,32,'Ed25519 raw public key must be 32 bytes');
+env.LICENSE_SIGNING_PRIVATE_KEY=btoa(String.fromCharCode(...pkcs8));
+const nonce='0123456789abcdef0123456789abcdef';
+r=await request('/api/validate',{key:unlimited,deviceId:one,nonce},{ip:'192.0.2.22'});
+assert.equal(r.response.status,200);
+assert.equal(r.parsed.status,'active');
+assert.ok(r.parsed.proof,'Signed proof must be returned when nonce and signing key are present');
+assert.equal(r.parsed.proof.nonce,nonce);
+assert.equal(typeof r.parsed.proof.issuedAt,'number');
+const canonical=`clip-license-v2|${nonce}|${one}|active||${r.parsed.proof.issuedAt}`;
+const sigBytes=Uint8Array.from(atob(r.parsed.proof.signature),c=>c.charCodeAt(0));
+assert.equal(sigBytes.length,64,'Ed25519 signature must be 64 bytes');
+const pubVerifyKey=await crypto.subtle.importKey('raw',rawPub,{name:'Ed25519'},false,['verify']);
+const validSig=await crypto.subtle.verify('Ed25519',pubVerifyKey,sigBytes,new TextEncoder().encode(canonical));
+assert.equal(validSig,true,'Ed25519 proof signature must verify against canonical payload');
+// Reject forged/tampered payload
+const badSig=await crypto.subtle.verify('Ed25519',pubVerifyKey,sigBytes,new TextEncoder().encode(canonical.replace(one,two)));
+assert.equal(badSig,false,'Signature must not verify for a different deviceId');
+// Backwards compatibility: v1 request without nonce succeeds without proof
+r=await request('/api/validate',{key:unlimited,deviceId:one},{ip:'192.0.2.23'});
+assert.equal(r.parsed.status,'active');
+assert.equal(r.parsed.proof,undefined,'Requests without nonce must remain backwards-compatible');
+// Invalid nonce format (e.g. pipe injection) rejected with 400
+r=await request('/api/validate',{key:unlimited,deviceId:one,nonce:'bad|nonce|injection'},{ip:'192.0.2.24'});
+assert.equal(r.response.status,400);
+delete env.LICENSE_SIGNING_PRIVATE_KEY;
+console.log('PASS login rate limiting, secure cookie, CSRF, hashed keys, expiry, device limits/concurrency/reset, IP, revocation, unlimited keys, Ed25519 challenge-response proofs and tamper rejection');

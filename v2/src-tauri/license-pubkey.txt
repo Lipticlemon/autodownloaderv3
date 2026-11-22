@@ -1,0 +1,11 @@
+# Clip Downloader v2 — Pinned Ed25519 License Verification Public Key
+#
+# To enable strict cryptographic license proof verification:
+#   1. Run `node licensing/generate-signing-key.mjs` on your computer.
+#   2. Save the PRIVATE key as Cloudflare Worker secret `LICENSE_SIGNING_PRIVATE_KEY`
+#      on `autodownloader-license` and deploy the Licensing Worker.
+#   3. Paste the 44-character base64 PUBLIC key on a single line below this comment,
+#      bump v2 version (e.g. 2.0.1), and release v2.
+#
+# Leave blank (comments only) while migrating; once a public key is pasted here,
+# v2 will strictly reject any unsigned or forged license server response.

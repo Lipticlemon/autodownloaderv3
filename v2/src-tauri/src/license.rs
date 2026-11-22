@@ -1,10 +1,15 @@
+use base64::Engine;
+use ed25519_dalek::{Signature, VerifyingKey};
+use obfstr::{obfstr, obfstring};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const LICENSE_ENDPOINT: &str = "https://autodownloader-license.digital-world-9896a4.workers.dev/api/validate";
+const MAX_PROOF_SKEW_SECS: i64 = 300;
+const EMBEDDED_PUBKEY_RAW: &str = include_str!("../license-pubkey.txt");
 
 static SESSION: Mutex<Option<SessionState>> = Mutex::new(None);
 
@@ -24,19 +29,103 @@ pub struct LicenseStatus {
     pub expires_at: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LicenseProof {
+    pub nonce: String,
+    pub issued_at: i64,
+    pub signature: String,
+}
+
+pub fn license_endpoint() -> String {
+    obfstring!("https://autodownloader-license.digital-world-9896a4.workers.dev/api/validate")
+}
+
+pub fn parse_pinned_pubkey(raw: &str) -> Option<&str> {
+    raw.lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty() && !line.starts_with('#'))
+}
+
+pub fn pinned_public_key_b64() -> Option<&'static str> {
+    parse_pinned_pubkey(EMBEDDED_PUBKEY_RAW)
+}
+
+pub fn canonical_proof_message(
+    nonce: &str,
+    device_id: &str,
+    expires_at: Option<&str>,
+    issued_at: i64,
+) -> String {
+    let domain = obfstring!("clip-license-v2");
+    let exp = expires_at.unwrap_or("");
+    format!("{domain}|{nonce}|{device_id}|active|{exp}|{issued_at}")
+}
+
+pub fn verify_license_proof(
+    pubkey_b64: &str,
+    expected_nonce: &str,
+    expected_device_id: &str,
+    expires_at: Option<&str>,
+    proof: &LicenseProof,
+    now_secs: i64,
+) -> Result<(), String> {
+    if proof.nonce != expected_nonce {
+        return Err("License response nonce mismatch.".into());
+    }
+    if (now_secs - proof.issued_at).abs() > MAX_PROOF_SKEW_SECS {
+        return Err("License response timestamp expired. Check your system clock and try again.".into());
+    }
+    let pk_bytes = base64::engine::general_purpose::STANDARD
+        .decode(pubkey_b64.trim())
+        .map_err(|_| "Invalid embedded verification key.".to_string())?;
+    let pk_arr: [u8; 32] = pk_bytes
+        .try_into()
+        .map_err(|_| "Invalid embedded verification key length.".to_string())?;
+    let verifying_key = VerifyingKey::from_bytes(&pk_arr)
+        .map_err(|_| "Malformed embedded verification key.".to_string())?;
+
+    let sig_bytes = base64::engine::general_purpose::STANDARD
+        .decode(proof.signature.trim())
+        .map_err(|_| "Invalid license signature encoding.".to_string())?;
+    let sig_arr: [u8; 64] = sig_bytes
+        .try_into()
+        .map_err(|_| "Invalid license signature length.".to_string())?;
+    let signature = Signature::from_bytes(&sig_arr);
+
+    let msg = canonical_proof_message(expected_nonce, expected_device_id, expires_at, proof.issued_at);
+    verifying_key
+        .verify_strict(msg.as_bytes(), &signature)
+        .map_err(|_| "License verification signature failed.".to_string())
+}
+
 pub fn license_path() -> PathBuf {
     dirs::data_local_dir()
         .unwrap_or_else(|| PathBuf::from("."))
-        .join("Clip Downloader")
-        .join("license.dat")
+        .join(obfstr!("Clip Downloader"))
+        .join(obfstr!("license.dat"))
 }
 
 pub fn is_session_verified() -> bool {
-    SESSION.lock().ok().and_then(|g| g.as_ref().map(|s| s.proof.len() == 64)).unwrap_or(false)
+    SESSION
+        .lock()
+        .ok()
+        .and_then(|g| {
+            g.as_ref().map(|s| {
+                let mut hasher = Sha256::new();
+                hasher.update(s.salt);
+                hasher.update(format!("{}|{}", s.key, s.device_id).as_bytes());
+                s.proof.len() == 64 && hex::encode(hasher.finalize()) == s.proof
+            })
+        })
+        .unwrap_or(false)
 }
 
 pub fn current_credentials() -> Option<(String, String)> {
-    SESSION.lock().ok().and_then(|g| g.as_ref().map(|s| (s.key.clone(), s.device_id.clone())))
+    SESSION
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().map(|s| (s.key.clone(), s.device_id.clone())))
 }
 
 fn mark_verified(key: &str, device_id: &str) {
@@ -56,35 +145,59 @@ fn mark_verified(key: &str, device_id: &str) {
 }
 
 pub fn device_id() -> String {
-    let raw = read_machine_guid().unwrap_or_else(|| "fallback-device".into());
+    let raw = read_machine_guid().unwrap_or_else(|| obfstring!("fallback-device"));
+    let prefix = obfstring!("ClipDownloader-Device-v1|");
     let mut hasher = Sha256::new();
-    hasher.update(format!("ClipDownloader-Device-v1|{}", raw).as_bytes());
+    hasher.update(format!("{prefix}{raw}").as_bytes());
     hex::encode(hasher.finalize())
 }
 
 #[cfg(windows)]
 fn read_machine_guid() -> Option<String> {
     use std::ptr;
-    use windows_sys::Win32::System::Registry::{RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY};
-    let subkey: Vec<u16> = "SOFTWARE\\Microsoft\\Cryptography\0".encode_utf16().collect();
-    let value: Vec<u16> = "MachineGuid\0".encode_utf16().collect();
+    use windows_sys::Win32::System::Registry::{
+        RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_LOCAL_MACHINE, KEY_READ,
+        KEY_WOW64_64KEY,
+    };
+    let subkey: Vec<u16> = obfstr!("SOFTWARE\\Microsoft\\Cryptography\0")
+        .encode_utf16()
+        .collect();
+    let value: Vec<u16> = obfstr!("MachineGuid\0").encode_utf16().collect();
     let mut hkey: HKEY = ptr::null_mut();
     unsafe {
-        if RegOpenKeyExW(HKEY_LOCAL_MACHINE, subkey.as_ptr(), 0, KEY_READ | KEY_WOW64_64KEY, &mut hkey) != 0 {
+        if RegOpenKeyExW(
+            HKEY_LOCAL_MACHINE,
+            subkey.as_ptr(),
+            0,
+            KEY_READ | KEY_WOW64_64KEY,
+            &mut hkey,
+        ) != 0
+        {
             return None;
         }
         let mut buf = [0u16; 128];
         let mut size = (buf.len() * 2) as u32;
-        let rc = RegQueryValueExW(hkey, value.as_ptr(), ptr::null(), ptr::null_mut(), buf.as_mut_ptr() as *mut u8, &mut size);
+        let rc = RegQueryValueExW(
+            hkey,
+            value.as_ptr(),
+            ptr::null(),
+            ptr::null_mut(),
+            buf.as_mut_ptr() as *mut u8,
+            &mut size,
+        );
         RegCloseKey(hkey);
-        if rc != 0 { return None; }
+        if rc != 0 {
+            return None;
+        }
         let len = (size as usize / 2).saturating_sub(1);
         Some(String::from_utf16_lossy(&buf[..len]).trim().to_string())
     }
 }
 
 #[cfg(not(windows))]
-fn read_machine_guid() -> Option<String> { Some("non-windows-test-guid".into()) }
+fn read_machine_guid() -> Option<String> {
+    Some("non-windows-test-guid".into())
+}
 
 #[cfg(windows)]
 pub fn save_key_dpapi(key: &str) -> Result<(), String> {
@@ -92,12 +205,29 @@ pub fn save_key_dpapi(key: &str) -> Result<(), String> {
     use windows_sys::Win32::Foundation::LocalFree;
     use windows_sys::Win32::Security::Cryptography::{CryptProtectData, CRYPT_INTEGER_BLOB};
     let path = license_path();
-    if let Some(parent) = path.parent() { fs::create_dir_all(parent).map_err(|e| e.to_string())?; }
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
     let mut bytes = key.trim().as_bytes().to_vec();
-    let input = CRYPT_INTEGER_BLOB { cbData: bytes.len() as u32, pbData: bytes.as_mut_ptr() };
-    let mut output = CRYPT_INTEGER_BLOB { cbData: 0, pbData: ptr::null_mut() };
+    let input = CRYPT_INTEGER_BLOB {
+        cbData: bytes.len() as u32,
+        pbData: bytes.as_mut_ptr(),
+    };
+    let mut output = CRYPT_INTEGER_BLOB {
+        cbData: 0,
+        pbData: ptr::null_mut(),
+    };
     unsafe {
-        if CryptProtectData(&input, ptr::null(), ptr::null(), ptr::null(), ptr::null(), 0, &mut output) == 0 {
+        if CryptProtectData(
+            &input,
+            ptr::null(),
+            ptr::null(),
+            ptr::null(),
+            ptr::null(),
+            0,
+            &mut output,
+        ) == 0
+        {
             return Err("Could not protect license key on this computer.".into());
         }
         let protected = std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec();
@@ -109,7 +239,9 @@ pub fn save_key_dpapi(key: &str) -> Result<(), String> {
 #[cfg(not(windows))]
 pub fn save_key_dpapi(key: &str) -> Result<(), String> {
     let path = license_path();
-    if let Some(parent) = path.parent() { fs::create_dir_all(parent).map_err(|e| e.to_string())?; }
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
     fs::write(path, key.trim()).map_err(|e| e.to_string())
 }
 
@@ -119,21 +251,49 @@ pub fn load_key_dpapi() -> Option<String> {
     use windows_sys::Win32::Foundation::LocalFree;
     use windows_sys::Win32::Security::Cryptography::{CryptUnprotectData, CRYPT_INTEGER_BLOB};
     let mut protected = fs::read(license_path()).ok()?;
-    let input = CRYPT_INTEGER_BLOB { cbData: protected.len() as u32, pbData: protected.as_mut_ptr() };
-    let mut output = CRYPT_INTEGER_BLOB { cbData: 0, pbData: ptr::null_mut() };
+    let input = CRYPT_INTEGER_BLOB {
+        cbData: protected.len() as u32,
+        pbData: protected.as_mut_ptr(),
+    };
+    let mut output = CRYPT_INTEGER_BLOB {
+        cbData: 0,
+        pbData: ptr::null_mut(),
+    };
     unsafe {
-        if CryptUnprotectData(&input, ptr::null_mut(), ptr::null(), ptr::null(), ptr::null(), 0, &mut output) == 0 {
+        if CryptUnprotectData(
+            &input,
+            ptr::null_mut(),
+            ptr::null(),
+            ptr::null(),
+            ptr::null(),
+            0,
+            &mut output,
+        ) == 0
+        {
             return None;
         }
         let plain = std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec();
         LocalFree(output.pbData as _);
-        String::from_utf8(plain).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+        String::from_utf8(plain)
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
     }
 }
 
 #[cfg(not(windows))]
 pub fn load_key_dpapi() -> Option<String> {
-    fs::read_to_string(license_path()).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+    fs::read_to_string(license_path())
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+fn current_unix_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
 }
 
 pub async fn validate_online(key: &str) -> Result<LicenseStatus, String> {
@@ -142,31 +302,77 @@ pub async fn validate_online(key: &str) -> Result<LicenseStatus, String> {
         return Err("Enter your license key to continue.".into());
     }
     let dev = device_id();
+    let nonce = uuid::Uuid::new_v4().simple().to_string();
+    let endpoint = license_endpoint();
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(15))
         .build()
         .map_err(|e| e.to_string())?;
     let resp = client
-        .post(LICENSE_ENDPOINT)
-        .json(&serde_json::json!({ "key": trimmed, "deviceId": dev }))
+        .post(&endpoint)
+        .json(&serde_json::json!({ "key": trimmed, "deviceId": dev, "nonce": nonce }))
         .send()
         .await
-        .map_err(|_| "Could not verify your license. Check your internet connection and try again.".to_string())?;
-    let body: serde_json::Value = resp.json().await.map_err(|_| "Unreadable license server response.".to_string())?;
-    let status = body.get("status").and_then(|v| v.as_str()).unwrap_or("invalid").to_string();
-    let message = body.get("message").and_then(|v| v.as_str()).unwrap_or("").to_string();
-    let expires_at = body.get("expiresAt").and_then(|v| v.as_str()).map(|s| s.to_string());
+        .map_err(|_| {
+            "Could not verify your license. Check your internet connection and try again."
+                .to_string()
+        })?;
+    let body: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|_| "Unreadable license server response.".to_string())?;
+    let status = body
+        .get("status")
+        .and_then(|v| v.as_str())
+        .unwrap_or("invalid")
+        .to_string();
+    let message = body
+        .get("message")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let expires_at = body
+        .get("expiresAt")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
     let active = status == "active";
     if active {
+        if let Some(pubkey_b64) = pinned_public_key_b64() {
+            let proof_val = body.get("proof").cloned().ok_or_else(|| {
+                "License server response is missing cryptographic proof.".to_string()
+            })?;
+            let proof: LicenseProof = serde_json::from_value(proof_val)
+                .map_err(|_| "Malformed license verification proof.".to_string())?;
+            verify_license_proof(
+                pubkey_b64,
+                &nonce,
+                &dev,
+                expires_at.as_deref(),
+                &proof,
+                current_unix_secs(),
+            )?;
+        } else if let Some(proof_val) = body.get("proof").cloned() {
+            let proof: LicenseProof = serde_json::from_value(proof_val)
+                .map_err(|_| "Malformed license verification proof.".to_string())?;
+            if proof.nonce != nonce {
+                return Err("License response nonce mismatch.".into());
+            }
+        }
         save_key_dpapi(trimmed)?;
         mark_verified(trimmed, &dev);
     }
-    Ok(LicenseStatus { active, status, message, expires_at })
+    Ok(LicenseStatus {
+        active,
+        status,
+        message,
+        expires_at,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ed25519_dalek::{Signer, SigningKey};
 
     #[test]
     fn device_id_is_64_hex_chars_and_session_proof_works() {
@@ -175,5 +381,60 @@ mod tests {
         assert!(!is_session_verified());
         mark_verified("CD-TEST-KEY", &id);
         assert!(is_session_verified());
+    }
+
+    #[test]
+    fn parses_pinned_pubkey_ignoring_comments() {
+        assert_eq!(parse_pinned_pubkey("# comment only\n  \n"), None);
+        assert_eq!(
+            parse_pinned_pubkey("# header\n\n  ABCD1234==  \n"),
+            Some("ABCD1234==")
+        );
+    }
+
+    #[test]
+    fn verifies_ed25519_license_proof_and_rejects_tampering() {
+        let signing_key = SigningKey::from_bytes(&[7u8; 32]);
+        let pubkey_b64 = base64::engine::general_purpose::STANDARD
+            .encode(signing_key.verifying_key().to_bytes());
+        let nonce = "0123456789abcdef0123456789abcdef";
+        let dev = "a".repeat(64);
+        let expires = Some("2027-01-01T00:00:00.000Z");
+        let issued_at: i64 = 1_760_000_000;
+
+        let msg = canonical_proof_message(nonce, &dev, expires, issued_at);
+        let sig = signing_key.sign(msg.as_bytes());
+        let sig_b64 = base64::engine::general_purpose::STANDARD.encode(sig.to_bytes());
+
+        let valid_proof = LicenseProof {
+            nonce: nonce.to_string(),
+            issued_at,
+            signature: sig_b64,
+        };
+
+        assert!(verify_license_proof(&pubkey_b64, nonce, &dev, expires, &valid_proof, issued_at + 5).is_ok());
+
+        // Wrong nonce rejected
+        assert!(verify_license_proof(&pubkey_b64, "fedcba9876543210fedcba9876543210", &dev, expires, &valid_proof, issued_at + 5).is_err());
+
+        // Wrong device ID rejected
+        let other_dev = "b".repeat(64);
+        assert!(verify_license_proof(&pubkey_b64, nonce, &other_dev, expires, &valid_proof, issued_at + 5).is_err());
+
+        // Tampered expiry rejected
+        assert!(verify_license_proof(&pubkey_b64, nonce, &dev, None, &valid_proof, issued_at + 5).is_err());
+
+        // Stale timestamp (>300s skew) rejected
+        assert!(verify_license_proof(&pubkey_b64, nonce, &dev, expires, &valid_proof, issued_at + 301).is_err());
+
+        // Tampered signature rejected
+        let mut bad_sig_bytes = sig.to_bytes();
+        bad_sig_bytes[0] ^= 0xff;
+        let bad_proof = LicenseProof {
+            nonce: nonce.to_string(),
+            issued_at,
+            signature: base64::engine::general_purpose::STANDARD.encode(bad_sig_bytes),
+        };
+        assert!(verify_license_proof(&pubkey_b64, nonce, &dev, expires, &bad_proof, issued_at + 5).is_err());
     }
 }

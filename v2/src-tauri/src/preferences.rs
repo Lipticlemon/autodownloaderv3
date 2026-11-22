@@ -1,7 +1,10 @@
 use crate::license::current_credentials;
+use obfstr::obfstring;
 use serde::{Deserialize, Serialize};
 
-const PREFS_ENDPOINT: &str = "https://autodownloader-license.digital-world-9896a4.workers.dev/api/preferences";
+fn prefs_endpoint() -> String {
+    obfstring!("https://autodownloader-license.digital-world-9896a4.workers.dev/api/preferences")
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CloudPreferences {
@@ -12,6 +15,7 @@ pub struct CloudPreferences {
 
 pub async fn sync_preferences(local: &CloudPreferences, write_local: bool) -> Result<CloudPreferences, String> {
     let (key, device_id) = current_credentials().ok_or_else(|| "License session not verified.".to_string())?;
+    let endpoint = prefs_endpoint();
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(12))
         .build()
@@ -30,11 +34,11 @@ pub async fn sync_preferences(local: &CloudPreferences, write_local: bool) -> Re
         serde_json::json!({ "key": key, "deviceId": device_id, "action": "read" })
     };
 
-    let resp = client.post(PREFS_ENDPOINT).json(&payload).send().await.map_err(|e| e.to_string())?;
+    let resp = client.post(&endpoint).json(&payload).send().await.map_err(|e| e.to_string())?;
     if resp.status().as_u16() == 409 {
         // Optimistic concurrency conflict: pull latest from server
         let pull = client
-            .post(PREFS_ENDPOINT)
+            .post(&endpoint)
             .json(&serde_json::json!({ "key": key, "deviceId": device_id, "action": "read" }))
             .send()
             .await
