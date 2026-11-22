@@ -21,12 +21,57 @@ struct SessionState {
     device_id: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResetRequestInfo {
+    pub id: String,
+    pub status: String,
+    pub reason: String,
+    #[serde(default)]
+    pub admin_note: String,
+    pub created_at: String,
+    #[serde(default)]
+    pub resolved_at: Option<String>,
+    #[serde(default)]
+    pub notified: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LicenseDetails {
+    #[serde(default)]
+    pub active: bool,
+    pub status: String,
+    #[serde(default)]
+    pub days: u32,
+    #[serde(default)]
+    pub max_devices: u32,
+    #[serde(default)]
+    pub active_devices: u32,
+    #[serde(default)]
+    pub activated_at: Option<String>,
+    #[serde(default)]
+    pub expires_at: Option<String>,
+    #[serde(default)]
+    pub reset_request: Option<ResetRequestInfo>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LicenseStatus {
     pub active: bool,
     pub status: String,
     pub message: String,
     pub expires_at: Option<String>,
+    #[serde(default)]
+    pub days: Option<u32>,
+    #[serde(default)]
+    pub max_devices: Option<u32>,
+    #[serde(default)]
+    pub active_devices: Option<u32>,
+    #[serde(default)]
+    pub activated_at: Option<String>,
+    #[serde(default)]
+    pub reset_request: Option<ResetRequestInfo>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -39,6 +84,14 @@ pub struct LicenseProof {
 
 pub fn license_endpoint() -> String {
     obfstring!("https://autodownloader-license.digital-world-9896a4.workers.dev/api/validate")
+}
+
+pub fn license_info_endpoint() -> String {
+    obfstring!("https://autodownloader-license.digital-world-9896a4.workers.dev/api/license-info")
+}
+
+pub fn reset_request_endpoint() -> String {
+    obfstring!("https://autodownloader-license.digital-world-9896a4.workers.dev/api/reset-request")
 }
 
 pub fn parse_pinned_pubkey(raw: &str) -> Option<&str> {
@@ -361,12 +414,141 @@ pub async fn validate_online(key: &str) -> Result<LicenseStatus, String> {
         save_key_dpapi(trimmed)?;
         mark_verified(trimmed, &dev);
     }
+    let days = body
+        .get("days")
+        .and_then(|v| v.as_u64())
+        .and_then(|n| u32::try_from(n).ok());
+    let max_devices = body
+        .get("maxDevices")
+        .and_then(|v| v.as_u64())
+        .and_then(|n| u32::try_from(n).ok());
+    let active_devices = body
+        .get("activeDevices")
+        .and_then(|v| v.as_u64())
+        .and_then(|n| u32::try_from(n).ok());
+    let activated_at = body
+        .get("activatedAt")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+    let reset_request = body
+        .get("resetRequest")
+        .filter(|v| !v.is_null())
+        .cloned()
+        .and_then(|v| serde_json::from_value::<ResetRequestInfo>(v).ok());
     Ok(LicenseStatus {
         active,
         status,
         message,
         expires_at,
+        days,
+        max_devices,
+        active_devices,
+        activated_at,
+        reset_request,
     })
+}
+
+pub fn parse_license_details(body: &serde_json::Value) -> Result<LicenseDetails, String> {
+    let mut details: LicenseDetails = serde_json::from_value(body.clone())
+        .map_err(|_| "Unreadable license details response.".to_string())?;
+    details.active = details.status == "active";
+    Ok(details)
+}
+
+pub fn validate_reset_reason_text(reason: &str) -> Result<String, String> {
+    let trimmed = reason.trim();
+    let len = trimmed.chars().count();
+    if !(5..=500).contains(&len) {
+        return Err("Please enter a reason between 5 and 500 characters.".into());
+    }
+    if trimmed
+        .chars()
+        .any(|c| (c < '\x20' && c != '\n' && c != '\r' && c != '\t') || c == '\x7f')
+    {
+        return Err("Your reason contains unsupported control characters.".into());
+    }
+    Ok(trimmed.to_string())
+}
+
+pub async fn fetch_license_details(ack_reset_id: Option<&str>) -> Result<LicenseDetails, String> {
+    let (key, dev) =
+        current_credentials().ok_or_else(|| "License session is not active.".to_string())?;
+    let endpoint = license_info_endpoint();
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let mut payload = serde_json::json!({
+        "key": key,
+        "deviceId": dev,
+    });
+    if let Some(ack_id) = ack_reset_id.map(str::trim).filter(|s| !s.is_empty()) {
+        payload["ackResetId"] = serde_json::Value::String(ack_id.to_string());
+    }
+    let resp = client
+        .post(&endpoint)
+        .json(&payload)
+        .send()
+        .await
+        .map_err(|_| {
+            "Could not reach the license server. Check your internet connection and try again."
+                .to_string()
+        })?;
+    let ok = resp.status().is_success();
+    let body: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|_| "Unreadable license server response.".to_string())?;
+    if !ok {
+        let msg = body
+            .get("error")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Could not load license details.");
+        return Err(msg.to_string());
+    }
+    parse_license_details(&body)
+}
+
+pub async fn submit_device_reset(reason: &str) -> Result<ResetRequestInfo, String> {
+    let clean_reason = validate_reset_reason_text(reason)?;
+    let (key, dev) =
+        current_credentials().ok_or_else(|| "License session is not active.".to_string())?;
+    let endpoint = reset_request_endpoint();
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let resp = client
+        .post(&endpoint)
+        .json(&serde_json::json!({
+            "key": key,
+            "deviceId": dev,
+            "reason": clean_reason,
+        }))
+        .send()
+        .await
+        .map_err(|_| {
+            "Could not reach the license server. Check your internet connection and try again."
+                .to_string()
+        })?;
+    let ok = resp.status().is_success();
+    let body: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|_| "Unreadable license server response.".to_string())?;
+    if !ok {
+        let msg = body
+            .get("error")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Could not submit device reset request.");
+        return Err(msg.to_string());
+    }
+    let req_val = body
+        .get("resetRequest")
+        .cloned()
+        .ok_or_else(|| "License server returned an incomplete reset response.".to_string())?;
+    serde_json::from_value::<ResetRequestInfo>(req_val)
+        .map_err(|_| "Unreadable device reset response.".to_string())
 }
 
 #[cfg(test)]
@@ -448,5 +630,46 @@ mod tests {
             .try_into()
             .expect("pinned public key must decode to 32 bytes");
         assert!(VerifyingKey::from_bytes(&pk_arr).is_ok());
+    }
+
+    #[test]
+    fn parses_license_details_and_reset_request_payload() {
+        let payload = serde_json::json!({
+            "status": "active",
+            "days": 30,
+            "maxDevices": 2,
+            "activeDevices": 1,
+            "activatedAt": "2026-11-01T10:00:00.000Z",
+            "expiresAt": "2026-12-01T10:00:00.000Z",
+            "resetRequest": {
+                "id": "R-00000000-0000-0000-0000-000000000001",
+                "status": "approved",
+                "reason": "Moving to my new laptop",
+                "adminNote": "All set!",
+                "createdAt": "2026-11-15T12:00:00.000Z",
+                "resolvedAt": "2026-11-15T13:00:00.000Z",
+                "notified": false
+            }
+        });
+        let parsed = parse_license_details(&payload).expect("payload should parse");
+        assert!(parsed.active);
+        assert_eq!(parsed.days, 30);
+        assert_eq!(parsed.max_devices, 2);
+        assert_eq!(parsed.active_devices, 1);
+        let req = parsed.reset_request.expect("reset request should exist");
+        assert_eq!(req.status, "approved");
+        assert_eq!(req.admin_note, "All set!");
+        assert!(!req.notified);
+    }
+
+    #[test]
+    fn validates_reset_reason_bounds_and_control_chars() {
+        assert!(validate_reset_reason_text("hi").is_err());
+        assert!(validate_reset_reason_text(&"a".repeat(501)).is_err());
+        assert!(validate_reset_reason_text("bad\x00reason").is_err());
+        assert_eq!(
+            validate_reset_reason_text("  Upgrading to a new Windows PC  ").unwrap(),
+            "Upgrading to a new Windows PC"
+        );
     }
 }

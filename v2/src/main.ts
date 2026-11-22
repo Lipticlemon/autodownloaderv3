@@ -1,6 +1,7 @@
 import './styles.css';
-import { api, AppSettings } from './api';
-import { escapeHtml, shouldRunAutoUpdateCheck } from './webRuntime';
+import { api, AppSettings, LicenseDetails, LicenseStatus } from './api';
+import { openLicenseModal } from './licenseModal';
+import { escapeHtml, hasUnreadResetNotification, shouldRunAutoUpdateCheck } from './webRuntime';
 
 const PLATFORMS = [
   { name: 'All', color: '#6c52e8' },
@@ -23,6 +24,8 @@ let playlistChecked = false;
 let listenersBound = false;
 let autoUpdateCheckedThisSession = false;
 let checkingUpdates = false;
+let licenseDetails: LicenseDetails | null = null;
+let resetPollTimer: ReturnType<typeof setInterval> | null = null;
 
 let progressState = {
   stage: 'Ready when you are',
@@ -59,7 +62,7 @@ function renderActivation(message = '') {
     try {
       const res = await api.activateLicense(input.value);
       if (res.active) {
-        await startMain();
+        await startMain(res);
       } else {
         msg.textContent = res.message || 'This license is not active.';
         btn.disabled = false;
@@ -145,11 +148,89 @@ function openBrowserFolderDialog() {
   };
 }
 
+function syncResetPolling() {
+  const isPending = licenseDetails?.resetRequest?.status === 'pending';
+  if (isPending && !resetPollTimer) {
+    resetPollTimer = setInterval(() => {
+      void refreshLicenseDetails(true);
+    }, 30_000);
+  } else if (!isPending && resetPollTimer) {
+    clearInterval(resetPollTimer);
+    resetPollTimer = null;
+  }
+}
+
+async function refreshLicenseDetails(rerenderIfChanged = true) {
+  try {
+    const prevUnread = hasUnreadResetNotification(licenseDetails);
+    const prevStatus = licenseDetails?.resetRequest?.status ?? null;
+    const fresh = await api.getLicenseDetails();
+    licenseDetails = fresh;
+    syncResetPolling();
+    const nextUnread = hasUnreadResetNotification(fresh);
+    const nextStatus = fresh.resetRequest?.status ?? null;
+    if (rerenderIfChanged && (prevUnread !== nextUnread || prevStatus !== nextStatus)) {
+      captureCurrentInputs();
+      renderMain();
+    }
+  } catch {
+    // Keep existing cached license details on transient network failures
+  }
+}
+
+function renderResetNotificationBanner(): string {
+  if (!hasUnreadResetNotification(licenseDetails) || !licenseDetails?.resetRequest) {
+    return '';
+  }
+  const req = licenseDetails.resetRequest;
+  const approved = req.status === 'approved';
+  const title = approved
+    ? 'Device reset approved'
+    : 'Device reset request declined';
+  const body = approved
+    ? 'Your registered devices have been cleared. You can now activate Clip Downloader on your new PC using your license key.'
+    : 'Your device reset request was not approved at this time.';
+  const noteHtml = req.adminNote
+    ? `<div class="notif-banner-note"><strong>Admin note:</strong> ${escapeHtml(req.adminNote)}</div>`
+    : '';
+  return `
+    <section class="notif-banner ${approved ? 'approved' : 'declined'}" role="status" aria-live="polite">
+      <div class="notif-banner-body">
+        <div class="notif-banner-title">${escapeHtml(title)}</div>
+        <div class="notif-banner-text">${escapeHtml(body)}</div>
+        ${noteHtml}
+      </div>
+      <div class="notif-banner-actions">
+        <button id="viewLicenseFromBannerBtn" class="btn" type="button">View license</button>
+        <button id="dismissResetNotifBtn" class="btn primary" type="button">Dismiss</button>
+      </div>
+    </section>
+  `;
+}
+
+function showLicenseDialog() {
+  openLicenseModal({
+    getDetails: () => licenseDetails,
+    onDetailsUpdated: (next) => {
+      const prevUnread = hasUnreadResetNotification(licenseDetails);
+      const nextUnread = hasUnreadResetNotification(next);
+      licenseDetails = next;
+      syncResetPolling();
+      if (prevUnread !== nextUnread) {
+        captureCurrentInputs();
+        renderMain();
+      }
+    },
+  });
+}
+
 function renderMain() {
   document.documentElement.setAttribute('data-theme', settings.Theme);
   const tab = PLATFORMS[activeTab];
   const draft = drafts[activeTab];
   const escapedLogs = logs.slice(-100).map((line) => escapeHtml(line)).join('<br/>');
+  const unreadNotif = hasUnreadResetNotification(licenseDetails);
+  const unreadDeclined = unreadNotif && licenseDetails?.resetRequest?.status === 'declined';
 
   app.innerHTML = `
     <header class="header">
@@ -160,13 +241,18 @@ function renderMain() {
           <div class="subtitle">Paste a link. Save your next clip.</div>
         </div>
       </div>
-      <div style="display:flex;gap:10px;align-items:center;">
-        <button id="themeBtn" class="btn">${settings.Theme === 'dark' ? 'Light mode' : 'Dark mode'}</button>
+      <div class="header-actions">
+        <button id="licenseBtn" class="btn license-btn" type="button" aria-label="${unreadNotif ? 'License (new update)' : 'License'}">
+          License
+          ${unreadNotif ? `<span class="notif-dot ${unreadDeclined ? 'declined' : ''}" aria-hidden="true"></span>` : ''}
+        </button>
+        <button id="themeBtn" class="btn" type="button">${settings.Theme === 'dark' ? 'Light mode' : 'Dark mode'}</button>
         <span class="pill">v2.0.1</span>
       </div>
     </header>
 
     <main>
+      ${renderResetNotificationBanner()}
       <div class="card">
         <div class="tabs" role="tablist" aria-label="Platform">
           ${PLATFORMS.map((p, i) => `
@@ -231,6 +317,40 @@ function renderMain() {
       renderMain();
     };
   });
+
+  (document.getElementById('licenseBtn') as HTMLButtonElement).onclick = () => {
+    showLicenseDialog();
+  };
+
+  const bannerLicenseBtn = document.getElementById('viewLicenseFromBannerBtn') as HTMLButtonElement | null;
+  if (bannerLicenseBtn) {
+    bannerLicenseBtn.onclick = () => {
+      showLicenseDialog();
+    };
+  }
+
+  const dismissNotifBtn = document.getElementById('dismissResetNotifBtn') as HTMLButtonElement | null;
+  if (dismissNotifBtn) {
+    dismissNotifBtn.onclick = async () => {
+      const reqId = licenseDetails?.resetRequest?.id;
+      if (!reqId) return;
+      dismissNotifBtn.disabled = true;
+      try {
+        licenseDetails = await api.getLicenseDetails(reqId);
+      } catch {
+        if (licenseDetails?.resetRequest) {
+          licenseDetails = {
+            ...licenseDetails,
+            resetRequest: { ...licenseDetails.resetRequest, notified: true },
+          };
+        }
+      } finally {
+        syncResetPolling();
+        captureCurrentInputs();
+        renderMain();
+      }
+    };
+  }
 
   (document.getElementById('themeBtn') as HTMLButtonElement).onclick = async () => {
     captureCurrentInputs();
@@ -384,8 +504,21 @@ async function runAppUpdateCheck(isBackground: boolean) {
   }
 }
 
-async function startMain() {
+async function startMain(initialStatus?: LicenseStatus | null) {
   settings = await api.loadSettings();
+  if (initialStatus && typeof initialStatus.days === 'number' && typeof initialStatus.max_devices === 'number') {
+    licenseDetails = {
+      active: initialStatus.active,
+      status: initialStatus.status,
+      days: initialStatus.days,
+      maxDevices: initialStatus.max_devices,
+      activeDevices: initialStatus.active_devices ?? 1,
+      activatedAt: initialStatus.activated_at ?? null,
+      expiresAt: initialStatus.expires_at ?? null,
+      resetRequest: initialStatus.reset_request ?? null,
+    };
+    syncResetPolling();
+  }
   if (!listenersBound) {
     listenersBound = true;
     await api.onProgress((p) => {
@@ -407,6 +540,7 @@ async function startMain() {
     });
   }
   renderMain();
+  void refreshLicenseDetails(true);
   if (shouldRunAutoUpdateCheck(settings, autoUpdateCheckedThisSession)) {
     autoUpdateCheckedThisSession = true;
     void runAppUpdateCheck(true);
@@ -417,7 +551,7 @@ async function startMain() {
   try {
     const saved = await api.autoValidateLicense();
     if (saved && saved.active) {
-      await startMain();
+      await startMain(saved);
       return;
     }
     renderActivation(saved ? saved.message : '');

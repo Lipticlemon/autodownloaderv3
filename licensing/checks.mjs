@@ -4,7 +4,7 @@ import { mkdirSync } from 'node:fs';
 import { dirname,join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import worker,{LicenseStore} from './worker.mjs';
-const records=new Map(),devices=new Map(),attempts=new Map(),rates=new Map(),preferences=new Map();
+const records=new Map(),devices=new Map(),attempts=new Map(),rates=new Map(),preferences=new Map(),resetRequests=new Map();
 class Sql {
   exec(q,...a){
     if(q.startsWith('CREATE TABLE')||q.startsWith('CREATE INDEX'))return [];
@@ -20,9 +20,17 @@ class Sql {
     if(q.startsWith('UPDATE licenses SET activated_at')){Object.assign(records.get(a[2]),{activated_at:a[0],expires_at:a[1]});return [];}
     if(q.startsWith('INSERT INTO devices')){const [license_id,device_id,last_ip,last_seen]=a;devices.set(license_id+'|'+device_id,{license_id,device_id,last_ip,last_seen});return [];}
     if(q.startsWith('UPDATE licenses SET max_devices')){Object.assign(records.get(a[5]),{max_devices:a[0],enabled:a[1],message:a[2],days:a[3],expires_at:a[4]});return [];}
-    if(q.startsWith('DELETE FROM devices')){devices.delete(a[0]+'|'+a[1]);return [];}
+    if(q.startsWith('DELETE FROM devices WHERE license_id=? AND')){devices.delete(a[0]+'|'+a[1]);return [];}
+    if(q.startsWith('DELETE FROM devices WHERE license_id=?')){for(const [k,v] of devices){if(v.license_id===a[0])devices.delete(k);}return [];}
     if(q.startsWith('SELECT id,label,'))return [...records.values()].map(({key_hash,...other})=>({...other}));
     if(q.startsWith('SELECT license_id,'))return [...devices.values()];
+    if(q.startsWith('SELECT id,license_id,device_id,reason,status,admin_note,created_at,resolved_at,notified FROM reset_requests WHERE license_id=?'))return [...resetRequests.values()].filter(x=>x.license_id===a[0]).sort((x,y)=>String(y.created_at).localeCompare(String(x.created_at))).slice(0,1);
+    if(q.startsWith('SELECT id,license_id,device_id,reason,status,admin_note,created_at,resolved_at,notified FROM reset_requests ORDER BY'))return [...resetRequests.values()].sort((x,y)=>String(y.created_at).localeCompare(String(x.created_at)));
+    if(q.startsWith('SELECT id FROM reset_requests WHERE license_id=? AND status=?'))return [...resetRequests.values()].filter(x=>x.license_id===a[0]&&x.status===a[1]).map(x=>({id:x.id}));
+    if(q.startsWith('SELECT id,license_id,status FROM reset_requests WHERE id=?'))return resetRequests.has(a[0])?[{id:a[0],license_id:resetRequests.get(a[0]).license_id,status:resetRequests.get(a[0]).status}]:[];
+    if(q.startsWith('INSERT INTO reset_requests')){const [id,license_id,device_id,reason,status,admin_note,created_at,resolved_at]=a;resetRequests.set(id,{id,license_id,device_id,reason,status,admin_note,created_at,resolved_at,notified:0});return [];}
+    if(q.startsWith('UPDATE reset_requests SET status=?')){Object.assign(resetRequests.get(a[3]),{status:a[0],admin_note:a[1],resolved_at:a[2],notified:0});return [];}
+    if(q.startsWith('UPDATE reset_requests SET notified=1')){const row=resetRequests.get(a[0]);if(row&&row.license_id===a[1])row.notified=1;return [];}
     if(q.startsWith('SELECT attempts,started'))return attempts.has(a[0])?[{...attempts.get(a[0])}]:[];
     if(q.startsWith('INSERT INTO login_attempts')){attempts.set(a[0],{attempts:1,started:a[1]});return [];}
     if(q.startsWith('UPDATE login_attempts')){attempts.get(a[0]).attempts++;return [];}
@@ -117,6 +125,33 @@ r=await request('/api/admin/edit-batch',{edits:[{id:batchB.parsed.id,enabled:tru
 assert.equal(r.response.status,400);
 r=await request('/api/admin/list');
 assert.equal(r.parsed.licenses.find(x=>x.id===batchB.parsed.id).max_devices,3,'Failed batch must not partially apply earlier edits');
+// Device reset request + admin approval + in-app notification flow
+r=await request('/api/reset-request',{key:batchA.parsed.key,deviceId:one,reason:'hi'},{ip:'192.0.2.30'});
+assert.equal(r.response.status,400,'Reason shorter than 5 chars must fail');
+r=await request('/api/reset-request',{key:batchA.parsed.key,deviceId:one,reason:'Switching to my new Windows 11 laptop'},{ip:'192.0.2.30'});
+assert.equal(r.response.status,200);
+const resetReqId=r.parsed.resetRequest.id;
+assert.match(resetReqId,/^R-[0-9a-f-]{36}$/);
+assert.equal(r.parsed.resetRequest.status,'pending');
+r=await request('/api/reset-request',{key:batchA.parsed.key,deviceId:one,reason:'Duplicate pending request'},{ip:'192.0.2.30'});
+assert.equal(r.response.status,409,'Duplicate pending reset request must be rejected');
+r=await request('/api/admin/list');
+assert.ok(r.parsed.resetRequests.some(x=>x.id===resetReqId&&x.reason==='Switching to my new Windows 11 laptop'),'Admin list must include pending reset request');
+r=await request('/api/admin/resolve-reset',{requestId:resetReqId,decision:'approved',note:'Enjoy your new PC!'});
+assert.equal(r.response.status,200);
+assert.equal(r.parsed.status,'approved');
+r=await request('/api/license-info',{key:batchA.parsed.key,deviceId:one},{ip:'192.0.2.31'});
+assert.equal(r.response.status,200);
+assert.equal(r.parsed.activeDevices,0,'Approving reset request must clear registered devices');
+assert.equal(r.parsed.days,90);
+assert.equal(r.parsed.maxDevices,5);
+assert.equal(r.parsed.resetRequest.status,'approved');
+assert.equal(r.parsed.resetRequest.adminNote,'Enjoy your new PC!');
+assert.equal(r.parsed.resetRequest.notified,false);
+// User acknowledges notification
+r=await request('/api/license-info',{key:batchA.parsed.key,deviceId:one,ackResetId:resetReqId},{ip:'192.0.2.31'});
+assert.equal(r.response.status,200);
+assert.equal(r.parsed.resetRequest.notified,true,'Acknowledging notification must set notified=true');
 r=await request('/api/admin/logout');assert.match(r.response.headers.get('set-cookie'),/Max-Age=0/);
 // Ed25519 challenge-response proof tests (Upgrade 2)
 const keyPair=await crypto.subtle.generateKey('Ed25519',true,['sign','verify']);

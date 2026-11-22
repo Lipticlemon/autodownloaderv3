@@ -1,11 +1,11 @@
 'use strict';
 const $ = id => document.getElementById(id);
-let currentLicenses=[], currentDevices=[], newKey='', flashTimer, savingAll=false;
+let currentLicenses=[], currentDevices=[], currentResets=[], newKey='', flashTimer, savingAll=false;
 const drafts = new Map(), expandedIds = new Set();
 function node(tag,text,cls){const x=document.createElement(tag);if(text!==undefined)x.textContent=text;if(cls)x.className=cls;return x}
 function announce(message,isError){const box=$('feedback');clearTimeout(flashTimer);box.textContent=message;box.classList.toggle('error',!!isError);box.hidden=false;flashTimer=setTimeout(()=>box.hidden=true,7000)}
 function clearDrafts(){drafts.clear();updateSaveBar()}
-function showLogin(){ $('loading').hidden=true;$('manage').hidden=true;$('logout').hidden=true;$('signin-view').hidden=false;$('licenses').replaceChildren();currentLicenses=[];currentDevices=[];expandedIds.clear();clearDrafts() }
+function showLogin(){ $('loading').hidden=true;$('manage').hidden=true;$('logout').hidden=true;$('signin-view').hidden=false;$('licenses').replaceChildren();if($('reset-list'))$('reset-list').replaceChildren();currentLicenses=[];currentDevices=[];currentResets=[];expandedIds.clear();clearDrafts() }
 function showDashboard(){ $('loading').hidden=true;$('signin-view').hidden=true;$('manage').hidden=false;$('logout').hidden=false;updateSaveBar() }
 async function call(path,data){let response;try{response=await fetch('/api/admin/'+path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(data||{})})}catch(e){throw Error('Unable to reach the server. Check your connection and try again.')};let result;try{result=await response.json()}catch(e){throw Error('The server returned an unexpected response. Try again.')};if(!response.ok){if(response.status===401&&path!=='login'){showLogin();throw Error('Your session has ended. Please sign in again.')}throw Error(result.error||'The request failed. Please try again.')}return result}
 function button(text,cls,click){const b=node('button',text,'button '+cls);b.type='button';b.addEventListener('click',click);return b}
@@ -37,7 +37,55 @@ function updateSaveBar(){
     discardBtn.hidden=false;
   }
 }
+function dateTime(value,fallback){if(!value)return fallback;const d=new Date(value);return isNaN(d.getTime())?value:d.toLocaleString(undefined,{year:'numeric',month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})}
+function renderResetRequests(){
+  const list=$('reset-list'), badge=$('pending-resets-badge'), stat=$('stat-resets');
+  if(!list)return;
+  const pendingCount=currentResets.filter(r=>r.status==='pending').length;
+  if(stat)stat.textContent=String(pendingCount);
+  if(badge){badge.textContent=pendingCount+' pending';badge.hidden=pendingCount===0}
+  list.replaceChildren();
+  if(!currentResets.length){
+    const empty=node('div',undefined,'empty');
+    empty.append(node('strong','No device reset requests'),node('span','When a user asks to switch PCs from inside Clip Downloader, their reason will appear here.'));
+    list.append(empty);
+    return;
+  }
+  const ordered=[...currentResets].sort((a,b)=>{const ap=a.status==='pending'?0:1,bp=b.status==='pending'?0:1;if(ap!==bp)return ap-bp;return String(b.created_at||'').localeCompare(String(a.created_at||''))});
+  for(const req of ordered){
+    const lic=currentLicenses.find(x=>x.id===req.license_id);
+    const item=node('article',undefined,'reset-item');
+    const top=node('div',undefined,'reset-top'), titleWrap=node('div'), heading=node('div',undefined,'license-heading');
+    const statusCls=req.status==='approved'?'enabled':req.status==='declined'?'disabled':'pending';
+    const statusLabel=req.status==='approved'?'Approved':req.status==='declined'?'Declined':'Pending';
+    heading.append(node('h3',(lic&&lic.label)||'Untitled license'),node('span',statusLabel,'badge '+statusCls));
+    titleWrap.append(heading,node('p','License: '+req.license_id+' · Device: '+req.device_id.slice(0,16)+'… · Requested '+dateTime(req.created_at,'recently'),'reset-meta'));
+    top.append(titleWrap);
+    item.append(top,node('div',req.reason,'reset-reason'));
+    if(req.status==='pending'){
+      const controls=node('div',undefined,'reset-controls');
+      const noteInput=document.createElement('input');noteInput.type='text';noteInput.maxLength=400;noteInput.placeholder='Optional reply shown to the user in the app';noteInput.setAttribute('aria-label','Optional reply for '+((lic&&lic.label)||req.license_id));
+      const approveBtn=button('Approve & reset devices','primary',async()=>{
+        approveBtn.disabled=true;declineBtn.disabled=true;
+        try{await call('resolve-reset',{requestId:req.id,decision:'approved',note:noteInput.value});await refresh();announce('Device reset approved. Devices cleared and user will be notified.')}
+        catch(e){announce(e.message,true);approveBtn.disabled=false;declineBtn.disabled=false}
+      });
+      const declineBtn=button('Decline','danger',async()=>{
+        approveBtn.disabled=true;declineBtn.disabled=true;
+        try{await call('resolve-reset',{requestId:req.id,decision:'declined',note:noteInput.value});await refresh();announce('Device reset request declined.')}
+        catch(e){announce(e.message,true);approveBtn.disabled=false;declineBtn.disabled=false}
+      });
+      controls.append(noteInput,approveBtn,declineBtn);
+      item.append(controls);
+    }else{
+      const summary='Resolved '+dateTime(req.resolved_at,'')+(req.admin_note?' · Reply: '+req.admin_note:'')+(req.notified?' · User notified':' · Waiting for user to open app');
+      item.append(node('p',summary,'reset-note'));
+    }
+    list.append(item);
+  }
+}
 function render(){
+  renderResetRequests();
   $('stat-total').textContent=String(currentLicenses.length);$('stat-enabled').textContent=String(currentLicenses.filter(x=>!!x.enabled).length);$('stat-disabled').textContent=String(currentLicenses.filter(x=>!x.enabled).length);$('stat-devices').textContent=String(currentDevices.length);
   const validIds=new Set(currentLicenses.map(x=>x.id));for(const id of [...drafts.keys()]){if(!validIds.has(id))drafts.delete(id)}
   const query=$('search').value.trim().toLowerCase();const list=$('licenses');list.replaceChildren();const matches=currentLicenses.filter(x=>(x.label+' '+x.id).toLowerCase().includes(query));
@@ -71,7 +119,7 @@ function render(){
   }
   updateSaveBar();
 }
-async function refresh(){const result=await call('list');if(!Array.isArray(result.licenses)||!Array.isArray(result.devices))throw Error('The server returned an unexpected response.');currentLicenses=result.licenses;currentDevices=result.devices;render()}
+async function refresh(){const result=await call('list');if(!Array.isArray(result.licenses)||!Array.isArray(result.devices))throw Error('The server returned an unexpected response.');currentLicenses=result.licenses;currentDevices=result.devices;currentResets=Array.isArray(result.resetRequests)?result.resetRequests:[];render()}
 $('save-all').addEventListener('click',async()=>{
   if(!drafts.size||savingAll)return;
   const edits=[];let disablingCount=0;

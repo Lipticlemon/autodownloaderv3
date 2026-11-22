@@ -7,13 +7,23 @@ import {
   AppSettings,
   DownloadRequest,
   isTauriRuntime,
+  LicenseDetails,
   LicenseStatus,
   LogPayload,
   ProgressPayload,
+  ResetRequestInfo,
   webRuntime,
 } from './webRuntime';
 
-export type { AppSettings, DownloadRequest, LicenseStatus, LogPayload, ProgressPayload };
+export type {
+  AppSettings,
+  DownloadRequest,
+  LicenseDetails,
+  LicenseStatus,
+  LogPayload,
+  ProgressPayload,
+  ResetRequestInfo,
+};
 
 export const api = {
   isDesktop: () => isTauriRuntime(),
@@ -27,6 +37,16 @@ export const api = {
     isTauriRuntime()
       ? invoke<LicenseStatus>('activate_license', { key })
       : webRuntime.activateLicense(key),
+
+  getLicenseDetails: (ackResetId?: string | null) =>
+    isTauriRuntime()
+      ? invoke<LicenseDetails>('get_license_details', { ackResetId: ackResetId ?? null })
+      : webRuntime.getLicenseDetails(ackResetId),
+
+  requestDeviceReset: (reason: string) =>
+    isTauriRuntime()
+      ? invoke<ResetRequestInfo>('request_device_reset', { reason })
+      : webRuntime.requestDeviceReset(reason),
 
   loadSettings: () =>
     isTauriRuntime()

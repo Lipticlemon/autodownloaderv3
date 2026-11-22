@@ -1,8 +1,44 @@
+export interface ResetRequestInfo {
+  id: string;
+  status: 'pending' | 'approved' | 'declined' | string;
+  reason: string;
+  adminNote: string;
+  createdAt: string;
+  resolvedAt: string | null;
+  notified: boolean;
+}
+
+export interface LicenseDetails {
+  active: boolean;
+  status: string;
+  days: number;
+  maxDevices: number;
+  activeDevices: number;
+  activatedAt: string | null;
+  expiresAt: string | null;
+  resetRequest: ResetRequestInfo | null;
+}
+
+export interface LicenseMetrics {
+  totalDaysLabel: string;
+  daysRemainingLabel: string;
+  daysRemainingValue: number | null;
+  expiryLabel: string;
+  deviceLimitLabel: string;
+  isExpired: boolean;
+  isUnlimited: boolean;
+}
+
 export interface LicenseStatus {
   active: boolean;
   status: string;
   message: string;
   expires_at?: string | null;
+  days?: number | null;
+  max_devices?: number | null;
+  active_devices?: number | null;
+  activated_at?: string | null;
+  reset_request?: ResetRequestInfo | null;
 }
 
 export interface AppSettings {
@@ -197,8 +233,158 @@ export function sanitizeR2PackageName(fileName: string): string {
   return cleaned;
 }
 
+export function validateResetReason(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.length < 5 || trimmed.length > 500) {
+    throw new Error('Please enter a reason between 5 and 500 characters.');
+  }
+  if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(trimmed)) {
+    throw new Error('Your reason contains unsupported control characters.');
+  }
+  return trimmed;
+}
+
+export function hasUnreadResetNotification(details: LicenseDetails | null): boolean {
+  const req = details?.resetRequest;
+  if (!req) return false;
+  return (req.status === 'approved' || req.status === 'declined') && !req.notified;
+}
+
+export function computeLicenseMetrics(
+  details: LicenseDetails,
+  nowMs: number = Date.now()
+): LicenseMetrics {
+  const isUnlimited = details.days === 0 || !details.expiresAt;
+  const totalDaysLabel = details.days === 0
+    ? 'Unlimited'
+    : `${details.days} ${details.days === 1 ? 'day' : 'days'}`;
+  const deviceLimitLabel = `${details.activeDevices} / ${details.maxDevices} ${details.maxDevices === 1 ? 'device' : 'devices'}`;
+
+  if (isUnlimited) {
+    return {
+      totalDaysLabel,
+      daysRemainingLabel: details.days === 0 ? 'Unlimited' : 'Starts on activation',
+      daysRemainingValue: null,
+      expiryLabel: details.days === 0 ? 'Never' : 'On first activation',
+      deviceLimitLabel,
+      isExpired: false,
+      isUnlimited: details.days === 0,
+    };
+  }
+
+  const expiryMs = Date.parse(details.expiresAt!);
+  if (Number.isNaN(expiryMs)) {
+    return {
+      totalDaysLabel,
+      daysRemainingLabel: 'Unavailable',
+      daysRemainingValue: null,
+      expiryLabel: details.expiresAt!,
+      deviceLimitLabel,
+      isExpired: false,
+      isUnlimited: false,
+    };
+  }
+
+  const diffMs = expiryMs - nowMs;
+  const isExpired = diffMs <= 0;
+  const remainingDays = isExpired ? 0 : Math.ceil(diffMs / 86_400_000);
+  const daysRemainingLabel = isExpired
+    ? 'Expired'
+    : remainingDays === 1 && diffMs < 86_400_000
+      ? `${Math.max(1, Math.ceil(diffMs / 3_600_000))}h left`
+      : `${remainingDays} ${remainingDays === 1 ? 'day' : 'days'}`;
+
+  const expiryLabel = new Date(expiryMs).toLocaleString(undefined, {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+
+  return {
+    totalDaysLabel,
+    daysRemainingLabel,
+    daysRemainingValue: remainingDays,
+    expiryLabel,
+    deviceLimitLabel,
+    isExpired,
+    isUnlimited: false,
+  };
+}
+
 const SETTINGS_STORAGE_KEY = 'clip_downloader_v2_settings';
 const LICENSE_STORAGE_KEY = 'clip_downloader_v2_license';
+const LICENSE_DETAILS_STORAGE_KEY = 'clip_downloader_v2_license_details';
+
+function defaultPreviewLicenseDetails(): LicenseDetails {
+  const now = Date.now();
+  const activatedAt = new Date(now - 6 * 86_400_000).toISOString();
+  const expiresAt = new Date(now + 24 * 86_400_000).toISOString();
+  return {
+    active: true,
+    status: 'active',
+    days: 30,
+    maxDevices: 2,
+    activeDevices: 1,
+    activatedAt,
+    expiresAt,
+    resetRequest: null,
+  };
+}
+
+function loadPreviewLicenseDetails(): LicenseDetails {
+  let details = defaultPreviewLicenseDetails();
+  try {
+    const raw = localStorage.getItem(LICENSE_DETAILS_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<LicenseDetails>;
+      details = { ...details, ...parsed };
+    }
+  } catch {
+    // Fallback to default preview details
+  }
+  if (typeof window !== 'undefined') {
+    const params = new URLSearchParams(window.location.search);
+    const forcedStatus = params.get('resetStatus');
+    if (forcedStatus === 'approved' || forcedStatus === 'declined') {
+      const nowIso = new Date().toISOString();
+      const existingId = details.resetRequest?.id ?? 'R-00000000-0000-0000-0000-000000000001';
+      if (details.resetRequest?.status !== forcedStatus) {
+        details = {
+          ...details,
+          activeDevices: forcedStatus === 'approved' ? 0 : details.activeDevices,
+          resetRequest: {
+            id: existingId,
+            status: forcedStatus,
+            reason: details.resetRequest?.reason || 'Switching to my new Windows 11 laptop.',
+            adminNote:
+              forcedStatus === 'approved'
+                ? 'Approved — your old device was cleared. You can activate on your new PC now.'
+                : 'Please contact support with your order receipt before resetting.',
+            createdAt: details.resetRequest?.createdAt || nowIso,
+            resolvedAt: nowIso,
+            notified: false,
+          },
+        };
+        try {
+          localStorage.setItem(LICENSE_DETAILS_STORAGE_KEY, JSON.stringify(details));
+        } catch {
+          // Ignore storage errors
+        }
+      }
+    }
+  }
+  return details;
+}
+
+function savePreviewLicenseDetails(details: LicenseDetails) {
+  try {
+    localStorage.setItem(LICENSE_DETAILS_STORAGE_KEY, JSON.stringify(details));
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 type ProgressListener = (p: ProgressPayload) => void;
 type LogListener = (l: LogPayload) => void;
@@ -262,6 +448,35 @@ export const webRuntime = {
       }
     }
     return res;
+  },
+
+  async getLicenseDetails(ackResetId?: string | null): Promise<LicenseDetails> {
+    const details = loadPreviewLicenseDetails();
+    if (ackResetId && details.resetRequest && details.resetRequest.id === ackResetId) {
+      details.resetRequest = { ...details.resetRequest, notified: true };
+      savePreviewLicenseDetails(details);
+    }
+    return details;
+  },
+
+  async requestDeviceReset(reason: string): Promise<ResetRequestInfo> {
+    const clean = validateResetReason(reason);
+    const details = loadPreviewLicenseDetails();
+    if (details.resetRequest && details.resetRequest.status === 'pending') {
+      throw new Error('You already have a pending device reset request. Please wait for approval.');
+    }
+    const req: ResetRequestInfo = {
+      id: `R-${crypto.randomUUID()}`,
+      status: 'pending',
+      reason: clean,
+      adminNote: '',
+      createdAt: new Date().toISOString(),
+      resolvedAt: null,
+      notified: false,
+    };
+    details.resetRequest = req;
+    savePreviewLicenseDetails(details);
+    return req;
   },
 
   async loadSettings(): Promise<AppSettings> {

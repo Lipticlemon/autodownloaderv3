@@ -6,7 +6,7 @@ mod preferences;
 mod settings;
 
 use engine::{ActiveDownloads, DownloadRequest};
-use license::LicenseStatus;
+use license::{LicenseDetails, LicenseStatus, ResetRequestInfo};
 use preferences::CloudPreferences;
 use settings::AppSettings;
 use std::collections::HashMap;
@@ -28,6 +28,16 @@ async fn auto_validate_saved_license() -> Result<Option<LicenseStatus>, String> 
 #[tauri::command]
 async fn activate_license(key: String) -> Result<LicenseStatus, String> {
     license::validate_online(&key).await
+}
+
+#[tauri::command]
+async fn get_license_details(ack_reset_id: Option<String>) -> Result<LicenseDetails, String> {
+    license::fetch_license_details(ack_reset_id.as_deref()).await
+}
+
+#[tauri::command]
+async fn request_device_reset(reason: String) -> Result<ResetRequestInfo, String> {
+    license::submit_device_reset(&reason).await
 }
 
 #[tauri::command]
@@ -68,6 +78,8 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             auto_validate_saved_license,
             activate_license,
+            get_license_details,
+            request_device_reset,
             load_settings,
             save_settings,
             sync_preferences,

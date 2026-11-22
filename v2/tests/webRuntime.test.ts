@@ -1,13 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  computeLicenseMetrics,
   escapeHtml,
+  hasUnreadResetNotification,
   normalizeFileName,
   normalizeSettings,
   sanitizeEngineText,
   sanitizeR2PackageName,
   shouldRunAutoUpdateCheck,
   validateLicenseKeyFormat,
+  validateResetReason,
   validateUrl,
 } from '../src/webRuntime';
 
@@ -81,4 +84,134 @@ test('sanitizeR2PackageName converts spaces to hyphens to match R2 SAFE_SEGMENT'
     'Clip-Downloader_2.0.0_x64-setup.exe'
   );
   assert.throws(() => sanitizeR2PackageName('   '), /cannot be sanitized/);
+});
+
+test('computeLicenseMetrics calculates timed, unlimited, and expired license summaries', () => {
+  const nowMs = Date.parse('2026-11-10T12:00:00.000Z');
+
+  const timed = computeLicenseMetrics(
+    {
+      active: true,
+      status: 'active',
+      days: 30,
+      maxDevices: 2,
+      activeDevices: 1,
+      activatedAt: '2026-11-01T12:00:00.000Z',
+      expiresAt: '2026-12-01T12:00:00.000Z',
+      resetRequest: null,
+    },
+    nowMs
+  );
+  assert.equal(timed.totalDaysLabel, '30 days');
+  assert.equal(timed.daysRemainingLabel, '21 days');
+  assert.equal(timed.daysRemainingValue, 21);
+  assert.equal(timed.deviceLimitLabel, '1 / 2 devices');
+  assert.equal(timed.isExpired, false);
+  assert.equal(timed.isUnlimited, false);
+
+  const unlimited = computeLicenseMetrics(
+    {
+      active: true,
+      status: 'active',
+      days: 0,
+      maxDevices: 1,
+      activeDevices: 1,
+      activatedAt: '2026-11-01T12:00:00.000Z',
+      expiresAt: null,
+      resetRequest: null,
+    },
+    nowMs
+  );
+  assert.equal(unlimited.totalDaysLabel, 'Unlimited');
+  assert.equal(unlimited.daysRemainingLabel, 'Unlimited');
+  assert.equal(unlimited.expiryLabel, 'Never');
+  assert.equal(unlimited.deviceLimitLabel, '1 / 1 device');
+  assert.equal(unlimited.isUnlimited, true);
+
+  const expired = computeLicenseMetrics(
+    {
+      active: false,
+      status: 'expired',
+      days: 7,
+      maxDevices: 2,
+      activeDevices: 2,
+      activatedAt: '2026-11-01T12:00:00.000Z',
+      expiresAt: '2026-11-08T12:00:00.000Z',
+      resetRequest: null,
+    },
+    nowMs
+  );
+  assert.equal(expired.daysRemainingLabel, 'Expired');
+  assert.equal(expired.daysRemainingValue, 0);
+  assert.equal(expired.isExpired, true);
+});
+
+test('validateResetReason enforces 5-500 chars and rejects control characters', () => {
+  assert.throws(() => validateResetReason('   '), /between 5 and 500/);
+  assert.throws(() => validateResetReason('abcd'), /between 5 and 500/);
+  assert.throws(() => validateResetReason('a'.repeat(501)), /between 5 and 500/);
+  assert.throws(() => validateResetReason('Moving PC\x00now'), /control characters/);
+  assert.equal(
+    validateResetReason('  Switching to my new Windows 11 laptop  '),
+    'Switching to my new Windows 11 laptop'
+  );
+});
+
+test('hasUnreadResetNotification only triggers for unacknowledged approved or declined requests', () => {
+  const base = {
+    active: true,
+    status: 'active',
+    days: 30,
+    maxDevices: 2,
+    activeDevices: 0,
+    activatedAt: '2026-11-01T00:00:00.000Z',
+    expiresAt: '2026-12-01T00:00:00.000Z',
+  };
+  assert.equal(hasUnreadResetNotification(null), false);
+  assert.equal(hasUnreadResetNotification({ ...base, resetRequest: null }), false);
+  assert.equal(
+    hasUnreadResetNotification({
+      ...base,
+      resetRequest: {
+        id: 'R-1',
+        status: 'pending',
+        reason: 'New laptop',
+        adminNote: '',
+        createdAt: '2026-11-10T00:00:00.000Z',
+        resolvedAt: null,
+        notified: false,
+      },
+    }),
+    false
+  );
+  assert.equal(
+    hasUnreadResetNotification({
+      ...base,
+      resetRequest: {
+        id: 'R-1',
+        status: 'approved',
+        reason: 'New laptop',
+        adminNote: 'Done!',
+        createdAt: '2026-11-10T00:00:00.000Z',
+        resolvedAt: '2026-11-10T01:00:00.000Z',
+        notified: false,
+      },
+    }),
+    true
+  );
+  assert.equal(
+    hasUnreadResetNotification({
+      ...base,
+      resetRequest: {
+        id: 'R-1',
+        status: 'approved',
+        reason: 'New laptop',
+        adminNote: 'Done!',
+        createdAt: '2026-11-10T00:00:00.000Z',
+        resolvedAt: '2026-11-10T01:00:00.000Z',
+        notified: true,
+      },
+    }),
+    false
+  );
 });
