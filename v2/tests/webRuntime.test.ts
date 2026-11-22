@@ -3,14 +3,20 @@ import assert from 'node:assert/strict';
 import {
   computeLicenseMetrics,
   escapeHtml,
+  getExpiringSoonDays,
   hasUnreadResetNotification,
   normalizeFileName,
   normalizeSettings,
+  parseBatchUrls,
+  parseTrimTimestamp,
+  prependHistory,
   sanitizeEngineText,
   sanitizeR2PackageName,
   shouldRunAutoUpdateCheck,
   validateLicenseKeyFormat,
+  validateReferralCode,
   validateResetReason,
+  validateTrimRange,
   validateUrl,
 } from '../src/webRuntime';
 
@@ -213,5 +219,89 @@ test('hasUnreadResetNotification only triggers for unacknowledged approved or de
       },
     }),
     false
+  );
+});
+
+test('parseBatchUrls splits multi-line input, deduplicates valid links, and flags invalid lines', () => {
+  const parsed = parseBatchUrls(`
+    https://youtube.com/watch?v=1
+    https://youtube.com/watch?v=1
+    not-a-link
+    https://tiktok.com/@creator/video/123
+    --exec calc.exe
+  `);
+  assert.deepEqual(parsed.valid, [
+    'https://youtube.com/watch?v=1',
+    'https://tiktok.com/@creator/video/123',
+  ]);
+  assert.deepEqual(parsed.invalid, ['not-a-link', '--exec calc.exe']);
+});
+
+test('parseTrimTimestamp and validateTrimRange validate SS, MM:SS, HH:MM:SS and reject bad ranges', () => {
+  assert.equal(parseTrimTimestamp('45'), 45);
+  assert.equal(parseTrimTimestamp('01:30'), 90);
+  assert.equal(parseTrimTimestamp('1:02:05'), 3725);
+  assert.equal(validateTrimRange('', ''), null);
+  assert.deepEqual(validateTrimRange('00:10', '01:05'), {
+    startSec: 10,
+    endSec: 65,
+    label: '00:10 - 01:05',
+  });
+  assert.throws(() => validateTrimRange('00:10', ''), /both a trim start time/);
+  assert.throws(() => validateTrimRange('01:30', '01:00'), /after trim start/);
+  assert.throws(() => validateTrimRange('--flag', '01:00'), /trim timestamps/);
+  assert.throws(() => validateTrimRange('00:75', '02:00'), /under 60/);
+});
+
+test('validateReferralCode normalizes valid codes and rejects malformed strings', () => {
+  assert.equal(validateReferralCode('  ref-ab12cd '), 'REF-AB12CD');
+  assert.throws(() => validateReferralCode('BAD-123456'), /valid referral code/);
+  assert.throws(() => validateReferralCode('REF-12'), /valid referral code/);
+});
+
+test('prependHistory caps stored history entries and deduplicates by id', () => {
+  const existing = Array.from({ length: 5 }, (_, i) => ({
+    id: `h-${i}`,
+    url: `https://example.com/${i}`,
+    folder: '/Clips',
+    quality: '1080p',
+    audioOnly: false,
+    playlist: false,
+    fileName: null,
+    trimLabel: null,
+    editorReady: true,
+    completedAt: '2026-11-20T00:00:00.000Z',
+  }));
+  const next = prependHistory(
+    existing,
+    { ...existing[0], id: 'h-new', url: 'https://example.com/new' },
+    3
+  );
+  assert.equal(next.length, 3);
+  assert.equal(next[0].id, 'h-new');
+});
+
+test('getExpiringSoonDays only triggers for active timed licenses with 1 to 3 days remaining', () => {
+  const nowMs = Date.parse('2026-11-20T00:00:00.000Z');
+  const base = {
+    active: true,
+    status: 'active',
+    days: 30,
+    maxDevices: 2,
+    activeDevices: 1,
+    activatedAt: '2026-10-22T00:00:00.000Z',
+    resetRequest: null,
+  };
+  assert.equal(
+    getExpiringSoonDays({ ...base, expiresAt: '2026-11-22T00:00:00.000Z' }, nowMs),
+    2
+  );
+  assert.equal(
+    getExpiringSoonDays({ ...base, expiresAt: '2026-12-01T00:00:00.000Z' }, nowMs),
+    null
+  );
+  assert.equal(
+    getExpiringSoonDays({ ...base, days: 0, expiresAt: null }, nowMs),
+    null
   );
 });

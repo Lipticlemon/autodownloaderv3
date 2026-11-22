@@ -12,6 +12,7 @@ const MAX_PROOF_SKEW_SECS: i64 = 300;
 const EMBEDDED_PUBKEY_RAW: &str = include_str!("../license-pubkey.txt");
 
 static SESSION: Mutex<Option<SessionState>> = Mutex::new(None);
+static REFERRAL_PERMIT: Mutex<Option<ReferralSessionPermit>> = Mutex::new(None);
 
 #[derive(Clone)]
 struct SessionState {
@@ -19,6 +20,14 @@ struct SessionState {
     proof: String,
     key: String,
     device_id: String,
+}
+
+#[derive(Clone)]
+struct ReferralSessionPermit {
+    salt: [u8; 16],
+    proof: String,
+    device_id: String,
+    expires_at_secs: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -82,6 +91,47 @@ pub struct LicenseProof {
     pub signature: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReferralStatus {
+    pub enabled: bool,
+    pub code: String,
+    #[serde(default)]
+    pub referred_by: Option<String>,
+    #[serde(default)]
+    pub starter_clips: u32,
+    #[serde(default)]
+    pub bonus_credits: u32,
+    #[serde(default)]
+    pub used_credits: u32,
+    #[serde(default)]
+    pub remaining_clips: u32,
+    #[serde(default)]
+    pub referrals_count: u32,
+    #[serde(default)]
+    pub referrer_reward_clips: u32,
+    #[serde(default)]
+    pub referee_reward_clips: u32,
+    #[serde(default)]
+    pub max_referrals_per_account: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReferralPermit {
+    pub nonce: String,
+    pub issued_at: i64,
+    pub remaining_clips: u32,
+    pub signature: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReferralRedeemResponse {
+    pub awarded: u32,
+    pub status: ReferralStatus,
+}
+
 pub fn license_endpoint() -> String {
     obfstring!("https://autodownloader-license.digital-world-9896a4.workers.dev/api/validate")
 }
@@ -92,6 +142,18 @@ pub fn license_info_endpoint() -> String {
 
 pub fn reset_request_endpoint() -> String {
     obfstring!("https://autodownloader-license.digital-world-9896a4.workers.dev/api/reset-request")
+}
+
+pub fn referral_status_endpoint() -> String {
+    obfstring!("https://autodownloader-license.digital-world-9896a4.workers.dev/api/referral/status")
+}
+
+pub fn referral_redeem_endpoint() -> String {
+    obfstring!("https://autodownloader-license.digital-world-9896a4.workers.dev/api/referral/redeem")
+}
+
+pub fn referral_consume_endpoint() -> String {
+    obfstring!("https://autodownloader-license.digital-world-9896a4.workers.dev/api/referral/consume")
 }
 
 pub fn parse_pinned_pubkey(raw: &str) -> Option<&str> {
@@ -150,6 +212,108 @@ pub fn verify_license_proof(
     verifying_key
         .verify_strict(msg.as_bytes(), &signature)
         .map_err(|_| "License verification signature failed.".to_string())
+}
+
+pub fn canonical_referral_permit_message(
+    nonce: &str,
+    device_id: &str,
+    remaining_clips: u32,
+    issued_at: i64,
+) -> String {
+    let domain = obfstring!("clip-referral-v2");
+    format!("{domain}|{nonce}|{device_id}|{remaining_clips}|{issued_at}")
+}
+
+pub fn verify_referral_permit(
+    pubkey_b64: &str,
+    expected_nonce: &str,
+    expected_device_id: &str,
+    expected_remaining: u32,
+    permit: &ReferralPermit,
+    now_secs: i64,
+) -> Result<(), String> {
+    if permit.nonce != expected_nonce {
+        return Err("Referral download permit nonce mismatch.".into());
+    }
+    if permit.remaining_clips != expected_remaining {
+        return Err("Referral download permit balance mismatch.".into());
+    }
+    if (now_secs - permit.issued_at).abs() > MAX_PROOF_SKEW_SECS {
+        return Err("Referral permit timestamp expired. Check your system clock and try again.".into());
+    }
+    let pk_bytes = base64::engine::general_purpose::STANDARD
+        .decode(pubkey_b64.trim())
+        .map_err(|_| "Invalid embedded verification key.".to_string())?;
+    let pk_arr: [u8; 32] = pk_bytes
+        .try_into()
+        .map_err(|_| "Invalid embedded verification key length.".to_string())?;
+    let verifying_key = VerifyingKey::from_bytes(&pk_arr)
+        .map_err(|_| "Malformed embedded verification key.".to_string())?;
+
+    let sig_bytes = base64::engine::general_purpose::STANDARD
+        .decode(permit.signature.trim())
+        .map_err(|_| "Invalid referral permit signature encoding.".to_string())?;
+    let sig_arr: [u8; 64] = sig_bytes
+        .try_into()
+        .map_err(|_| "Invalid referral permit signature length.".to_string())?;
+    let signature = Signature::from_bytes(&sig_arr);
+
+    let msg = canonical_referral_permit_message(
+        expected_nonce,
+        expected_device_id,
+        expected_remaining,
+        permit.issued_at,
+    );
+    verifying_key
+        .verify_strict(msg.as_bytes(), &signature)
+        .map_err(|_| "Referral download permit verification failed.".to_string())
+}
+
+pub fn validate_referral_code(raw: &str) -> Result<String, String> {
+    let cleaned = raw.trim().to_ascii_uppercase();
+    let suffix = cleaned
+        .strip_prefix("REF-")
+        .ok_or_else(|| "Enter a valid referral code (example: REF-ABC123).".to_string())?;
+    if !(6..=10).contains(&suffix.len())
+        || !suffix.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+    {
+        return Err("Enter a valid referral code (example: REF-ABC123).".into());
+    }
+    Ok(cleaned)
+}
+
+fn grant_referral_download_permit(dev: &str, now_secs: i64) {
+    let salt = *uuid::Uuid::new_v4().as_bytes();
+    let expires_at_secs = now_secs + MAX_PROOF_SKEW_SECS;
+    let mut hasher = Sha256::new();
+    hasher.update(salt);
+    hasher.update(format!("ref|{}|{}", dev.trim(), expires_at_secs).as_bytes());
+    let proof = hex::encode(hasher.finalize());
+    if let Ok(mut guard) = REFERRAL_PERMIT.lock() {
+        *guard = Some(ReferralSessionPermit {
+            salt,
+            proof,
+            device_id: dev.trim().to_string(),
+            expires_at_secs,
+        });
+    }
+}
+
+pub fn take_referral_download_permit() -> bool {
+    let now_secs = current_unix_secs();
+    let Ok(mut guard) = REFERRAL_PERMIT.lock() else {
+        return false;
+    };
+    let Some(permit) = guard.take() else {
+        return false;
+    };
+    if now_secs > permit.expires_at_secs {
+        return false;
+    }
+    let mut hasher = Sha256::new();
+    hasher.update(permit.salt);
+    hasher.update(format!("ref|{}|{}", permit.device_id, permit.expires_at_secs).as_bytes());
+    permit.proof.len() == 64 && hex::encode(hasher.finalize()) == permit.proof
 }
 
 pub fn license_path() -> PathBuf {
@@ -551,6 +715,134 @@ pub async fn submit_device_reset(reason: &str) -> Result<ResetRequestInfo, Strin
         .map_err(|_| "Unreadable device reset response.".to_string())
 }
 
+pub async fn fetch_referral_status() -> Result<ReferralStatus, String> {
+    let dev = device_id();
+    let endpoint = referral_status_endpoint();
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let resp = client
+        .post(&endpoint)
+        .json(&serde_json::json!({ "deviceId": dev }))
+        .send()
+        .await
+        .map_err(|_| {
+            "Could not load referral clip balance. Check your internet connection and try again."
+                .to_string()
+        })?;
+    let ok = resp.status().is_success();
+    let body: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|_| "Unreadable referral server response.".to_string())?;
+    if !ok {
+        let msg = body
+            .get("error")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Could not load referral clip balance.");
+        return Err(msg.to_string());
+    }
+    serde_json::from_value::<ReferralStatus>(body)
+        .map_err(|_| "Malformed referral status response.".to_string())
+}
+
+pub async fn redeem_referral_code(code: &str) -> Result<ReferralRedeemResponse, String> {
+    let clean_code = validate_referral_code(code)?;
+    let dev = device_id();
+    let endpoint = referral_redeem_endpoint();
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let resp = client
+        .post(&endpoint)
+        .json(&serde_json::json!({ "deviceId": dev, "code": clean_code }))
+        .send()
+        .await
+        .map_err(|_| {
+            "Could not redeem referral code. Check your internet connection and try again."
+                .to_string()
+        })?;
+    let ok = resp.status().is_success();
+    let body: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|_| "Unreadable referral server response.".to_string())?;
+    if !ok {
+        let msg = body
+            .get("error")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Could not redeem referral code.");
+        return Err(msg.to_string());
+    }
+    serde_json::from_value::<ReferralRedeemResponse>(body)
+        .map_err(|_| "Malformed referral redemption response.".to_string())
+}
+
+pub async fn consume_referral_credit() -> Result<ReferralStatus, String> {
+    let dev = device_id();
+    let nonce = uuid::Uuid::new_v4().simple().to_string();
+    let endpoint = referral_consume_endpoint();
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let resp = client
+        .post(&endpoint)
+        .json(&serde_json::json!({ "deviceId": dev, "nonce": nonce }))
+        .send()
+        .await
+        .map_err(|_| {
+            "Could not authorize free clip download. Check your internet connection and try again."
+                .to_string()
+        })?;
+    let ok = resp.status().is_success();
+    let body: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|_| "Unreadable referral server response.".to_string())?;
+    if !ok {
+        let msg = body
+            .get("error")
+            .and_then(|v| v.as_str())
+            .unwrap_or("No referral clip credits remaining.");
+        return Err(msg.to_string());
+    }
+    let status_val = body
+        .get("status")
+        .cloned()
+        .ok_or_else(|| "Referral server returned an incomplete balance response.".to_string())?;
+    let status: ReferralStatus = serde_json::from_value(status_val)
+        .map_err(|_| "Malformed referral balance response.".to_string())?;
+
+    let now_secs = current_unix_secs();
+    if let Some(pubkey_b64) = pinned_public_key_b64() {
+        let permit_val = body.get("permit").cloned().ok_or_else(|| {
+            "Referral server response is missing cryptographic download permit.".to_string()
+        })?;
+        let permit: ReferralPermit = serde_json::from_value(permit_val)
+            .map_err(|_| "Malformed referral download permit.".to_string())?;
+        verify_referral_permit(
+            pubkey_b64,
+            &nonce,
+            &dev,
+            status.remaining_clips,
+            &permit,
+            now_secs,
+        )?;
+    } else if let Some(permit_val) = body.get("permit").cloned() {
+        let permit: ReferralPermit = serde_json::from_value(permit_val)
+            .map_err(|_| "Malformed referral download permit.".to_string())?;
+        if permit.nonce != nonce {
+            return Err("Referral download permit nonce mismatch.".into());
+        }
+    }
+
+    grant_referral_download_permit(&dev, now_secs);
+    Ok(status)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -671,5 +963,39 @@ mod tests {
             validate_reset_reason_text("  Upgrading to a new Windows PC  ").unwrap(),
             "Upgrading to a new Windows PC"
         );
+    }
+
+    #[test]
+    fn validates_referral_codes_and_verifies_ed25519_referral_permits() {
+        assert_eq!(validate_referral_code("  ref-ab12cd ").unwrap(), "REF-AB12CD");
+        assert!(validate_referral_code("BAD-123456").is_err());
+        assert!(validate_referral_code("REF-123").is_err());
+
+        let signing_key = SigningKey::from_bytes(&[9u8; 32]);
+        let pubkey_b64 = base64::engine::general_purpose::STANDARD
+            .encode(signing_key.verifying_key().to_bytes());
+        let nonce = "fedcba9876543210fedcba9876543210";
+        let dev = "c".repeat(64);
+        let remaining = 4u32;
+        let issued_at: i64 = 1_760_000_000;
+
+        let msg = canonical_referral_permit_message(nonce, &dev, remaining, issued_at);
+        let sig = signing_key.sign(msg.as_bytes());
+        let permit = ReferralPermit {
+            nonce: nonce.to_string(),
+            issued_at,
+            remaining_clips: remaining,
+            signature: base64::engine::general_purpose::STANDARD.encode(sig.to_bytes()),
+        };
+
+        assert!(verify_referral_permit(&pubkey_b64, nonce, &dev, remaining, &permit, issued_at + 10).is_ok());
+        assert!(verify_referral_permit(&pubkey_b64, nonce, &dev, remaining + 1, &permit, issued_at + 10).is_err());
+        assert!(verify_referral_permit(&pubkey_b64, "0000000000000000", &dev, remaining, &permit, issued_at + 10).is_err());
+        assert!(verify_referral_permit(&pubkey_b64, nonce, &"d".repeat(64), remaining, &permit, issued_at + 10).is_err());
+        assert!(verify_referral_permit(&pubkey_b64, nonce, &dev, remaining, &permit, issued_at + 400).is_err());
+
+        grant_referral_download_permit(&dev, current_unix_secs());
+        assert!(take_referral_download_permit());
+        assert!(!take_referral_download_permit());
     }
 }

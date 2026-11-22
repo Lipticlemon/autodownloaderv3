@@ -1,4 +1,4 @@
-use crate::license::is_session_verified;
+use crate::license::{is_session_verified, take_referral_download_permit};
 use obfstr::{obfstr, obfstring};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -24,6 +24,12 @@ pub struct DownloadRequest {
     pub audio_only: bool,
     pub playlist: bool,
     pub file_name: Option<String>,
+    #[serde(default)]
+    pub trim_start: Option<String>,
+    #[serde(default)]
+    pub trim_end: Option<String>,
+    #[serde(default)]
+    pub editor_ready: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -90,6 +96,75 @@ pub fn normalize_file_name(raw: Option<&str>) -> Result<Option<String>, String> 
     Ok(Some(trimmed.to_string()))
 }
 
+pub fn parse_trim_timestamp(raw: &str) -> Result<u32, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 12 || !trimmed.bytes().all(|b| b.is_ascii_digit() || b == b':') {
+        return Err("Use SS, MM:SS, or HH:MM:SS for trim timestamps (example: 01:30).".into());
+    }
+    let parts: Vec<&str> = trimmed.split(':').collect();
+    if parts.is_empty() || parts.len() > 3 || parts.iter().any(|p| p.is_empty() || p.len() > 5) {
+        return Err("Use SS, MM:SS, or HH:MM:SS for trim timestamps (example: 01:30).".into());
+    }
+    let nums: Vec<u32> = parts
+        .iter()
+        .map(|p| p.parse::<u32>().map_err(|_| "Use SS, MM:SS, or HH:MM:SS for trim timestamps.".to_string()))
+        .collect::<Result<Vec<u32>, String>>()?;
+    let total = match nums.as_slice() {
+        [s] => *s,
+        [m, s] => {
+            if *s >= 60 {
+                return Err("Seconds must be under 60 when using MM:SS.".into());
+            }
+            m.saturating_mul(60).saturating_add(*s)
+        }
+        [h, m, s] => {
+            if *m >= 60 || *s >= 60 {
+                return Err("Minutes and seconds must be under 60 when using HH:MM:SS.".into());
+            }
+            h.saturating_mul(3600)
+                .saturating_add(m.saturating_mul(60))
+                .saturating_add(*s)
+        }
+        _ => return Err("Use SS, MM:SS, or HH:MM:SS for trim timestamps.".into()),
+    };
+    if total > 86_399 {
+        return Err("Trim timestamps must be under 24 hours.".into());
+    }
+    Ok(total)
+}
+
+pub fn validate_trim_range(start: Option<&str>, end: Option<&str>) -> Result<Option<(u32, u32)>, String> {
+    let s = start.map(str::trim).filter(|v| !v.is_empty());
+    let e = end.map(str::trim).filter(|v| !v.is_empty());
+    match (s, e) {
+        (None, None) => Ok(None),
+        (Some(_), None) | (None, Some(_)) => {
+            Err("Enter both a trim start time and a trim end time, or leave both blank.".into())
+        }
+        (Some(start_raw), Some(end_raw)) => {
+            let start_sec = parse_trim_timestamp(start_raw)?;
+            let end_sec = parse_trim_timestamp(end_raw)?;
+            if end_sec <= start_sec {
+                return Err("Trim end time must be after trim start time.".into());
+            }
+            Ok(Some((start_sec, end_sec)))
+        }
+    }
+}
+
+pub fn build_video_format_selector(quality: &str, editor_ready: bool) -> String {
+    let filter = match quality {
+        "1080p" => obfstring!("[height<=1080]"),
+        "720p" => obfstring!("[height<=720]"),
+        _ => String::new(),
+    };
+    if editor_ready {
+        format!("bv*[vcodec^=avc1]{filter}+ba[ext=m4a]/b[ext=mp4]{filter}/b{filter}")
+    } else {
+        format!("bv*{filter}+ba/b{filter}")
+    }
+}
+
 pub fn reserve_custom_name(folder: &Path, requested: &str) -> Result<(String, Option<PathBuf>), String> {
     if !folder.exists() {
         fs::create_dir_all(folder).map_err(|e| format!("Could not create download folder: {e}"))?;
@@ -123,12 +198,13 @@ pub fn runtime_engine_path() -> PathBuf {
 }
 
 pub fn run_download(app: AppHandle, active: Arc<Mutex<HashMap<String, u32>>>, req: DownloadRequest) -> Result<(), String> {
-    if !is_session_verified() {
-        return Err("Activation required. Restart Clip Downloader to verify your license.".into());
-    }
     let url = validate_url(&req.url)?;
     let folder = PathBuf::from(&req.folder);
     let custom = normalize_file_name(req.file_name.as_deref())?;
+    let trim_range = validate_trim_range(req.trim_start.as_deref(), req.trim_end.as_deref())?;
+    if !is_session_verified() && !take_referral_download_permit() {
+        return Err("Activation or a referral clip credit is required. Activate a license key or earn free clips in Refer & Earn.".into());
+    }
     let (template, lock_path) = match custom {
         Some(name) if !req.playlist => {
             let (reserved, lock) = reserve_custom_name(&folder, &name)?;
@@ -169,6 +245,12 @@ pub fn run_download(app: AppHandle, active: Arc<Mutex<HashMap<String, u32>>>, re
         obfstring!("download:GUI_PROGRESS|%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s"),
     ];
 
+    if let Some((start_secs, end_secs)) = trim_range {
+        args.push(obfstring!("--download-sections"));
+        args.push(format!("*{start_secs}-{end_secs}"));
+        args.push(obfstring!("--force-keyframes-at-cuts"));
+    }
+
     if req.audio_only {
         args.extend([
             "-x".into(),
@@ -178,14 +260,10 @@ pub fn run_download(app: AppHandle, active: Arc<Mutex<HashMap<String, u32>>>, re
             "0".into(),
         ]);
     } else {
-        let filter = match req.quality.as_str() {
-            "1080p" => obfstring!("[height<=1080]"),
-            "720p" => obfstring!("[height<=720]"),
-            _ => String::new(),
-        };
+        let format_selector = build_video_format_selector(req.quality.as_str(), req.editor_ready);
         args.extend([
             obfstring!("--format"),
-            format!("bv*{filter}+ba/b{filter}"),
+            format_selector,
             obfstring!("--merge-output-format"),
             "mp4".into(),
             obfstring!("--remux-video"),
@@ -296,5 +374,22 @@ mod tests {
         if let Some(p) = lock1 { let _ = fs::remove_file(p); }
         if let Some(p) = lock2 { let _ = fs::remove_file(p); }
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn validates_trim_timestamps_and_builds_editor_ready_format() {
+        assert_eq!(validate_trim_range(None, None).unwrap(), None);
+        assert_eq!(validate_trim_range(Some("00:15"), Some("01:45")).unwrap(), Some((15, 105)));
+        assert_eq!(validate_trim_range(Some("10"), Some("1:00:05")).unwrap(), Some((10, 3605)));
+        assert!(validate_trim_range(Some("01:00"), None).is_err());
+        assert!(validate_trim_range(Some("02:00"), Some("01:00")).is_err());
+        assert!(validate_trim_range(Some("--exec"), Some("01:00")).is_err());
+        assert!(validate_trim_range(Some("00:75"), Some("02:00")).is_err());
+
+        let h264 = build_video_format_selector("1080p", true);
+        assert!(h264.contains("vcodec^=avc1"));
+        assert!(h264.contains("[height<=1080]"));
+        let standard = build_video_format_selector("720p", false);
+        assert_eq!(standard, "bv*[height<=720]+ba/b[height<=720]");
     }
 }

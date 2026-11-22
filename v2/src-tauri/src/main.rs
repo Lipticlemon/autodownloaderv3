@@ -6,7 +6,7 @@ mod preferences;
 mod settings;
 
 use engine::{ActiveDownloads, DownloadRequest};
-use license::{LicenseDetails, LicenseStatus, ResetRequestInfo};
+use license::{LicenseDetails, LicenseStatus, ReferralRedeemResponse, ReferralStatus, ResetRequestInfo};
 use preferences::CloudPreferences;
 use settings::AppSettings;
 use std::collections::HashMap;
@@ -38,6 +38,21 @@ async fn get_license_details(ack_reset_id: Option<String>) -> Result<LicenseDeta
 #[tauri::command]
 async fn request_device_reset(reason: String) -> Result<ResetRequestInfo, String> {
     license::submit_device_reset(&reason).await
+}
+
+#[tauri::command]
+async fn get_referral_status() -> Result<ReferralStatus, String> {
+    license::fetch_referral_status().await
+}
+
+#[tauri::command]
+async fn redeem_referral_code(code: String) -> Result<ReferralRedeemResponse, String> {
+    license::redeem_referral_code(&code).await
+}
+
+#[tauri::command]
+async fn consume_referral_credit() -> Result<ReferralStatus, String> {
+    license::consume_referral_credit().await
 }
 
 #[tauri::command]
@@ -80,6 +95,9 @@ fn main() {
             activate_license,
             get_license_details,
             request_device_reset,
+            get_referral_status,
+            redeem_referral_code,
+            consume_referral_credit,
             load_settings,
             save_settings,
             sync_preferences,

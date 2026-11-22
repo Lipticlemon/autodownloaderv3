@@ -6,23 +6,35 @@ import { check } from '@tauri-apps/plugin-updater';
 import {
   AppSettings,
   DownloadRequest,
+  HistoryEntry,
   isTauriRuntime,
   LicenseDetails,
   LicenseStatus,
+  loadStoredHistory,
   LogPayload,
   ProgressPayload,
+  QueueItem,
+  ReferralRedeemResponse,
+  ReferralStatus,
   ResetRequestInfo,
+  saveStoredHistory,
+  TrimRange,
   webRuntime,
 } from './webRuntime';
 
 export type {
   AppSettings,
   DownloadRequest,
+  HistoryEntry,
   LicenseDetails,
   LicenseStatus,
   LogPayload,
   ProgressPayload,
+  QueueItem,
+  ReferralRedeemResponse,
+  ReferralStatus,
   ResetRequestInfo,
+  TrimRange,
 };
 
 export const api = {
@@ -47,6 +59,25 @@ export const api = {
     isTauriRuntime()
       ? invoke<ResetRequestInfo>('request_device_reset', { reason })
       : webRuntime.requestDeviceReset(reason),
+
+  getReferralStatus: () =>
+    isTauriRuntime()
+      ? invoke<ReferralStatus>('get_referral_status')
+      : webRuntime.getReferralStatus(),
+
+  redeemReferralCode: (code: string) =>
+    isTauriRuntime()
+      ? invoke<ReferralRedeemResponse>('redeem_referral_code', { code })
+      : webRuntime.redeemReferralCode(code),
+
+  consumeReferralCredit: () =>
+    isTauriRuntime()
+      ? invoke<ReferralStatus>('consume_referral_credit')
+      : webRuntime.consumeReferralCredit(),
+
+  loadHistory: () => loadStoredHistory(),
+
+  saveHistory: (entries: HistoryEntry[]) => saveStoredHistory(entries),
 
   loadSettings: () =>
     isTauriRuntime()

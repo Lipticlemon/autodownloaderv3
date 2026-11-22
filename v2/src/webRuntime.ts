@@ -62,6 +62,66 @@ export interface DownloadRequest {
   audio_only: boolean;
   playlist: boolean;
   file_name: string | null;
+  trim_start?: string | null;
+  trim_end?: string | null;
+  editor_ready?: boolean;
+}
+
+export interface TrimRange {
+  startSec: number;
+  endSec: number;
+  label: string;
+}
+
+export interface ReferralStatus {
+  enabled: boolean;
+  code: string;
+  referredBy: string | null;
+  starterClips: number;
+  bonusCredits: number;
+  usedCredits: number;
+  remainingClips: number;
+  referralsCount: number;
+  referrerRewardClips: number;
+  refereeRewardClips: number;
+  maxReferralsPerAccount: number;
+}
+
+export interface ReferralRedeemResponse {
+  awarded: number;
+  status: ReferralStatus;
+}
+
+export type QueueItemStatus = 'queued' | 'downloading' | 'completed' | 'failed' | 'cancelled';
+
+export interface QueueItem {
+  id: string;
+  url: string;
+  folder: string;
+  quality: string;
+  audioOnly: boolean;
+  playlist: boolean;
+  fileName: string | null;
+  trimStart: string | null;
+  trimEnd: string | null;
+  editorReady: boolean;
+  status: QueueItemStatus;
+  progress: number;
+  detail: string;
+  addedAt: string;
+}
+
+export interface HistoryEntry {
+  id: string;
+  url: string;
+  folder: string;
+  quality: string;
+  audioOnly: boolean;
+  playlist: boolean;
+  fileName: string | null;
+  trimLabel: string | null;
+  editorReady: boolean;
+  completedAt: string;
 }
 
 export interface ProgressPayload {
@@ -143,6 +203,133 @@ export function normalizeFileName(raw: string | null | undefined): string | null
     throw new Error('That file name is reserved by Windows.');
   }
   return trimmed;
+}
+
+export function parseTrimTimestamp(raw: string): number {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 12 || !/^[0-9:]+$/.test(trimmed)) {
+    throw new Error('Use SS, MM:SS, or HH:MM:SS for trim timestamps (example: 01:30).');
+  }
+  const parts = trimmed.split(':');
+  if (parts.length === 0 || parts.length > 3 || parts.some((p) => !p || p.length > 5)) {
+    throw new Error('Use SS, MM:SS, or HH:MM:SS for trim timestamps (example: 01:30).');
+  }
+  const nums = parts.map((p) => Number(p));
+  if (nums.some((n) => !Number.isInteger(n) || n < 0)) {
+    throw new Error('Use SS, MM:SS, or HH:MM:SS for trim timestamps.');
+  }
+  let total = 0;
+  if (nums.length === 1) {
+    total = nums[0];
+  } else if (nums.length === 2) {
+    if (nums[1] >= 60) throw new Error('Seconds must be under 60 when using MM:SS.');
+    total = nums[0] * 60 + nums[1];
+  } else {
+    if (nums[1] >= 60 || nums[2] >= 60) {
+      throw new Error('Minutes and seconds must be under 60 when using HH:MM:SS.');
+    }
+    total = nums[0] * 3600 + nums[1] * 60 + nums[2];
+  }
+  if (total > 86_399) {
+    throw new Error('Trim timestamps must be under 24 hours.');
+  }
+  return total;
+}
+
+export function formatSecondsTimestamp(totalSeconds: number): string {
+  const safe = Math.max(0, Math.floor(totalSeconds));
+  const hrs = Math.floor(safe / 3600);
+  const mins = Math.floor((safe % 3600) / 60);
+  const secs = safe % 60;
+  if (hrs > 0) {
+    return `${String(hrs).padStart(2, '0')}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  }
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+export function validateTrimRange(
+  start: string | null | undefined,
+  end: string | null | undefined
+): TrimRange | null {
+  const s = (start ?? '').trim();
+  const e = (end ?? '').trim();
+  if (!s && !e) return null;
+  if (!s || !e) {
+    throw new Error('Enter both a trim start time and a trim end time, or leave both blank.');
+  }
+  const startSec = parseTrimTimestamp(s);
+  const endSec = parseTrimTimestamp(e);
+  if (endSec <= startSec) {
+    throw new Error('Trim end time must be after trim start time.');
+  }
+  return {
+    startSec,
+    endSec,
+    label: `${formatSecondsTimestamp(startSec)} - ${formatSecondsTimestamp(endSec)}`,
+  };
+}
+
+export function parseBatchUrls(raw: string): { valid: string[]; invalid: string[] } {
+  const lines = raw
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const valid: string[] = [];
+  const invalid: string[] = [];
+  const seen = new Set<string>();
+  for (const line of lines) {
+    try {
+      const cleaned = validateUrl(line);
+      if (!seen.has(cleaned)) {
+        seen.add(cleaned);
+        valid.push(cleaned);
+      }
+    } catch {
+      invalid.push(line);
+    }
+  }
+  return { valid, invalid };
+}
+
+export function validateReferralCode(raw: string): string {
+  const cleaned = raw.trim().toUpperCase();
+  if (!/^REF-[A-Z0-9]{6,10}$/.test(cleaned)) {
+    throw new Error('Enter a valid referral code (example: REF-ABC123).');
+  }
+  return cleaned;
+}
+
+export function prependHistory(
+  entries: HistoryEntry[],
+  next: HistoryEntry,
+  maxEntries = 50
+): HistoryEntry[] {
+  return [next, ...entries.filter((item) => item.id !== next.id)].slice(0, Math.max(1, maxEntries));
+}
+
+export function getExpiringSoonDays(
+  details: LicenseDetails | null,
+  nowMs: number = Date.now()
+): number | null {
+  if (!details || !details.active || details.days === 0 || !details.expiresAt) return null;
+  const metrics = computeLicenseMetrics(details, nowMs);
+  if (metrics.isExpired || metrics.isUnlimited || metrics.daysRemainingValue === null) return null;
+  if (metrics.daysRemainingValue >= 1 && metrics.daysRemainingValue <= 3) {
+    return metrics.daysRemainingValue;
+  }
+  return null;
+}
+
+export function summarizeUrlLabel(url: string): string {
+  try {
+    const parsed = new URL(url);
+    const host = parsed.hostname.replace(/^www\./, '');
+    const path = `${parsed.pathname}${parsed.search}`.replace(/\/$/, '');
+    const shortPath = path.length > 34 ? `${path.slice(0, 31)}...` : path;
+    return shortPath ? `${host}${shortPath}` : host;
+  } catch {
+    return url.length > 48 ? `${url.slice(0, 45)}...` : url;
+  }
 }
 
 export function validateLicenseKeyFormat(rawKey: string): LicenseStatus {
@@ -316,6 +503,70 @@ export function computeLicenseMetrics(
 const SETTINGS_STORAGE_KEY = 'clip_downloader_v2_settings';
 const LICENSE_STORAGE_KEY = 'clip_downloader_v2_license';
 const LICENSE_DETAILS_STORAGE_KEY = 'clip_downloader_v2_license_details';
+const REFERRAL_STORAGE_KEY = 'clip_downloader_v2_referral';
+const HISTORY_STORAGE_KEY = 'clip_downloader_v2_history';
+
+function defaultPreviewReferralStatus(): ReferralStatus {
+  return {
+    enabled: true,
+    code: 'REF-CLIP26',
+    referredBy: null,
+    starterClips: 2,
+    bonusCredits: 0,
+    usedCredits: 0,
+    remainingClips: 2,
+    referralsCount: 0,
+    referrerRewardClips: 5,
+    refereeRewardClips: 3,
+    maxReferralsPerAccount: 50,
+  };
+}
+
+function loadPreviewReferralStatus(): ReferralStatus {
+  const base = defaultPreviewReferralStatus();
+  try {
+    const raw = localStorage.getItem(REFERRAL_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<ReferralStatus>;
+      const merged: ReferralStatus = { ...base, ...parsed };
+      merged.remainingClips = Math.max(0, merged.starterClips + merged.bonusCredits - merged.usedCredits);
+      return merged;
+    }
+  } catch {
+    // Fallback to default preview referral balance
+  }
+  return base;
+}
+
+function savePreviewReferralStatus(status: ReferralStatus) {
+  try {
+    localStorage.setItem(REFERRAL_STORAGE_KEY, JSON.stringify(status));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function loadStoredHistory(): HistoryEntry[] {
+  try {
+    const raw = localStorage.getItem(HISTORY_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((item): item is HistoryEntry => Boolean(item && typeof item.id === 'string' && typeof item.url === 'string'))
+      .slice(0, 50);
+  } catch {
+    return [];
+  }
+}
+
+export function saveStoredHistory(entries: HistoryEntry[]): void {
+  try {
+    localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(entries.slice(0, 50)));
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 function defaultPreviewLicenseDetails(): LicenseDetails {
   const now = Date.now();
@@ -405,7 +656,7 @@ function emitLog(id: string, rawLine: string) {
 function shouldForceActivationScreen(): boolean {
   if (typeof window === 'undefined') return false;
   const params = new URLSearchParams(window.location.search);
-  return params.get('activation') === '1';
+  return params.get('activation') === '1' || params.get('mode') === 'referral';
 }
 
 export const webRuntime = {
@@ -500,25 +751,74 @@ export const webRuntime = {
     }
   },
 
+  async getReferralStatus(): Promise<ReferralStatus> {
+    return loadPreviewReferralStatus();
+  },
+
+  async redeemReferralCode(code: string): Promise<ReferralRedeemResponse> {
+    const clean = validateReferralCode(code);
+    const current = loadPreviewReferralStatus();
+    if (!current.enabled) {
+      throw new Error('The referral program is currently paused.');
+    }
+    if (current.referredBy) {
+      throw new Error('This device has already claimed a referral code.');
+    }
+    if (clean === current.code) {
+      throw new Error('You cannot redeem your own referral code.');
+    }
+    const next: ReferralStatus = {
+      ...current,
+      referredBy: clean,
+      bonusCredits: current.bonusCredits + current.refereeRewardClips,
+      remainingClips: Math.max(
+        0,
+        current.starterClips + current.bonusCredits + current.refereeRewardClips - current.usedCredits
+      ),
+    };
+    savePreviewReferralStatus(next);
+    return { awarded: current.refereeRewardClips, status: next };
+  },
+
+  async consumeReferralCredit(): Promise<ReferralStatus> {
+    const current = loadPreviewReferralStatus();
+    if (!current.enabled) {
+      throw new Error('Free referral downloads are currently disabled. Activate a license key to continue.');
+    }
+    if (current.remainingClips <= 0) {
+      throw new Error('You have 0 free clip credits left. Share your referral code to earn more or activate a license key.');
+    }
+    const next: ReferralStatus = {
+      ...current,
+      usedCredits: current.usedCredits + 1,
+      remainingClips: Math.max(0, current.starterClips + current.bonusCredits - (current.usedCredits + 1)),
+    };
+    savePreviewReferralStatus(next);
+    return next;
+  },
+
   async startDownload(req: DownloadRequest): Promise<void> {
     const validUrl = validateUrl(req.url);
     const customName = normalizeFileName(req.file_name);
+    const trim = validateTrimRange(req.trim_start, req.trim_end);
     const ext = req.audio_only ? 'mp3' : 'mp4';
     const targetName = customName ? `${customName}.${ext}` : `clip.${ext}`;
 
     const jobState = { cancelled: false, timer: null as ReturnType<typeof setTimeout> | null };
     activeJobs.set(req.id, jobState);
 
-    const modeDesc = req.audio_only ? 'MP3 audio' : `${req.quality} video`;
-    emitLog(req.id, `[clip-engine] Starting ${modeDesc} download (${req.playlist ? 'playlist' : 'single clip'})`);
+    const codecLabel = !req.audio_only && req.editor_ready ? ' · H.264 editor-ready' : '';
+    const trimNote = trim ? ` · trim ${trim.label}` : '';
+    const modeDesc = req.audio_only ? 'MP3 audio' : `${req.quality} video${codecLabel}`;
+    emitLog(req.id, `[clip-engine] Starting ${modeDesc} download (${req.playlist ? 'playlist' : 'single clip'}${trimNote})`);
     emitLog(req.id, `[clip-engine] Source: ${validUrl}`);
     emitLog(req.id, `[clip-engine] Destination: ${req.folder}/${targetName}`);
 
     const steps: Array<{ pct: number; stage: string; detail: string; log: string; delayMs: number }> = [
-      { pct: 15, stage: 'Preparing', detail: 'Resolving media streams...', log: '[clip-engine] Extracting media formats...', delayMs: 140 },
-      { pct: 48, stage: 'Downloading', detail: '6.4 MiB/s  ETA 00:02', log: '[clip-engine] 48.0% at 6.4 MiB/s (4 concurrent fragments)', delayMs: 180 },
-      { pct: 84, stage: 'Downloading', detail: '8.1 MiB/s  ETA 00:01', log: '[clip-engine] 84.0% at 8.1 MiB/s — remuxing container', delayMs: 180 },
-      { pct: 100, stage: 'Completed', detail: `Saved ${targetName} to ${req.folder} (web preview simulation).`, log: `[clip-engine] Finished: ${req.folder}/${targetName}`, delayMs: 140 },
+      { pct: 15, stage: 'Preparing', detail: 'Resolving media streams...', log: `[clip-engine] Extracting media formats${!req.audio_only && req.editor_ready ? ' (preferring H.264 avc1 + m4a)' : ''}...`, delayMs: 110 },
+      { pct: 52, stage: 'Downloading', detail: '6.4 MiB/s  ETA 00:02', log: `[clip-engine] 52.0% at 6.4 MiB/s${trim ? ` (section *${trim.startSec}-${trim.endSec})` : ' (4 concurrent fragments)'}`, delayMs: 130 },
+      { pct: 86, stage: 'Downloading', detail: '8.1 MiB/s  ETA 00:01', log: '[clip-engine] 86.0% at 8.1 MiB/s — remuxing container', delayMs: 130 },
+      { pct: 100, stage: 'Completed', detail: `Saved ${targetName}${trimNote} to ${req.folder}.`, log: `[clip-engine] Finished: ${req.folder}/${targetName}`, delayMs: 100 },
     ];
 
     try {

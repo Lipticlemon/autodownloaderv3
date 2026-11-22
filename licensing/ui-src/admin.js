@@ -1,6 +1,6 @@
 'use strict';
 const $ = id => document.getElementById(id);
-let currentLicenses=[], currentDevices=[], currentResets=[], currentSite=null, supportedCurrencies=['USD','EUR','GBP','PHP','JPY','INR','AUD','CAD','SGD'], activeAdminTab='licenses', newKey='', flashTimer, savingAll=false, savingSite=false;
+let currentLicenses=[], currentDevices=[], currentResets=[], currentSite=null, currentReferral=null, currentReferralSummary=null, supportedCurrencies=['USD','EUR','GBP','PHP','JPY','INR','AUD','CAD','SGD'], activeAdminTab='licenses', newKey='', flashTimer, savingAll=false, savingSite=false, savingReferrals=false;
 const drafts = new Map(), expandedIds = new Set();
 function node(tag,text,cls){const x=document.createElement(tag);if(text!==undefined)x.textContent=text;if(cls)x.className=cls;return x}
 function announce(message,isError){const box=$('feedback');clearTimeout(flashTimer);box.textContent=message;box.classList.toggle('error',!!isError);box.hidden=false;flashTimer=setTimeout(()=>box.hidden=true,7000)}
@@ -146,6 +146,21 @@ function renderSiteEditor(){
   $('site-support-note').value=currentSite.supportNote||'';
   if($('site-updated-note'))$('site-updated-note').textContent=currentSite.updatedAt?'Last synced '+dateTime(currentSite.updatedAt,'just now')+' · Public endpoint /api/public/site':'Using default website settings · Click Save & sync to publish';
   renderPlanCards();
+  renderReferralEditor();
+}
+function renderReferralEditor(){
+  if(!currentReferral||!$('ref-starter'))return;
+  $('ref-starter').value=String(currentReferral.starterClips??2);
+  $('ref-referrer-reward').value=String(currentReferral.referrerRewardClips??5);
+  $('ref-referee-reward').value=String(currentReferral.refereeRewardClips??3);
+  $('ref-max-referrals').value=String(currentReferral.maxReferralsPerAccount??50);
+  $('ref-enabled').checked=!!currentReferral.enabled;
+  if($('ref-stats-summary')&&currentReferralSummary){
+    $('ref-stats-summary').textContent=currentReferralSummary.totalAccounts+' devices · '+currentReferralSummary.totalClaims+' referrals · '+currentReferralSummary.totalUsed+' free clips used';
+  }
+  if($('ref-updated-note')&&currentReferral.updatedAt){
+    $('ref-updated-note').textContent='Last updated '+dateTime(currentReferral.updatedAt,'just now')+' · Synced to desktop app and website';
+  }
 }
 function renderPlanCards(){
   const wrap=$('plan-editor-list');
@@ -217,6 +232,8 @@ async function refresh(){
   currentLicenses=result.licenses;currentDevices=result.devices;currentResets=Array.isArray(result.resetRequests)?result.resetRequests:[];
   if(siteRes&&siteRes.config){
     currentSite=siteRes.config;
+    if(siteRes.referralConfig)currentReferral=siteRes.referralConfig;
+    if(siteRes.referralSummary)currentReferralSummary=siteRes.referralSummary;
     if(Array.isArray(siteRes.currencies)&&siteRes.currencies.length)supportedCurrencies=siteRes.currencies;
     renderSiteEditor();
   }
@@ -282,6 +299,28 @@ if($('save-site'))$('save-site').addEventListener('click',async()=>{
     announce(e.message,true);
   }finally{
     savingSite=false;btn.disabled=false;btn.textContent='Save & sync to website';
+  }
+});
+if($('save-referrals'))$('save-referrals').addEventListener('click',async()=>{
+  if(savingReferrals)return;
+  const payload={
+    enabled:$('ref-enabled').checked,
+    starterClips:Number($('ref-starter').value),
+    referrerRewardClips:Number($('ref-referrer-reward').value),
+    refereeRewardClips:Number($('ref-referee-reward').value),
+    maxReferralsPerAccount:Number($('ref-max-referrals').value),
+  };
+  const btn=$('save-referrals');
+  savingReferrals=true;btn.disabled=true;btn.textContent='Saving…';
+  try{
+    const res=await call('referrals-save',{config:payload});
+    currentReferral=res.referralConfig;
+    renderReferralEditor();
+    announce('Referral clip rewards saved.');
+  }catch(e){
+    announce(e.message,true);
+  }finally{
+    savingReferrals=false;btn.disabled=false;btn.textContent='Save referral rewards';
   }
 });
 window.addEventListener('beforeunload',event=>{if(newKey||drafts.size){event.preventDefault();event.returnValue=''}});

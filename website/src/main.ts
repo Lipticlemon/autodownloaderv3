@@ -358,12 +358,12 @@ function renderPage(): void {
             <!-- Feature 01 (Wide with visual) -->
             <article class="hairline-panel md:col-span-7 overflow-hidden rounded-2xl flex flex-col justify-between">
               <div class="p-6 sm:p-8">
-                <div class="font-mono text-xs text-[#8D96AE]">01. ORIGINAL QUALITY ENGINE</div>
+                <div class="font-mono text-xs text-[#8D96AE]">01. TRIMMING &amp; EDITOR-READY H.264</div>
                 <h3 class="mt-3 font-display text-2xl font-semibold tracking-tight text-white">
-                  Full-resolution MP4 video and 320 kbps MP3 audio
+                  Trim exact timestamps and export CapCut-ready MP4s
                 </h3>
                 <p class="mt-2.5 max-w-xl text-sm leading-relaxed text-[#9EA5B8]">
-                  Pull crisp 4K, 1080p, or audio-only exports from YouTube, Instagram Reels, TikTok, and full playlists without watermarks or bitrate compression.
+                  Pull full-resolution 4K/1080p MP4 or 320 kbps MP3, cut exact start-to-end clip ranges before saving, and toggle Editor-Ready H.264 so files open cleanly in CapCut, Premiere Pro, and DaVinci Resolve.
                 </p>
               </div>
               <div class="relative h-52 sm:h-60 w-full overflow-hidden border-t border-white/8 media-visual-fallback">
@@ -379,8 +379,8 @@ function renderPage(): void {
                   style="background: linear-gradient(180deg, rgba(17,19,28,0.22) 0%, rgba(17,19,28,0.68) 100%);"
                 ></div>
                 <div class="absolute bottom-4 left-6 right-6 flex flex-wrap items-center justify-between gap-2 font-mono text-xs text-[#D8DFF0]">
-                  <span>2160p60 MP4 · 320k MP3</span>
-                  <span class="text-[#9EA5B8]">Direct local muxing</span>
+                  <span>H.264 MP4 · Timestamp Trim · 320k MP3</span>
+                  <span class="text-[#9EA5B8]">CapCut &amp; Premiere ready</span>
                 </div>
               </div>
             </article>
@@ -388,18 +388,18 @@ function renderPage(): void {
             <!-- Feature 02 (Compact) -->
             <article class="hairline-panel md:col-span-5 rounded-2xl p-6 sm:p-8 flex flex-col justify-between">
               <div>
-                <div class="font-mono text-xs text-[#8D96AE]">02. FOLDER SLOTS & NAMING</div>
+                <div class="font-mono text-xs text-[#8D96AE]">02. BATCH QUEUE &amp; HISTORY</div>
                 <h3 class="mt-3 font-display text-2xl font-semibold tracking-tight text-white">
-                  Save straight into organized client folders
+                  Queue multiple links and organize folders in one click
                 </h3>
                 <p class="mt-2.5 text-sm leading-relaxed text-[#9EA5B8]">
-                  Pin up to five destination folder slots and rename files before they hit disk. Switch between projects in a single click instead of sorting Downloads later.
+                  Paste a whole list of links into the sequential batch queue, route clips into five pinned folder slots, and reopen or re-queue past saves from your local Download History.
                 </p>
               </div>
               <div class="mt-8 space-y-2.5 border-t border-white/8 pt-5 font-mono text-xs">
                 <div class="flex items-center justify-between text-[#E6EBF7]">
                   <span>01 · D:\\Projects\\Client-A\\B-Roll</span>
-                  <span class="text-[#9A89F4]">Active</span>
+                  <span class="text-[#9A89F4]">Queued (3)</span>
                 </div>
                 <div class="flex items-center justify-between text-[#8891A8]">
                   <span>02 · D:\\Audio\\Soundbeds</span>
@@ -407,7 +407,7 @@ function renderPage(): void {
                 </div>
                 <div class="flex items-center justify-between text-[#8891A8]">
                   <span>03 · C:\\Users\\Studio\\References</span>
-                  <span>Saved</span>
+                  <span>History</span>
                 </div>
               </div>
             </article>
@@ -438,12 +438,12 @@ function renderPage(): void {
             <!-- Feature 04 (Wide with visual) -->
             <article class="hairline-panel md:col-span-7 overflow-hidden rounded-2xl flex flex-col justify-between">
               <div class="p-6 sm:p-8">
-                <div class="font-mono text-xs text-[#8D96AE]">04. FLEXIBLE DEVICE LICENSING</div>
+                <div class="font-mono text-xs text-[#8D96AE]">04. REFERRAL CLIPS &amp; DEVICE LICENSING</div>
                 <h3 class="mt-3 font-display text-2xl font-semibold tracking-tight text-white">
-                  Track your days and switch PCs from inside the app
+                  Earn free clips with referrals or manage your full license
                 </h3>
                 <p class="mt-2.5 max-w-xl text-sm leading-relaxed text-[#9EA5B8]">
-                  Open License Details anytime to inspect remaining days, expiry time, and active device count. Upgrading your workstation? Send a reset note right inside the app and get notified once approved.
+                  Start with free starter clips and invite friends with your personal referral code to earn bonus downloads. Ready for unlimited access? Activate a license key and manage PC transfers right inside the app.
                 </p>
               </div>
               <div class="relative h-52 sm:h-60 w-full overflow-hidden border-t border-white/8 transfer-visual-fallback">
@@ -543,6 +543,16 @@ function renderPage(): void {
               </summary>
               <p class="mt-3 pr-8 text-sm leading-relaxed text-[#9EA5B8]">
                 No. Everything needed to download MP4 videos, playlists, and MP3 audio is handled automatically by the desktop installer for Windows 10 and Windows 11 (64-bit).
+              </p>
+            </details>
+
+            <details class="group py-5">
+              <summary class="flex cursor-pointer items-center justify-between gap-4 text-left text-base font-medium text-white">
+                <span>Can I try Clip Downloader for free with referral clips?</span>
+                <span class="faq-chevron font-mono text-lg text-[#9EA5B8] transition-transform" aria-hidden="true">+</span>
+              </summary>
+              <p class="mt-3 pr-8 text-sm leading-relaxed text-[#9EA5B8]">
+                Yes. Install ${escapeHtml(config.brandName)} on Windows and choose "Use free referral clips" on the activation screen to start with free starter clip downloads. Share your personal referral code to earn extra free clips whenever friends join, or activate a full license key anytime for unlimited downloads.
               </p>
             </details>
 
