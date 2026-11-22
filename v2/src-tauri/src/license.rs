@@ -437,4 +437,16 @@ mod tests {
         };
         assert!(verify_license_proof(&pubkey_b64, nonce, &dev, expires, &bad_proof, issued_at + 5).is_err());
     }
+
+    #[test]
+    fn embedded_pinned_pubkey_is_valid_ed25519_key() {
+        let pk_b64 = pinned_public_key_b64().expect("license-pubkey.txt must contain a pinned public key");
+        let pk_bytes = base64::engine::general_purpose::STANDARD
+            .decode(pk_b64)
+            .expect("pinned public key must be valid base64");
+        let pk_arr: [u8; 32] = pk_bytes
+            .try_into()
+            .expect("pinned public key must decode to 32 bytes");
+        assert!(VerifyingKey::from_bytes(&pk_arr).is_ok());
+    }
 }

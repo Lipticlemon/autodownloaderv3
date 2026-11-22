@@ -162,7 +162,7 @@ function renderMain() {
       </div>
       <div style="display:flex;gap:10px;align-items:center;">
         <button id="themeBtn" class="btn">${settings.Theme === 'dark' ? 'Light mode' : 'Dark mode'}</button>
-        <span class="pill">v2.0.0</span>
+        <span class="pill">v2.0.1</span>
       </div>
     </header>
 

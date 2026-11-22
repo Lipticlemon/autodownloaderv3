@@ -67,7 +67,7 @@ try {
   r=await request('/api/admin/list');assert.equal(r.response.status,401,'Remembered sessions must expire after thirty days');
 } finally { Date.now=realNow; }
 env.ADMIN_TOKEN='different-rotated-super-long-administrator-value';r=await request('/api/admin/list');assert.equal(r.response.status,401,'Password rotation must invalidate remembered sessions');env.ADMIN_TOKEN=secret;
-cookie=rememberedCookie.slice(0,-1)+(rememberedCookie.endsWith('a')?'b':'a');r=await request('/api/admin/list');assert.equal(r.response.status,401,'Tampered remembered sessions must fail');
+const rDot=rememberedCookie.lastIndexOf('.');cookie=rememberedCookie.slice(0,rDot+1)+(rememberedCookie[rDot+1]==='a'?'b':'a')+rememberedCookie.slice(rDot+2);r=await request('/api/admin/list');assert.equal(r.response.status,401,'Tampered remembered sessions must fail');
 cookie=standardCookie;
 r=await request('/api/admin/create',{label:'Customer',maxDevices:1,days:30});assert.equal(r.response.status,200);const {id,key}=r.parsed;assert.match(key,/^CD-[\w-]{32}$/);assert(!JSON.stringify([...store.sql.exec('SELECT * FROM licenses WHERE id=?',id)]).includes(key));
 const one='a'.repeat(64),two='b'.repeat(64);

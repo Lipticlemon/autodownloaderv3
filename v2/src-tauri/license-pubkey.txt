@@ -9,3 +9,4 @@
 #
 # Leave blank (comments only) while migrating; once a public key is pasted here,
 # v2 will strictly reject any unsigned or forged license server response.
+3U2oW2kFRRNRiJ8CstxCAW03Jxrg+rk55FIGXpN+wHE=
