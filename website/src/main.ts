@@ -1,0 +1,742 @@
+import {
+  convertPrice,
+  countryDisplayName,
+  CURRENCY_CATALOG,
+  currencyDisplayName,
+  DEFAULT_SITE_CONFIG,
+  escapeHtml,
+  FALLBACK_USD_RATES,
+  formatDeviceLimit,
+  formatLocalPrice,
+  formatPlanDuration,
+  PricingPlan,
+  rebaseRates,
+  sanitizeSafeHref,
+  SiteConfig,
+  VisitorCurrencyState,
+} from './currency';
+import { loadSyncedSiteData } from './siteSync';
+import {
+  PREVIEW_PRESETS,
+  PreviewPreset,
+  PreviewState,
+  renderAppPreviewStage,
+} from './components/AppPreviewStage';
+import { renderOrderModalContent } from './components/OrderModal';
+
+interface AppState {
+  config: SiteConfig;
+  visitor: VisitorCurrencyState;
+  selectedCurrency: string;
+  userOverrodeCurrency: boolean;
+  syncComplete: boolean;
+  preview: PreviewState;
+  selectedPlanId: string | null;
+}
+
+const state: AppState = {
+  config: DEFAULT_SITE_CONFIG,
+  visitor: {
+    country: 'US',
+    currency: 'USD',
+    rateSource: 'fallback',
+    detectedBy: 'default',
+    rates: rebaseRates(DEFAULT_SITE_CONFIG.baseCurrency, FALLBACK_USD_RATES),
+  },
+  selectedCurrency: DEFAULT_SITE_CONFIG.baseCurrency,
+  userOverrodeCurrency: false,
+  syncComplete: false,
+  preview: {
+    activePresetId: 'youtube',
+    running: false,
+    progress: 0,
+    completed: false,
+  },
+  selectedPlanId: null,
+};
+
+let previewTimer: number | null = null;
+const root = document.getElementById('app');
+
+function stopPreviewTimer(): void {
+  if (previewTimer !== null) {
+    window.clearInterval(previewTimer);
+    previewTimer = null;
+  }
+}
+
+function updateDocumentMeta(config: SiteConfig): void {
+  document.title = `${config.brandName} — ${config.tagline}`;
+}
+
+function renderBrandMark(): string {
+  return `
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true" class="shrink-0">
+      <rect x="2" y="2" width="20" height="20" rx="5" fill="#6C52E8" fill-opacity="0.18" stroke="#8C77F7" stroke-width="1.5"/>
+      <path d="M12 7V14.5M12 14.5L8.75 11.25M12 14.5L15.25 11.25" stroke="#F5F7FA" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M7.5 17.25H16.5" stroke="#A899FF" stroke-width="1.75" stroke-linecap="round"/>
+    </svg>
+  `;
+}
+
+function renderCheckIcon(): string {
+  return `
+    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true" class="mt-0.5 shrink-0 text-[#8D7AF5]">
+      <path d="M3.5 8.25L6.5 11.25L12.75 4.75" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>
+  `;
+}
+
+function renderDownloadIcon(): string {
+  return `
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true" class="shrink-0">
+      <path d="M8 2.5V10.25M8 10.25L5 7.25M8 10.25L11 7.25M3 13H13" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>
+  `;
+}
+
+function renderPricingCards(): string {
+  const { config, selectedCurrency, visitor } = state;
+  const base = config.baseCurrency.toUpperCase();
+  const target = selectedCurrency.toUpperCase();
+
+  return config.plans
+    .map((plan) => {
+      const converted = convertPrice(plan.price, base, target, visitor.rates);
+      const formattedLocal = formatLocalPrice(converted, target);
+      const formattedBase = formatLocalPrice(plan.price, base);
+      const showBaseRef = target !== base;
+      const directHref = sanitizeSafeHref(plan.ctaUrl) || sanitizeSafeHref(config.purchaseUrl);
+      const durationLabel = formatPlanDuration(plan.days);
+      const devicesLabel = formatDeviceLimit(plan.maxDevices);
+
+      return `
+        <article
+          data-plan-card="${escapeHtml(plan.id)}"
+          class="${
+            plan.popular ? 'hairline-panel-featured' : 'hairline-panel'
+          } flex flex-col justify-between rounded-2xl p-6 sm:p-7"
+        >
+          <div>
+            <div class="flex items-baseline justify-between gap-3">
+              <h3 class="font-display text-xl font-semibold tracking-tight text-white">
+                ${escapeHtml(plan.name)}
+              </h3>
+              ${
+                plan.popular
+                  ? '<span class="text-xs font-semibold uppercase tracking-[0.08em] text-[#A293FB]">Most popular</span>'
+                  : ''
+              }
+            </div>
+            <p class="mt-2 text-sm leading-relaxed text-[#9EA5B8]">
+              ${escapeHtml(plan.tagline)}
+            </p>
+
+            <div class="mt-6 border-t border-white/8 pt-6">
+              <div class="flex items-baseline gap-2.5">
+                <span
+                  class="font-display text-4xl font-semibold tracking-tight text-white tabular-nums"
+                  data-testid="plan-price-${escapeHtml(plan.id)}"
+                >
+                  ${escapeHtml(formattedLocal)}
+                </span>
+                <span class="font-mono text-xs text-[#8891A8]">${escapeHtml(target)}</span>
+              </div>
+              <div class="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[#9EA5B8] tabular-nums">
+                <span>${escapeHtml(durationLabel)}</span>
+                <span aria-hidden="true" class="text-white/25">·</span>
+                <span>${escapeHtml(devicesLabel)}</span>
+                ${
+                  showBaseRef
+                    ? `<span aria-hidden="true" class="text-white/25">·</span>
+                       <span class="font-mono text-[#7C859C]">≈ ${escapeHtml(formattedBase)} ${escapeHtml(base)}</span>`
+                    : ''
+                }
+              </div>
+            </div>
+
+            <ul class="mt-6 space-y-2.5 text-sm text-[#C8D0E2]">
+              ${plan.features
+                .map(
+                  (feature) => `
+                    <li class="flex items-start gap-2.5">
+                      ${renderCheckIcon()}
+                      <span>${escapeHtml(feature)}</span>
+                    </li>
+                  `
+                )
+                .join('')}
+            </ul>
+          </div>
+
+          <div class="mt-8 pt-2">
+            ${
+              directHref
+                ? `<a
+                    href="${escapeHtml(directHref)}"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="inline-flex w-full items-center justify-center rounded-lg px-4 py-2.5 text-sm font-semibold ${
+                      plan.popular
+                        ? 'bg-[#6C52E8] text-white hover:bg-[#7D65F0]'
+                        : 'border border-white/12 bg-white/5 text-white hover:bg-white/10'
+                    }"
+                  >
+                    ${escapeHtml(plan.ctaLabel)}
+                  </a>`
+                : `<button
+                    type="button"
+                    data-select-plan="${escapeHtml(plan.id)}"
+                    class="inline-flex w-full items-center justify-center rounded-lg px-4 py-2.5 text-sm font-semibold cursor-pointer ${
+                      plan.popular
+                        ? 'bg-[#6C52E8] text-white hover:bg-[#7D65F0]'
+                        : 'border border-white/12 bg-white/5 text-white hover:bg-white/10'
+                    }"
+                  >
+                    ${escapeHtml(plan.ctaLabel)}
+                  </button>`
+            }
+          </div>
+        </article>
+      `;
+    })
+    .join('');
+}
+
+function renderPricingSection(): string {
+  const { visitor, selectedCurrency, userOverrodeCurrency, config } = state;
+  const countryName = countryDisplayName(visitor.country);
+  const locationContext = userOverrodeCurrency
+    ? `Showing prices in ${currencyDisplayName(selectedCurrency)}`
+    : `Converted automatically for ${countryName} (${selectedCurrency})`;
+
+  const gridColsClass =
+    config.plans.length === 1
+      ? 'md:grid-cols-1 max-w-md'
+      : config.plans.length === 2
+        ? 'md:grid-cols-2 max-w-4xl'
+        : 'lg:grid-cols-3';
+
+  return `
+    <section id="pricing" class="mx-auto max-w-6xl px-5 py-24 sm:px-8 md:py-32">
+      <div class="flex flex-col justify-between gap-6 md:flex-row md:items-end">
+        <div class="max-w-2xl">
+          <div class="font-mono text-xs tracking-wide text-[#9A89F4]">03. PRICING</div>
+          <h2 class="mt-3 font-display text-3xl font-semibold tracking-tight text-white sm:text-4xl">
+            Simple licenses in your local currency.
+          </h2>
+          <p class="mt-3 text-base leading-relaxed text-[#9EA5B8]" data-testid="currency-status">
+            ${escapeHtml(locationContext)}. One activation key per license — no recurring subscriptions unless you renew.
+          </p>
+        </div>
+
+        <div class="flex items-center gap-3 self-start md:self-auto">
+          <label for="currency-selector" class="text-xs font-medium text-[#9EA5B8]">
+            Currency
+          </label>
+          <select
+            id="currency-selector"
+            aria-label="Display currency"
+            class="rounded-lg border border-white/12 bg-[#121521] px-3 py-2 font-mono text-xs text-[#F5F7FA] focus:border-[#7D65F0] focus:outline-none"
+          >
+            ${CURRENCY_CATALOG.map(
+              (item) => `
+                <option value="${item.code}" ${
+                  item.code === selectedCurrency ? 'selected' : ''
+                }>
+                  ${item.code} — ${escapeHtml(item.name)}
+                </option>
+              `
+            ).join('')}
+          </select>
+        </div>
+      </div>
+
+      <div class="mt-12 grid gap-6 ${gridColsClass}" data-testid="pricing-grid">
+        ${renderPricingCards()}
+      </div>
+
+      <p class="mt-8 text-xs leading-relaxed text-[#7E879E]">
+        Exchange rates update automatically based on your region. Need to move your license to a new computer later? Open License Details inside ${escapeHtml(config.brandName)} to send a device reset request directly to support.
+      </p>
+    </section>
+  `;
+}
+
+function renderPage(): void {
+  if (!root) return;
+  const { config } = state;
+  const safeDownloadHref = sanitizeSafeHref(config.downloadUrl) || '#pricing';
+
+  root.innerHTML = `
+    <div class="min-h-screen flex flex-col">
+      <!-- Strict 3-zone Top Bar -->
+      <header class="sticky top-0 z-40 border-b border-white/8 bg-[#090A0F]/82 backdrop-blur-md">
+        <div class="mx-auto flex h-16 max-w-6xl items-center justify-between gap-4 px-5 sm:px-8">
+          <a href="#" class="flex items-center gap-2.5 whitespace-nowrap font-display text-base font-semibold tracking-tight text-white">
+            ${renderBrandMark()}
+            <span>${escapeHtml(config.brandName)}</span>
+          </a>
+
+          <nav aria-label="Primary navigation" class="hidden md:flex items-center gap-7 text-sm font-medium text-[#A4ACC0]">
+            <a href="#features" class="whitespace-nowrap hover:text-white">Features</a>
+            <a href="#workflow" class="whitespace-nowrap hover:text-white">Workflow</a>
+            <a href="#pricing" class="whitespace-nowrap hover:text-white">Pricing</a>
+            <a href="#faq" class="whitespace-nowrap hover:text-white">FAQ</a>
+          </nav>
+
+          <a
+            href="${escapeHtml(safeDownloadHref)}"
+            class="inline-flex shrink-0 items-center gap-2 whitespace-nowrap rounded-lg bg-[#6C52E8] px-3.5 py-2 text-xs sm:text-sm font-semibold text-white hover:bg-[#7D65F0]"
+          >
+            ${renderDownloadIcon()}
+            <span>${escapeHtml(config.downloadLabel)}</span>
+          </a>
+        </div>
+      </header>
+
+      <main class="flex-1">
+        <!-- Hero Section -->
+        <section id="download" class="mx-auto max-w-6xl px-5 pt-12 pb-20 sm:px-8 md:pt-16 md:pb-24">
+          <div class="mx-auto max-w-3xl text-center">
+            <p class="font-mono text-xs tracking-wide text-[#9A89F4]">
+              ${escapeHtml(config.releaseVersion)} · Native Windows Desktop App
+            </p>
+            <h1
+              data-testid="hero-title"
+              class="mt-3.5 font-display text-4xl font-semibold tracking-[-0.03em] text-white sm:text-5xl md:text-[3.5rem] md:leading-[1.05]"
+            >
+              ${escapeHtml(config.heroTitle)}
+            </h1>
+            <p
+              data-testid="hero-subtitle"
+              class="mx-auto mt-4 max-w-2xl text-base leading-relaxed text-[#A3ABC0] sm:text-lg"
+            >
+              ${escapeHtml(config.heroSubtitle)}
+            </p>
+
+            <div class="mt-7 flex flex-wrap items-center justify-center gap-3.5">
+              <a
+                href="${escapeHtml(safeDownloadHref)}"
+                data-testid="hero-download-link"
+                class="inline-flex items-center gap-2.5 rounded-lg bg-[#6C52E8] px-6 py-3 text-sm font-semibold text-white hover:bg-[#7D65F0] shadow-[0_14px_34px_-12px_rgba(108,82,232,0.72)]"
+              >
+                ${renderDownloadIcon()}
+                <span>${escapeHtml(config.downloadLabel)}</span>
+              </a>
+              <a
+                href="#pricing"
+                class="inline-flex items-center rounded-lg border border-white/12 bg-white/4 px-5 py-3 text-sm font-semibold text-[#E8ECF7] hover:bg-white/8"
+              >
+                View pricing
+              </a>
+            </div>
+
+            <p class="mt-4 text-xs leading-relaxed text-[#7E879E]" data-testid="support-note">
+              ${escapeHtml(config.supportNote)}
+            </p>
+          </div>
+
+          <div id="preview-stage-mount" class="mt-10 md:mt-12">
+            ${renderAppPreviewStage(state.preview, config.releaseVersion)}
+          </div>
+        </section>
+
+        <!-- Bento Capabilities Section -->
+        <section id="features" class="mx-auto max-w-6xl border-t border-white/8 px-5 py-24 sm:px-8 md:py-32">
+          <div class="max-w-2xl">
+            <div class="font-mono text-xs tracking-wide text-[#9A89F4]">01. CAPABILITIES</div>
+            <h2 class="mt-3 font-display text-3xl font-semibold tracking-tight text-white sm:text-4xl">
+              Built like a desktop utility, not a crowded browser converter.
+            </h2>
+            <p class="mt-3 text-base leading-relaxed text-[#9EA5B8]">
+              Everything runs natively on your Windows machine — no browser extensions, pop-up ads, or terminal commands.
+            </p>
+          </div>
+
+          <div class="mt-12 grid gap-5 md:grid-cols-12">
+            <!-- Feature 01 (Wide with visual) -->
+            <article class="hairline-panel md:col-span-7 overflow-hidden rounded-2xl flex flex-col justify-between">
+              <div class="p-6 sm:p-8">
+                <div class="font-mono text-xs text-[#8D96AE]">01. ORIGINAL QUALITY ENGINE</div>
+                <h3 class="mt-3 font-display text-2xl font-semibold tracking-tight text-white">
+                  Full-resolution MP4 video and 320 kbps MP3 audio
+                </h3>
+                <p class="mt-2.5 max-w-xl text-sm leading-relaxed text-[#9EA5B8]">
+                  Pull crisp 4K, 1080p, or audio-only exports from YouTube, Instagram Reels, TikTok, and full playlists without watermarks or bitrate compression.
+                </p>
+              </div>
+              <div class="relative h-52 sm:h-60 w-full overflow-hidden border-t border-white/8 media-visual-fallback">
+                <img
+                  src="/images/bento-media.jpg"
+                  alt="Abstract dark glass video frames and audio waveform strips representing crisp media conversion"
+                  referrerpolicy="no-referrer"
+                  class="h-full w-full object-cover opacity-90"
+                  onerror="this.style.display='none'"
+                />
+                <div
+                  class="pointer-events-none absolute inset-0"
+                  style="background: linear-gradient(180deg, rgba(17,19,28,0.22) 0%, rgba(17,19,28,0.68) 100%);"
+                ></div>
+                <div class="absolute bottom-4 left-6 right-6 flex flex-wrap items-center justify-between gap-2 font-mono text-xs text-[#D8DFF0]">
+                  <span>2160p60 MP4 · 320k MP3</span>
+                  <span class="text-[#9EA5B8]">Direct local muxing</span>
+                </div>
+              </div>
+            </article>
+
+            <!-- Feature 02 (Compact) -->
+            <article class="hairline-panel md:col-span-5 rounded-2xl p-6 sm:p-8 flex flex-col justify-between">
+              <div>
+                <div class="font-mono text-xs text-[#8D96AE]">02. FOLDER SLOTS & NAMING</div>
+                <h3 class="mt-3 font-display text-2xl font-semibold tracking-tight text-white">
+                  Save straight into organized client folders
+                </h3>
+                <p class="mt-2.5 text-sm leading-relaxed text-[#9EA5B8]">
+                  Pin up to five destination folder slots and rename files before they hit disk. Switch between projects in a single click instead of sorting Downloads later.
+                </p>
+              </div>
+              <div class="mt-8 space-y-2.5 border-t border-white/8 pt-5 font-mono text-xs">
+                <div class="flex items-center justify-between text-[#E6EBF7]">
+                  <span>01 · D:\\Projects\\Client-A\\B-Roll</span>
+                  <span class="text-[#9A89F4]">Active</span>
+                </div>
+                <div class="flex items-center justify-between text-[#8891A8]">
+                  <span>02 · D:\\Audio\\Soundbeds</span>
+                  <span>Saved</span>
+                </div>
+                <div class="flex items-center justify-between text-[#8891A8]">
+                  <span>03 · C:\\Users\\Studio\\References</span>
+                  <span>Saved</span>
+                </div>
+              </div>
+            </article>
+
+            <!-- Feature 03 (Compact) -->
+            <article class="hairline-panel md:col-span-5 rounded-2xl p-6 sm:p-8 flex flex-col justify-between">
+              <div>
+                <div class="font-mono text-xs text-[#8D96AE]">03. SIGNED AUTO-UPDATES</div>
+                <h3 class="mt-3 font-display text-2xl font-semibold tracking-tight text-white">
+                  Always compatible when sites change
+                </h3>
+                <p class="mt-2.5 text-sm leading-relaxed text-[#9EA5B8]">
+                  Platforms change video formats constantly. ${escapeHtml(config.brandName)} verifies cryptographically signed updates automatically so downloads keep working smoothly.
+                </p>
+              </div>
+              <div class="mt-8 border-t border-white/8 pt-5 font-mono text-xs text-[#A3ABC0] space-y-1.5">
+                <div class="flex items-center justify-between">
+                  <span>Installer signature</span>
+                  <span class="text-[#E6EBF7]">Verified Ed25519</span>
+                </div>
+                <div class="flex items-center justify-between">
+                  <span>Current release</span>
+                  <span class="text-[#E6EBF7]">${escapeHtml(config.releaseVersion)}</span>
+                </div>
+              </div>
+            </article>
+
+            <!-- Feature 04 (Wide with visual) -->
+            <article class="hairline-panel md:col-span-7 overflow-hidden rounded-2xl flex flex-col justify-between">
+              <div class="p-6 sm:p-8">
+                <div class="font-mono text-xs text-[#8D96AE]">04. FLEXIBLE DEVICE LICENSING</div>
+                <h3 class="mt-3 font-display text-2xl font-semibold tracking-tight text-white">
+                  Track your days and switch PCs from inside the app
+                </h3>
+                <p class="mt-2.5 max-w-xl text-sm leading-relaxed text-[#9EA5B8]">
+                  Open License Details anytime to inspect remaining days, expiry time, and active device count. Upgrading your workstation? Send a reset note right inside the app and get notified once approved.
+                </p>
+              </div>
+              <div class="relative h-52 sm:h-60 w-full overflow-hidden border-t border-white/8 transfer-visual-fallback">
+                <img
+                  src="/images/bento-transfer.jpg"
+                  alt="Minimal obsidian architectural tiles linked by an indigo light bridge illustrating seamless device license transfers"
+                  referrerpolicy="no-referrer"
+                  class="h-full w-full object-cover opacity-90"
+                  onerror="this.style.display='none'"
+                />
+                <div
+                  class="pointer-events-none absolute inset-0"
+                  style="background: linear-gradient(180deg, rgba(17,19,28,0.2) 0%, rgba(17,19,28,0.7) 100%);"
+                ></div>
+                <div class="absolute bottom-4 left-6 right-6 flex flex-wrap items-center justify-between gap-2 font-mono text-xs text-[#D8DFF0]">
+                  <span>In-app License Details & Device Reset</span>
+                  <span class="text-[#9EA5B8]">Instant status notification</span>
+                </div>
+              </div>
+            </article>
+          </div>
+        </section>
+
+        <!-- 3-Step Workflow Section -->
+        <section id="workflow" class="mx-auto max-w-6xl border-t border-white/8 px-5 py-24 sm:px-8 md:py-32">
+          <div class="max-w-2xl">
+            <div class="font-mono text-xs tracking-wide text-[#9A89F4]">02. WORKFLOW</div>
+            <h2 class="mt-3 font-display text-3xl font-semibold tracking-tight text-white sm:text-4xl">
+              From copied link to local file in three steps.
+            </h2>
+          </div>
+
+          <div class="mt-12 grid gap-8 md:grid-cols-3">
+            <div class="border-t border-white/12 pt-6">
+              <div class="font-mono text-xs text-[#9A89F4]">01.</div>
+              <h3 class="mt-3 font-display text-xl font-semibold text-white">Install on Windows</h3>
+              <p class="mt-2.5 text-sm leading-relaxed text-[#9EA5B8]">
+                Download the lightweight Windows 10/11 installer and activate your license key. No Python, Node, or manual FFmpeg setup required.
+              </p>
+            </div>
+            <div class="border-t border-white/12 pt-6">
+              <div class="font-mono text-xs text-[#9A89F4]">02.</div>
+              <h3 class="mt-3 font-display text-xl font-semibold text-white">Paste and pick format</h3>
+              <p class="mt-2.5 text-sm leading-relaxed text-[#9EA5B8]">
+                Drop any supported link or playlist, choose your resolution or MP3 audio mode, and optionally set a clean custom filename.
+              </p>
+            </div>
+            <div class="border-t border-white/12 pt-6">
+              <div class="font-mono text-xs text-[#9A89F4]">03.</div>
+              <h3 class="mt-3 font-display text-xl font-semibold text-white">Save directly to disk</h3>
+              <p class="mt-2.5 text-sm leading-relaxed text-[#9EA5B8]">
+                Track live speed and progress right inside the desktop window, then open the saved folder immediately when the file finishes.
+              </p>
+            </div>
+          </div>
+        </section>
+
+        <!-- Pricing Section (Synced + Auto IP Currency) -->
+        <div id="pricing-mount" class="border-t border-white/8">
+          ${renderPricingSection()}
+        </div>
+
+        <!-- FAQ Section -->
+        <section id="faq" class="mx-auto max-w-4xl border-t border-white/8 px-5 py-24 sm:px-8 md:py-32">
+          <div class="max-w-2xl">
+            <div class="font-mono text-xs tracking-wide text-[#9A89F4]">04. QUESTIONS</div>
+            <h2 class="mt-3 font-display text-3xl font-semibold tracking-tight text-white sm:text-4xl">
+              Frequently asked questions
+            </h2>
+          </div>
+
+          <div class="mt-10 divide-y divide-white/8 border-y border-white/8">
+            <details class="group py-5">
+              <summary class="flex cursor-pointer items-center justify-between gap-4 text-left text-base font-medium text-white">
+                <span>How does automatic currency pricing work?</span>
+                <span class="faq-chevron font-mono text-lg text-[#9EA5B8] transition-transform" aria-hidden="true">+</span>
+              </summary>
+              <p class="mt-3 pr-8 text-sm leading-relaxed text-[#9EA5B8]">
+                When you open this page, we detect your region from your connection and convert all plan prices into your local currency using current exchange rates. You can also switch to any of the 38 supported currencies using the selector above the pricing cards.
+              </p>
+            </details>
+
+            <details class="group py-5">
+              <summary class="flex cursor-pointer items-center justify-between gap-4 text-left text-base font-medium text-white">
+                <span>What happens if I switch to a new Windows PC?</span>
+                <span class="faq-chevron font-mono text-lg text-[#9EA5B8] transition-transform" aria-hidden="true">+</span>
+              </summary>
+              <p class="mt-3 pr-8 text-sm leading-relaxed text-[#9EA5B8]">
+                Open the License button inside ${escapeHtml(config.brandName)}, write a short reason in the device reset box, and submit it. Once reviewed and approved, you will receive an in-app notification and your license slots will reset for your new computer.
+              </p>
+            </details>
+
+            <details class="group py-5">
+              <summary class="flex cursor-pointer items-center justify-between gap-4 text-left text-base font-medium text-white">
+                <span>Does ${escapeHtml(config.brandName)} require terminal tools or extra installs?</span>
+                <span class="faq-chevron font-mono text-lg text-[#9EA5B8] transition-transform" aria-hidden="true">+</span>
+              </summary>
+              <p class="mt-3 pr-8 text-sm leading-relaxed text-[#9EA5B8]">
+                No. Everything needed to download MP4 videos, playlists, and MP3 audio is handled automatically by the desktop installer for Windows 10 and Windows 11 (64-bit).
+              </p>
+            </details>
+
+            <details class="group py-5">
+              <summary class="flex cursor-pointer items-center justify-between gap-4 text-left text-base font-medium text-white">
+                <span>How do updates work after I install?</span>
+                <span class="faq-chevron font-mono text-lg text-[#9EA5B8] transition-transform" aria-hidden="true">+</span>
+              </summary>
+              <p class="mt-3 pr-8 text-sm leading-relaxed text-[#9EA5B8]">
+                You can check for updates directly inside the app. Every release is cryptographically verified before installation so you always get authentic builds.
+              </p>
+            </details>
+          </div>
+        </section>
+
+        <!-- Final Quiet CTA Band -->
+        <section class="mx-auto max-w-6xl border-t border-white/8 px-5 py-20 sm:px-8">
+          <div class="hairline-panel flex flex-col items-start justify-between gap-6 rounded-2xl p-8 sm:flex-row sm:items-center sm:p-10">
+            <div>
+              <h2 class="font-display text-2xl font-semibold tracking-tight text-white sm:text-3xl">
+                Ready for cleaner Windows downloads?
+              </h2>
+              <p class="mt-2 text-sm text-[#9EA5B8]">
+                Install ${escapeHtml(config.brandName)} ${escapeHtml(config.releaseVersion)} in under a minute.
+              </p>
+            </div>
+            <a
+              href="${escapeHtml(safeDownloadHref)}"
+              class="inline-flex shrink-0 items-center gap-2.5 rounded-lg bg-[#6C52E8] px-5 py-3 text-sm font-semibold text-white hover:bg-[#7D65F0]"
+            >
+              ${renderDownloadIcon()}
+              <span>${escapeHtml(config.downloadLabel)}</span>
+            </a>
+          </div>
+        </section>
+      </main>
+
+      <!-- Quiet Footer -->
+      <footer class="border-t border-white/8 py-10">
+        <div class="mx-auto flex max-w-6xl flex-col items-start justify-between gap-4 px-5 text-xs text-[#7C859C] sm:flex-row sm:items-center sm:px-8">
+          <div class="flex items-center gap-2.5">
+            ${renderBrandMark()}
+            <span class="font-medium text-[#CBD2E4]">${escapeHtml(config.brandName)}</span>
+            <span aria-hidden="true">·</span>
+            <span>${escapeHtml(config.releaseVersion)}</span>
+          </div>
+          <div class="flex flex-wrap items-center gap-5">
+            <a href="#features" class="hover:text-white">Features</a>
+            <a href="#workflow" class="hover:text-white">Workflow</a>
+            <a href="#pricing" class="hover:text-white">Pricing</a>
+            <a href="#faq" class="hover:text-white">FAQ</a>
+            <a href="${escapeHtml(safeDownloadHref)}" class="hover:text-white">Windows Installer</a>
+          </div>
+        </div>
+      </footer>
+
+      <!-- Accessible Order Dialog -->
+      <dialog
+        id="order-dialog"
+        class="order-dialog"
+        aria-labelledby="order-dialog-title"
+      ></dialog>
+    </div>
+  `;
+
+  bindEvents();
+}
+
+function rerenderPreviewOnly(): void {
+  const mount = document.getElementById('preview-stage-mount');
+  if (!mount) return;
+  mount.innerHTML = renderAppPreviewStage(state.preview, state.config.releaseVersion);
+  bindPreviewEvents();
+}
+
+function rerenderPricingOnly(): void {
+  const mount = document.getElementById('pricing-mount');
+  if (!mount) return;
+  mount.innerHTML = renderPricingSection();
+  bindPricingEvents();
+}
+
+function openOrderModal(plan: PricingPlan): void {
+  const dialog = document.getElementById('order-dialog') as HTMLDialogElement | null;
+  if (!dialog) return;
+  state.selectedPlanId = plan.id;
+  dialog.innerHTML = renderOrderModalContent({
+    plan,
+    config: state.config,
+    activeCurrency: state.selectedCurrency,
+    rates: state.visitor.rates,
+  });
+
+  dialog.querySelector('[data-close-order-modal]')?.addEventListener('click', () => {
+    dialog.close();
+  });
+
+  if (!dialog.open) {
+    dialog.showModal();
+  }
+}
+
+function bindPreviewEvents(): void {
+  document.querySelectorAll<HTMLButtonElement>('[data-preview-tab]').forEach((button) => {
+    button.addEventListener('click', () => {
+      const nextId = button.dataset.previewTab as PreviewPreset['id'] | undefined;
+      if (!nextId || !PREVIEW_PRESETS.some((p) => p.id === nextId)) return;
+      stopPreviewTimer();
+      state.preview = {
+        activePresetId: nextId,
+        running: false,
+        progress: 0,
+        completed: false,
+      };
+      rerenderPreviewOnly();
+    });
+  });
+
+  const runButton = document.querySelector<HTMLButtonElement>('[data-preview-run]');
+  runButton?.addEventListener('click', () => {
+    if (state.preview.running) return;
+    stopPreviewTimer();
+    state.preview = {
+      ...state.preview,
+      running: true,
+      completed: false,
+      progress: 12,
+    };
+    rerenderPreviewOnly();
+
+    previewTimer = window.setInterval(() => {
+      const next = Math.min(100, state.preview.progress + 22);
+      if (next >= 100) {
+        stopPreviewTimer();
+        state.preview = {
+          ...state.preview,
+          running: false,
+          completed: true,
+          progress: 100,
+        };
+      } else {
+        state.preview = {
+          ...state.preview,
+          progress: next,
+        };
+      }
+      rerenderPreviewOnly();
+    }, 180);
+  });
+}
+
+function bindPricingEvents(): void {
+  const select = document.getElementById('currency-selector') as HTMLSelectElement | null;
+  select?.addEventListener('change', () => {
+    state.selectedCurrency = select.value.toUpperCase();
+    state.userOverrodeCurrency = true;
+    rerenderPricingOnly();
+  });
+
+  document.querySelectorAll<HTMLButtonElement>('[data-select-plan]').forEach((button) => {
+    button.addEventListener('click', () => {
+      const planId = button.dataset.selectPlan;
+      const plan = state.config.plans.find((item) => item.id === planId);
+      if (plan) openOrderModal(plan);
+    });
+  });
+}
+
+function bindEvents(): void {
+  bindPreviewEvents();
+  bindPricingEvents();
+
+  const dialog = document.getElementById('order-dialog') as HTMLDialogElement | null;
+  dialog?.addEventListener('click', (event) => {
+    if (event.target === dialog) {
+      dialog.close();
+    }
+  });
+}
+
+async function bootstrap(): Promise<void> {
+  updateDocumentMeta(state.config);
+  renderPage();
+
+  const synced = await loadSyncedSiteData();
+  state.config = synced.config;
+  state.visitor = synced.visitor;
+  if (!state.userOverrodeCurrency) {
+    state.selectedCurrency = synced.visitor.currency;
+  }
+  state.syncComplete = true;
+
+  updateDocumentMeta(state.config);
+  renderPage();
+}
+
+void bootstrap();

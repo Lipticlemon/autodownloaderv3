@@ -4,7 +4,7 @@ import { mkdirSync } from 'node:fs';
 import { dirname,join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import worker,{LicenseStore} from './worker.mjs';
-const records=new Map(),devices=new Map(),attempts=new Map(),rates=new Map(),preferences=new Map(),resetRequests=new Map();
+const records=new Map(),devices=new Map(),attempts=new Map(),rates=new Map(),preferences=new Map(),resetRequests=new Map(),siteConfig=new Map(),fxCache=new Map();
 class Sql {
   exec(q,...a){
     if(q.startsWith('CREATE TABLE')||q.startsWith('CREATE INDEX'))return [];
@@ -39,6 +39,10 @@ class Sql {
     if(q.startsWith('SELECT requests,started'))return rates.has(a[0])?[{...rates.get(a[0])}]:[];
     if(q.startsWith('INSERT INTO validation_rates')){rates.set(a[0],{requests:1,started:a[1]});return [];}
     if(q.startsWith('UPDATE validation_rates')){rates.get(a[0]).requests++;return [];}
+    if(q.startsWith('SELECT payload,updated_at FROM site_config'))return siteConfig.has(1)?[{...siteConfig.get(1)}]:[];
+    if(q.startsWith('INSERT INTO site_config')){siteConfig.set(1,{payload:a[0],updated_at:a[1]});return [];}
+    if(q.startsWith('SELECT rates,fetched_at FROM fx_cache'))return fxCache.has(a[0])?[{...fxCache.get(a[0])}]:[];
+    if(q.startsWith('INSERT INTO fx_cache')){fxCache.set(a[0],{rates:a[1],fetched_at:a[2]});return [];}
     throw Error('Unexpected SQL: '+q);
   }
 }
@@ -46,7 +50,7 @@ const secret='test-only-super-long-random-administrator-value';
 const dbPath=join(dirname(fileURLToPath(import.meta.url)),'runs',crypto.randomUUID(),'checks.sqlite');
 const py='import json,sqlite3,sys\np=json.loads(sys.argv[1]); c=sqlite3.connect(p["db"]); c.row_factory=sqlite3.Row; r=c.execute(p["q"],p["a"]); out=[dict(x) for x in r.fetchall()] if r.description else []; c.commit(); c.close(); print(json.dumps(out))';
 class RealSql { constructor(){mkdirSync(dirname(dbPath),{recursive:true});} exec(q,...a){const p=spawnSync('python',['-c',py,JSON.stringify({db:dbPath,q,a})],{encoding:'utf8'});if(p.status!==0)throw Error(p.stderr);return JSON.parse(p.stdout);} }
-const env={ADMIN_TOKEN:secret};const store=new LicenseStore({storage:{sql:process.env.REAL_SQLITE==='1'?new RealSql():new Sql()}},env);
+const env={ADMIN_TOKEN:secret,DISABLE_LIVE_FX:true};const store=new LicenseStore({storage:{sql:process.env.REAL_SQLITE==='1'?new RealSql():new Sql()}},env);
 env.LICENSES={idFromName:()=>1,get:()=>({fetch:(url,opts)=>store.fetch(new Request(url,opts))})};
 const origin='https://license.example';let cookie='';
 const css=await (await worker.fetch(new Request(origin+'/admin.css'),env)).text();
@@ -152,6 +156,30 @@ assert.equal(r.parsed.resetRequest.notified,false);
 r=await request('/api/license-info',{key:batchA.parsed.key,deviceId:one,ackResetId:resetReqId},{ip:'192.0.2.31'});
 assert.equal(r.response.status,200);
 assert.equal(r.parsed.resetRequest.notified,true,'Acknowledging notification must set notified=true');
+// Website & pricing sync + IP country-to-currency detection tests
+const pubPhResp=await worker.fetch(new Request(origin+'/api/public/site',{headers:{'cf-ipcountry':'PH'}}),env);
+assert.equal(pubPhResp.status,200);
+assert.equal(pubPhResp.headers.get('access-control-allow-origin'),'*');
+const pubPh=await pubPhResp.json();
+assert.equal(pubPh.visitor.country,'PH');
+assert.equal(pubPh.visitor.currency,'PHP');
+assert.ok(pubPh.visitor.rate>40,'PH visitor must receive PHP exchange rate');
+assert.equal(pubPh.config.plans.length,3);
+// Admin site-get & site-save validation (blocks javascript: URLs and unauthenticated calls)
+r=await request('/api/admin/site-save',{config:{...pubPh.config,downloadUrl:'javascript:alert(1)'}});
+assert.equal(r.response.status,400,'Unsafe javascript: downloadUrl must be rejected');
+r=await request('/api/admin/site-save',{config:{...pubPh.config}},{noCookie:true});
+assert.equal(r.response.status,401,'Unauthenticated site-save must fail');
+const updatedPlans=pubPh.config.plans.map((p,i)=>i===0?{...p,name:'Creator Pass',price:12,days:45,maxDevices:2}:p);
+r=await request('/api/admin/site-save',{config:{...pubPh.config,heroTitle:'Synced Hero Headline',plans:updatedPlans}});
+assert.equal(r.response.status,200);
+assert.equal(r.parsed.config.heroTitle,'Synced Hero Headline');
+const pubGbResp=await worker.fetch(new Request(origin+'/api/public/site',{headers:{'cf-ipcountry':'GB'}}),env);
+const pubGb=await pubGbResp.json();
+assert.equal(pubGb.visitor.currency,'GBP');
+assert.equal(pubGb.config.heroTitle,'Synced Hero Headline');
+assert.equal(pubGb.config.plans[0].days,45);
+assert.equal(pubGb.config.plans[0].price,12);
 r=await request('/api/admin/logout');assert.match(r.response.headers.get('set-cookie'),/Max-Age=0/);
 // Ed25519 challenge-response proof tests (Upgrade 2)
 const keyPair=await crypto.subtle.generateKey('Ed25519',true,['sign','verify']);

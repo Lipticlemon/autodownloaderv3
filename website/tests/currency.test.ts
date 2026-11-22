@@ -1,0 +1,66 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  convertPrice,
+  countryToCurrency,
+  FALLBACK_USD_RATES,
+  formatDeviceLimit,
+  formatLocalPrice,
+  formatPlanDuration,
+  rebaseRates,
+  sanitizeSafeHref,
+} from '../src/currency';
+
+test('countryToCurrency maps major IP countries accurately and falls back cleanly', () => {
+  assert.equal(countryToCurrency('PH'), 'PHP');
+  assert.equal(countryToCurrency('jp'), 'JPY');
+  assert.equal(countryToCurrency('DE'), 'EUR');
+  assert.equal(countryToCurrency('GB'), 'GBP');
+  assert.equal(countryToCurrency('IN'), 'INR');
+  assert.equal(countryToCurrency('ZZ', 'EUR'), 'EUR');
+  assert.equal(countryToCurrency(null), 'USD');
+});
+
+test('convertPrice converts and rounds currencies cleanly including zero-decimal currencies', () => {
+  const rates = rebaseRates('USD', FALLBACK_USD_RATES);
+  assert.equal(convertPrice(29, 'USD', 'USD', rates), 29);
+  assert.equal(convertPrice(7, 'USD', 'PHP', rates), Math.round(7 * FALLBACK_USD_RATES.PHP));
+  assert.equal(convertPrice(29, 'USD', 'JPY', rates), Math.round(29 * FALLBACK_USD_RATES.JPY));
+  assert.equal(convertPrice(29, 'USD', 'EUR', rates), Math.round(29 * FALLBACK_USD_RATES.EUR * 100) / 100);
+  assert.equal(convertPrice(0, 'USD', 'PHP', rates), 0);
+});
+
+test('rebaseRates recalculates exchange factors when admin chooses a non-USD base currency', () => {
+  const phpRates = rebaseRates('PHP', FALLBACK_USD_RATES);
+  assert.equal(phpRates.PHP, 1);
+  assert.ok(phpRates.USD > 0.01 && phpRates.USD < 0.03);
+  const usdConverted = convertPrice(582, 'PHP', 'USD', phpRates);
+  assert.ok(Math.abs(usdConverted - 10) < 0.15);
+});
+
+test('formatLocalPrice formats currencies cleanly without NaN', () => {
+  const php = formatLocalPrice(407, 'PHP');
+  assert.match(php, /407/);
+  const jpy = formatLocalPrice(4481, 'JPY');
+  assert.match(jpy, /4,481|4481/);
+  assert.equal(jpy.includes('.'), false);
+});
+
+test('formatPlanDuration and formatDeviceLimit produce human-readable copy', () => {
+  assert.equal(formatPlanDuration(0), 'Lifetime · Never expires');
+  assert.equal(formatPlanDuration(30), '30 days');
+  assert.equal(formatPlanDuration(365), '365 days · 1 year');
+  assert.equal(formatDeviceLimit(1), '1 Windows PC');
+  assert.equal(formatDeviceLimit(3), '3 Windows PCs');
+});
+
+test('sanitizeSafeHref permits safe links and blocks javascript/data URLs', () => {
+  assert.equal(
+    sanitizeSafeHref('https://autodownloader-r2.digital-world-9896a4.workers.dev/v2/packages/setup.exe'),
+    'https://autodownloader-r2.digital-world-9896a4.workers.dev/v2/packages/setup.exe'
+  );
+  assert.equal(sanitizeSafeHref('mailto:support@example.com'), 'mailto:support@example.com');
+  assert.equal(sanitizeSafeHref('#pricing'), '#pricing');
+  assert.equal(sanitizeSafeHref('javascript:alert(1)'), null);
+  assert.equal(sanitizeSafeHref('data:text/html,<script>alert(1)</script>'), null);
+});

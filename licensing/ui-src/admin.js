@@ -1,12 +1,21 @@
 'use strict';
 const $ = id => document.getElementById(id);
-let currentLicenses=[], currentDevices=[], currentResets=[], newKey='', flashTimer, savingAll=false;
+let currentLicenses=[], currentDevices=[], currentResets=[], currentSite=null, supportedCurrencies=['USD','EUR','GBP','PHP','JPY','INR','AUD','CAD','SGD'], activeAdminTab='licenses', newKey='', flashTimer, savingAll=false, savingSite=false;
 const drafts = new Map(), expandedIds = new Set();
 function node(tag,text,cls){const x=document.createElement(tag);if(text!==undefined)x.textContent=text;if(cls)x.className=cls;return x}
 function announce(message,isError){const box=$('feedback');clearTimeout(flashTimer);box.textContent=message;box.classList.toggle('error',!!isError);box.hidden=false;flashTimer=setTimeout(()=>box.hidden=true,7000)}
 function clearDrafts(){drafts.clear();updateSaveBar()}
-function showLogin(){ $('loading').hidden=true;$('manage').hidden=true;$('logout').hidden=true;$('signin-view').hidden=false;$('licenses').replaceChildren();if($('reset-list'))$('reset-list').replaceChildren();currentLicenses=[];currentDevices=[];currentResets=[];expandedIds.clear();clearDrafts() }
-function showDashboard(){ $('loading').hidden=true;$('signin-view').hidden=true;$('manage').hidden=false;$('logout').hidden=false;updateSaveBar() }
+function setAdminTab(tab){
+  activeAdminTab=tab;
+  const isSite=tab==='website';
+  if($('licenses-panel'))$('licenses-panel').hidden=isSite;
+  if($('website-panel'))$('website-panel').hidden=!isSite;
+  if($('new-license'))$('new-license').hidden=isSite;
+  if($('tab-licenses')){$('tab-licenses').classList.toggle('active',!isSite);$('tab-licenses').setAttribute('aria-selected',String(!isSite))}
+  if($('tab-website')){$('tab-website').classList.toggle('active',isSite);$('tab-website').setAttribute('aria-selected',String(isSite))}
+}
+function showLogin(){ $('loading').hidden=true;$('manage').hidden=true;$('logout').hidden=true;$('signin-view').hidden=false;$('licenses').replaceChildren();if($('reset-list'))$('reset-list').replaceChildren();currentLicenses=[];currentDevices=[];currentResets=[];currentSite=null;expandedIds.clear();clearDrafts() }
+function showDashboard(){ $('loading').hidden=true;$('signin-view').hidden=true;$('manage').hidden=false;$('logout').hidden=false;setAdminTab(activeAdminTab);updateSaveBar() }
 async function call(path,data){let response;try{response=await fetch('/api/admin/'+path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(data||{})})}catch(e){throw Error('Unable to reach the server. Check your connection and try again.')};let result;try{result=await response.json()}catch(e){throw Error('The server returned an unexpected response. Try again.')};if(!response.ok){if(response.status===401&&path!=='login'){showLogin();throw Error('Your session has ended. Please sign in again.')}throw Error(result.error||'The request failed. Please try again.')}return result}
 function button(text,cls,click){const b=node('button',text,'button '+cls);b.type='button';b.addEventListener('click',click);return b}
 function date(value,fallback){if(!value)return fallback;const d=new Date(value);return isNaN(d.getTime())?value:d.toLocaleDateString(undefined,{year:'numeric',month:'short',day:'numeric'})}
@@ -119,7 +128,100 @@ function render(){
   }
   updateSaveBar();
 }
-async function refresh(){const result=await call('list');if(!Array.isArray(result.licenses)||!Array.isArray(result.devices))throw Error('The server returned an unexpected response.');currentLicenses=result.licenses;currentDevices=result.devices;currentResets=Array.isArray(result.resetRequests)?result.resetRequests:[];render()}
+function renderSiteEditor(){
+  if(!currentSite||!$('plan-editor-list'))return;
+  const sel=$('site-currency');
+  if(sel&&sel.options.length!==supportedCurrencies.length){
+    sel.replaceChildren();
+    for(const code of supportedCurrencies){const opt=document.createElement('option');opt.value=code;opt.textContent=code;sel.append(opt)}
+  }
+  $('site-brand').value=currentSite.brandName||'';
+  $('site-version').value=currentSite.releaseVersion||'';
+  $('site-currency').value=currentSite.baseCurrency||'USD';
+  $('site-hero-title').value=currentSite.heroTitle||'';
+  $('site-download-label').value=currentSite.downloadLabel||'';
+  $('site-hero-subtitle').value=currentSite.heroSubtitle||'';
+  $('site-download-url').value=currentSite.downloadUrl||'';
+  $('site-purchase-url').value=currentSite.purchaseUrl||'';
+  $('site-support-note').value=currentSite.supportNote||'';
+  if($('site-updated-note'))$('site-updated-note').textContent=currentSite.updatedAt?'Last synced '+dateTime(currentSite.updatedAt,'just now')+' · Public endpoint /api/public/site':'Using default website settings · Click Save & sync to publish';
+  renderPlanCards();
+}
+function renderPlanCards(){
+  const wrap=$('plan-editor-list');
+  if(!wrap||!currentSite)return;
+  wrap.replaceChildren();
+  const plans=currentSite.plans||[];
+  plans.forEach((plan,index)=>{
+    const card=node('article',undefined,'plan-editor-card');
+    const head=node('div',undefined,'plan-editor-head');
+    head.append(node('h3','Plan '+(index+1)+' · '+(plan.name||'Untitled')));
+    if(plans.length>1){
+      head.append(button('Remove plan','danger',()=>{currentSite.plans.splice(index,1);renderPlanCards()}));
+    }
+    const grid=node('div',undefined,'plan-editor-grid');
+    const nameIn=document.createElement('input');nameIn.maxLength=60;nameIn.value=plan.name||'';nameIn.addEventListener('input',()=>{plan.name=nameIn.value;head.firstChild.textContent='Plan '+(index+1)+' · '+(plan.name||'Untitled')});
+    const tagIn=document.createElement('input');tagIn.maxLength=140;tagIn.value=plan.tagline||'';tagIn.addEventListener('input',()=>{plan.tagline=tagIn.value});
+    const priceIn=document.createElement('input');priceIn.type='number';priceIn.min='0';priceIn.max='100000';priceIn.step='0.01';priceIn.value=String(plan.price??0);priceIn.addEventListener('input',()=>{plan.price=Number(priceIn.value)});
+    const daysIn=document.createElement('input');daysIn.type='number';daysIn.min='0';daysIn.max='36500';daysIn.step='1';daysIn.value=String(plan.days??30);daysIn.addEventListener('input',()=>{plan.days=Number(daysIn.value)});
+    const devIn=document.createElement('input');devIn.type='number';devIn.min='1';devIn.max='10000';devIn.step='1';devIn.value=String(plan.maxDevices??1);devIn.addEventListener('input',()=>{plan.maxDevices=Number(devIn.value)});
+    const popIn=document.createElement('input');popIn.type='checkbox';popIn.checked=!!plan.popular;popIn.addEventListener('change',()=>{plan.popular=popIn.checked});
+    const ctaIn=document.createElement('input');ctaIn.maxLength=50;ctaIn.value=plan.ctaLabel||'';ctaIn.addEventListener('input',()=>{plan.ctaLabel=ctaIn.value});
+    const urlIn=document.createElement('input');urlIn.maxLength=400;urlIn.placeholder='Optional checkout URL (overrides default)';urlIn.value=plan.ctaUrl||'';urlIn.addEventListener('input',()=>{plan.ctaUrl=urlIn.value});
+    const featIn=document.createElement('textarea');featIn.rows=3;featIn.placeholder='One feature per line';featIn.value=(plan.features||[]).join('\n');featIn.addEventListener('input',()=>{plan.features=featIn.value.split('\n').map(s=>s.trim()).filter(Boolean)});
+    grid.append(
+      field('Plan name',nameIn,'span-2'),
+      field('Short tagline',tagIn,'span-2'),
+      field('Price ('+(currentSite.baseCurrency||'USD')+')',priceIn),
+      field('Duration days (0 = Lifetime)',daysIn),
+      field('Device limit',devIn),
+      field('Highlight as most popular',popIn,'switch-label'),
+      field('Button text',ctaIn,'span-2'),
+      field('Checkout / buy link',urlIn,'span-2'),
+      field('Included features (one per line)',featIn,'span-4')
+    );
+    card.append(head,grid);
+    wrap.append(card);
+  });
+}
+function readSiteFieldsIntoState(){
+  if(!currentSite)return null;
+  return {
+    brandName:$('site-brand').value.trim(),
+    tagline:currentSite.tagline||'Fast, private video downloads for Windows.',
+    releaseVersion:$('site-version').value.trim(),
+    baseCurrency:$('site-currency').value,
+    heroTitle:$('site-hero-title').value.trim(),
+    downloadLabel:$('site-download-label').value.trim(),
+    heroSubtitle:$('site-hero-subtitle').value.trim(),
+    downloadUrl:$('site-download-url').value.trim(),
+    purchaseUrl:$('site-purchase-url').value.trim(),
+    supportNote:$('site-support-note').value.trim(),
+    plans:(currentSite.plans||[]).map((p,i)=>({
+      id:p.id||('plan-'+(i+1)),
+      name:String(p.name||'').trim(),
+      tagline:String(p.tagline||'').trim(),
+      price:Number(p.price),
+      days:Number(p.days),
+      maxDevices:Number(p.maxDevices),
+      popular:!!p.popular,
+      ctaLabel:String(p.ctaLabel||'Get License').trim(),
+      ctaUrl:String(p.ctaUrl||'').trim(),
+      features:Array.isArray(p.features)?p.features.map(f=>String(f).trim()).filter(Boolean):[],
+    })),
+  };
+}
+async function refresh(){
+  const [result,siteRes]=await Promise.all([call('list'),call('site-get')]);
+  if(!Array.isArray(result.licenses)||!Array.isArray(result.devices))throw Error('The server returned an unexpected response.');
+  currentLicenses=result.licenses;currentDevices=result.devices;currentResets=Array.isArray(result.resetRequests)?result.resetRequests:[];
+  if(siteRes&&siteRes.config){
+    currentSite=siteRes.config;
+    if(Array.isArray(siteRes.currencies)&&siteRes.currencies.length)supportedCurrencies=siteRes.currencies;
+    renderSiteEditor();
+  }
+  render();
+}
 $('save-all').addEventListener('click',async()=>{
   if(!drafts.size||savingAll)return;
   const edits=[];let disablingCount=0;
@@ -155,5 +257,32 @@ $('new-license').addEventListener('click',()=>{$('create-panel').hidden=false;$(
 $('create').addEventListener('submit',async event=>{event.preventDefault();if(newKey&&!confirm('Your previous key is still displayed. Have you copied and saved it?'))return;const submit=$('create-submit');submit.disabled=true;submit.textContent='Generating…';try{const result=await call('create',{label:$('label').value,maxDevices:Number($('max').value),days:Number($('days').value)});newKey=result.key;$('newkey').textContent=newKey;$('newkey-panel').hidden=false;$('create-panel').hidden=true;$('label').value='';try{await refresh()}catch(e){announce('Key created, but the license list could not refresh. Copy your key now.',true);return}announce('Key created. Copy it before dismissing.')}catch(e){announce(e.message,true)}finally{submit.disabled=false;submit.textContent='Generate key'}});
 $('copy-key').addEventListener('click',async()=>{if(!newKey)return;try{await navigator.clipboard.writeText(newKey);announce('License key copied.')}catch(e){const selection=window.getSelection(),range=document.createRange();range.selectNodeContents($('newkey'));selection.removeAllRanges();selection.addRange(range);announce('Select the key and copy it manually.',true)}});
 $('dismiss-key').addEventListener('click',()=>{if(!confirm('Have you copied and saved this key? It cannot be displayed again.'))return;newKey='';$('newkey').textContent='';$('newkey-panel').hidden=true});$('search').addEventListener('input',render);$('refresh').addEventListener('click',async()=>{if(drafts.size&&!confirm('Refreshing will discard your unsaved changes. Continue?'))return;const b=$('refresh');b.disabled=true;try{drafts.clear();await refresh();announce('Licenses refreshed.')}catch(e){announce(e.message,true)}finally{b.disabled=false}});
+if($('tab-licenses'))$('tab-licenses').addEventListener('click',()=>setAdminTab('licenses'));
+if($('tab-website'))$('tab-website').addEventListener('click',()=>setAdminTab('website'));
+if($('site-currency'))$('site-currency').addEventListener('change',()=>{if(currentSite){currentSite.baseCurrency=$('site-currency').value;renderPlanCards()}});
+if($('add-plan'))$('add-plan').addEventListener('click',()=>{
+  if(!currentSite)return;
+  if((currentSite.plans||[]).length>=6){announce('You can publish up to 6 pricing plans.',true);return}
+  currentSite.plans.push({id:'plan-'+(currentSite.plans.length+1),name:'New Plan',tagline:'Custom license tier.',price:15,days:90,maxDevices:2,popular:false,ctaLabel:'Get License',ctaUrl:'',features:['All supported platforms','Automatic updates']});
+  renderPlanCards();
+});
+if($('save-site'))$('save-site').addEventListener('click',async()=>{
+  if(savingSite||!currentSite)return;
+  const payload=readSiteFieldsIntoState();
+  if(!payload)return;
+  const btn=$('save-site'), status=$('site-sync-status');
+  savingSite=true;btn.disabled=true;btn.textContent='Syncing…';
+  try{
+    const res=await call('site-save',{config:payload});
+    currentSite=res.config;
+    renderSiteEditor();
+    if(status)status.textContent='Synced to main website';
+    announce('Website & pricing synced live.');
+  }catch(e){
+    announce(e.message,true);
+  }finally{
+    savingSite=false;btn.disabled=false;btn.textContent='Save & sync to website';
+  }
+});
 window.addEventListener('beforeunload',event=>{if(newKey||drafts.size){event.preventDefault();event.returnValue=''}});
 (async()=>{try{await refresh();showDashboard()}catch(e){showLogin();if(!/session has ended/i.test(e.message))announce(e.message,true)}})();

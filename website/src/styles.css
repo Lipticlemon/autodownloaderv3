@@ -1,0 +1,115 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Bricolage Grotesque", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --color-obsidian: #090A0F;
+  --color-surface: #11131C;
+  --color-surface-raised: #151824;
+  --color-accent: #6C52E8;
+  --color-accent-hover: #7D65F0;
+}
+
+@layer base {
+  html {
+    background-color: #090A0F;
+    color: #F5F7FA;
+    font-family: var(--font-sans);
+    scroll-padding-top: 5.5rem;
+  }
+
+  body {
+    overflow-x: clip;
+    background-color: #090A0F;
+    background-image:
+      radial-gradient(ellipse 68% 42% at 50% -10%, rgba(108, 82, 232, 0.16), transparent 68%),
+      radial-gradient(ellipse 40% 28% at 84% 12%, rgba(79, 134, 247, 0.08), transparent 72%);
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: var(--font-display);
+  }
+
+  button, a, select, summary {
+    transition-property: color, background-color, border-color, opacity, transform;
+    transition-duration: 180ms;
+    transition-timing-function: cubic-bezier(0.2, 0, 0, 1);
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.hairline-panel {
+  background: linear-gradient(180deg, rgba(21, 24, 36, 0.92) 0%, rgba(15, 17, 26, 0.96) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+.hairline-panel-featured {
+  background: linear-gradient(180deg, rgba(27, 26, 48, 0.96) 0%, rgba(15, 17, 27, 0.98) 100%);
+  border: 1px solid rgba(125, 101, 240, 0.44);
+  box-shadow:
+    inset 0 1px 0 rgba(167, 152, 255, 0.24),
+    0 24px 64px -28px rgba(108, 82, 232, 0.34);
+}
+
+.stage-backdrop-fallback {
+  background:
+    radial-gradient(circle at 22% 22%, rgba(108, 82, 232, 0.28), transparent 55%),
+    radial-gradient(circle at 80% 78%, rgba(45, 107, 212, 0.22), transparent 58%),
+    linear-gradient(140deg, #111320 0%, #0A0B12 100%);
+}
+
+.media-visual-fallback {
+  background:
+    radial-gradient(circle at 75% 30%, rgba(108, 82, 232, 0.3), transparent 56%),
+    linear-gradient(135deg, #121524 0%, #0A0C14 100%);
+}
+
+.transfer-visual-fallback {
+  background:
+    radial-gradient(circle at 30% 65%, rgba(92, 126, 232, 0.26), transparent 56%),
+    linear-gradient(135deg, #121626 0%, #0A0C14 100%);
+}
+
+dialog.order-dialog {
+  margin: auto;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 1rem;
+  background: #11131C;
+  color: #F5F7FA;
+  width: min(520px, calc(100vw - 2rem));
+  max-height: calc(100vh - 2rem);
+  box-shadow: 0 32px 96px rgba(0, 0, 0, 0.72), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+dialog.order-dialog::backdrop {
+  background: rgba(5, 6, 11, 0.76);
+  backdrop-filter: blur(8px);
+}
+
+details > summary {
+  list-style: none;
+}
+
+details > summary::-webkit-details-marker {
+  display: none;
+}
+
+details[open] .faq-chevron {
+  transform: rotate(45deg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

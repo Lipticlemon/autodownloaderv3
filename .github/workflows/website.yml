@@ -1,0 +1,45 @@
+name: Build and Deploy Clip Downloader Website
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'website/**'
+      - '.github/workflows/website.yml'
+  workflow_dispatch:
+    inputs:
+      deploy:
+        description: 'Deploy Clip Downloader main website to Cloudflare Workers Static Assets'
+        required: true
+        default: true
+        type: boolean
+
+jobs:
+  website:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install dependencies and build website
+        run: |
+          npm install
+          npx --yes tsx --test website/tests/currency.test.ts
+          npm run build --workspace=clip-downloader-website
+
+      - name: Deploy website to Cloudflare
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.deploy }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: '9896a4c0c345223437f41149b497c25e'
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
+            echo "Missing GitHub Actions secret: CLOUDFLARE_API_TOKEN" >&2
+            exit 1
+          fi
+          npx --yes wrangler deploy --config website/wrangler.toml

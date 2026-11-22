@@ -3,12 +3,17 @@
   "private": true,
   "version": "2.0.0",
   "workspaces": [
-    "v2"
+    "v2",
+    "website"
   ],
   "scripts": {
-    "dev": "npm run dev --workspace=clip-downloader-v2",
-    "build": "npm run build --workspace=clip-downloader-v2",
-    "lint": "npm run lint --workspace=clip-downloader-v2",
-    "test": "npx --yes tsx --test v2/tests/webRuntime.test.ts"
+    "dev": "npm run dev --workspace=clip-downloader-website",
+    "build": "npm run build --workspace=clip-downloader-v2 && npm run build --workspace=clip-downloader-website",
+    "lint": "npm run lint --workspace=clip-downloader-v2 && npm run lint --workspace=clip-downloader-website",
+    "test": "npx --yes tsx --test v2/tests/webRuntime.test.ts website/tests/currency.test.ts"
+  },
+  "dependencies": {
+    "@tailwindcss/vite": "^4.3.5",
+    "tailwindcss": "^4.3.5"
   }
 }
