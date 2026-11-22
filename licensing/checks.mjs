@@ -101,6 +101,22 @@ if(process.env.REAL_SQLITE!=='1'){for(let i=0;i<120;i++){r=await request('/api/v
 r=await request('/api/validate',{key:unlimited,deviceId:one},{ip:'192.0.2.21'});assert.equal(r.parsed.status,'active');
 r=await request('/api/admin/list',{}, {headers:{origin:'https://evil.example'}});assert.equal(r.response.status,403);
 const saved=cookie;const dot=cookie.lastIndexOf('.');cookie=cookie.slice(0,dot+1)+(cookie[dot+1]==='a'?'b':'a')+cookie.slice(dot+2);r=await request('/api/admin/list');assert.equal(r.response.status,401);cookie=saved;
+const html=await (await worker.fetch(new Request(origin+'/'),env)).text();
+assert.match(html,/id="save-all"/,'Admin portal must expose single Save all changes button');
+const batchA=await request('/api/admin/create',{label:'Batch A',maxDevices:2,days:30});assert.equal(batchA.response.status,200);
+const batchB=await request('/api/admin/create',{label:'Batch B',maxDevices:2,days:30});assert.equal(batchB.response.status,200);
+r=await request('/api/admin/edit-batch',{edits:[{id:batchA.parsed.id,enabled:true,maxDevices:5,days:90,message:'Updated A'},{id:batchB.parsed.id,enabled:false,maxDevices:3,days:0,message:'Paused B'}]});
+assert.equal(r.response.status,200);assert.equal(r.parsed.updated,2);
+r=await request('/api/admin/list');
+const foundA=r.parsed.licenses.find(x=>x.id===batchA.parsed.id),foundB=r.parsed.licenses.find(x=>x.id===batchB.parsed.id);
+assert.equal(foundA.max_devices,5);assert.equal(foundA.days,90);assert.equal(foundB.enabled,0);assert.equal(foundB.message,'Paused B');
+// Atomic batch rejection: if one license fails device-count validation, neither license is modified
+r=await request('/api/validate',{key:batchA.parsed.key,deviceId:one});assert.equal(r.parsed.status,'active');
+r=await request('/api/validate',{key:batchA.parsed.key,deviceId:two});assert.equal(r.parsed.status,'active');
+r=await request('/api/admin/edit-batch',{edits:[{id:batchB.parsed.id,enabled:true,maxDevices:7,days:14,message:''},{id:batchA.parsed.id,enabled:true,maxDevices:1,days:90,message:''}]});
+assert.equal(r.response.status,400);
+r=await request('/api/admin/list');
+assert.equal(r.parsed.licenses.find(x=>x.id===batchB.parsed.id).max_devices,3,'Failed batch must not partially apply earlier edits');
 r=await request('/api/admin/logout');assert.match(r.response.headers.get('set-cookie'),/Max-Age=0/);
 // Ed25519 challenge-response proof tests (Upgrade 2)
 const keyPair=await crypto.subtle.generateKey('Ed25519',true,['sign','verify']);
