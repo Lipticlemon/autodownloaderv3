@@ -1,11 +1,15 @@
 import {
   createDemoStore,
   normalizePointsConfig,
+  parseSavedResellerSession,
+  SAVED_RESELLER_SESSION_KEY,
+  serializeSavedResellerSession,
   type CustomerKeyDraft,
   type DemoStore,
   type PointsConfig,
   type ResellerDashboardData,
   type ResellerProfile,
+  type SavedResellerSession,
   type SiteMeta,
 } from './resellerLogic';
 
@@ -16,9 +20,55 @@ function resolveApiBase(): string {
   return (configured || DEFAULT_API_BASE).replace(/\/+$/, '');
 }
 
-// Keep reseller Bearer token strictly in memory — never persist credentials in localStorage/sessionStorage.
 let memoryToken = '';
 let demoStore: DemoStore | null = null;
+
+function readStorageRaw(): string | null {
+  try {
+    return window.localStorage.getItem(SAVED_RESELLER_SESSION_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function writeStorageRaw(value: string): void {
+  try {
+    window.localStorage.setItem(SAVED_RESELLER_SESSION_KEY, value);
+  } catch {
+    // Ignore storage quota or private-mode restrictions; session still works in memory.
+  }
+}
+
+export function forgetSavedSession(): void {
+  try {
+    window.localStorage.removeItem(SAVED_RESELLER_SESSION_KEY);
+  } catch {
+    // Ignore storage access errors.
+  }
+}
+
+export function getSavedSessionPreview(): SavedResellerSession | null {
+  const raw = readStorageRaw();
+  if (!raw) return null;
+  const parsed = parseSavedResellerSession(raw);
+  if (!parsed) {
+    forgetSavedSession();
+    return null;
+  }
+  return parsed;
+}
+
+function resolveSessionExpiresAt(token: string, serverExpiresAt?: string, remember = false): string {
+  if (serverExpiresAt && !Number.isNaN(Date.parse(serverExpiresAt))) {
+    return new Date(Date.parse(serverExpiresAt)).toISOString();
+  }
+  const parts = token.split('.');
+  if (parts.length === 5 && /^\d{13}$/.test(parts[2])) {
+    return new Date(Number(parts[2])).toISOString();
+  }
+  const fallbackMs = remember ? 30 * 86400 * 1000 : 8 * 3600 * 1000;
+  return new Date(Date.now() + fallbackMs).toISOString();
+}
 
 export class SessionExpiredError extends Error {
   constructor(message = 'Your reseller session expired. Sign in again with your RS- key.') {
@@ -38,6 +88,7 @@ export function isDemoMode(): boolean {
 export function signOutSession(): void {
   memoryToken = '';
   demoStore = null;
+  forgetSavedSession();
 }
 
 export function enterDemoSession(): ResellerDashboardData {
@@ -79,6 +130,7 @@ async function apiPost<T>(path: string, body: Record<string, unknown>, requireAu
     const message = typeof parsed.error === 'string' ? parsed.error : 'Request failed. Please try again.';
     if (response.status === 401 && requireAuth) {
       memoryToken = '';
+      forgetSavedSession();
       throw new SessionExpiredError(message);
     }
     throw new Error(message);
@@ -88,21 +140,69 @@ async function apiPost<T>(path: string, body: Record<string, unknown>, requireAu
 }
 
 export async function loginWithResellerKey(
-  key: string
+  key: string,
+  remember = false
 ): Promise<{ reseller: ResellerProfile; pointsConfig: PointsConfig; site: SiteMeta }> {
   demoStore = null;
   const result = await apiPost<{
     token: string;
+    expiresAt?: string;
+    remember?: boolean;
     reseller: ResellerProfile;
     pointsConfig?: PointsConfig;
     site: SiteMeta;
-  }>('/api/reseller/login', { key: key.trim() }, false);
+  }>('/api/reseller/login', { key: key.trim(), remember: Boolean(remember) }, false);
   memoryToken = result.token;
+
+  if (remember) {
+    try {
+      const serialized = serializeSavedResellerSession({
+        token: result.token,
+        expiresAt: resolveSessionExpiresAt(result.token, result.expiresAt, true),
+        resellerName: result.reseller.name || '',
+        savedAt: new Date().toISOString(),
+      });
+      writeStorageRaw(serialized);
+    } catch {
+      // Never block sign-in if saved-session serialization fails.
+    }
+  } else {
+    forgetSavedSession();
+  }
+
   return {
     reseller: result.reseller,
     pointsConfig: normalizePointsConfig(result.pointsConfig),
     site: result.site,
   };
+}
+
+export async function restoreSavedSession(): Promise<ResellerDashboardData | null> {
+  const saved = getSavedSessionPreview();
+  if (!saved) return null;
+  demoStore = null;
+  memoryToken = saved.token;
+  try {
+    const dashboard = await fetchResellerDashboard();
+    // Refresh saved partner display name in case the admin renamed the reseller.
+    try {
+      writeStorageRaw(
+        serializeSavedResellerSession({
+          ...saved,
+          resellerName: dashboard.reseller.name || saved.resellerName,
+        })
+      );
+    } catch {
+      // Ignore storage write failure.
+    }
+    return dashboard;
+  } catch (err) {
+    memoryToken = '';
+    if (err instanceof SessionExpiredError) {
+      forgetSavedSession();
+    }
+    throw err;
+  }
 }
 
 export async function fetchResellerDashboard(): Promise<ResellerDashboardData> {

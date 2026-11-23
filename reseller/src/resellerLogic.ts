@@ -107,6 +107,69 @@ export interface ValidationResult {
 
 const RESELLER_KEY_PATTERN = /^RS-[A-Za-z0-9_-]{32}$/;
 const CUSTOMER_KEY_PATTERN = /^CD-[A-Za-z0-9_-]{32}$/;
+const RESELLER_SESSION_TOKEN_PATTERN = /^RSL-[0-9a-f-]{36}\.\d{1,6}\.\d{13}\.[A-Za-z0-9_-]{24}\.[A-Za-z0-9_-]{43}$/;
+
+export const SAVED_RESELLER_SESSION_KEY = 'clip_reseller_saved_session_v1';
+
+export interface SavedResellerSession {
+  token: string;
+  expiresAt: string;
+  resellerName: string;
+  savedAt: string;
+}
+
+export function isValidResellerSessionToken(token: string): boolean {
+  const trimmed = (token || '').trim();
+  if (!trimmed || trimmed.startsWith('RS-') || trimmed.startsWith('CD-')) return false;
+  return RESELLER_SESSION_TOKEN_PATTERN.test(trimmed);
+}
+
+export function serializeSavedResellerSession(session: SavedResellerSession): string {
+  const token = session.token.trim();
+  if (!isValidResellerSessionToken(token)) {
+    throw new Error('Cannot save an invalid reseller session token.');
+  }
+  const expiresMs = Date.parse(session.expiresAt);
+  if (Number.isNaN(expiresMs)) {
+    throw new Error('Cannot save a reseller session without a valid expiry.');
+  }
+  return JSON.stringify({
+    token,
+    expiresAt: new Date(expiresMs).toISOString(),
+    resellerName: (session.resellerName || '').trim().slice(0, 80),
+    savedAt: session.savedAt || new Date().toISOString(),
+  });
+}
+
+export function parseSavedResellerSession(
+  raw: string | null | undefined,
+  nowMs = Date.now()
+): SavedResellerSession | null {
+  if (!raw || typeof raw !== 'string') return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  const record = parsed as Record<string, unknown>;
+  const token = typeof record.token === 'string' ? record.token.trim() : '';
+  const expiresAt = typeof record.expiresAt === 'string' ? record.expiresAt : '';
+  const resellerName = typeof record.resellerName === 'string' ? record.resellerName.trim().slice(0, 80) : '';
+  const savedAt = typeof record.savedAt === 'string' ? record.savedAt : '';
+
+  if (!isValidResellerSessionToken(token)) return null;
+  const expiresMs = Date.parse(expiresAt);
+  if (Number.isNaN(expiresMs) || expiresMs <= nowMs + 15000) return null;
+
+  return {
+    token,
+    expiresAt: new Date(expiresMs).toISOString(),
+    resellerName,
+    savedAt,
+  };
+}
 
 export function normalizePointsConfig(raw?: Partial<PointsConfig> | null): PointsConfig {
   const src = raw || {};

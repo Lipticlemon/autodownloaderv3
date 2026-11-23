@@ -9,7 +9,10 @@ import {
   escapeHtml,
   filterLicenses,
   getLicenseStatus,
+  isValidResellerSessionToken,
+  parseSavedResellerSession,
   sanitizeExternalUrl,
+  serializeSavedResellerSession,
   validateCustomerLicenseInput,
   validateResellerKeyFormat,
   type ResellerProfile,
@@ -220,4 +223,47 @@ test('escapeHtml and sanitizeExternalUrl neutralize unsafe strings', () => {
   assert.equal(escapeHtml('<script>"a&b"</script>'), '&lt;script&gt;&quot;a&amp;b&quot;&lt;/script&gt;');
   assert.equal(sanitizeExternalUrl('javascript:alert(1)', '#safe'), '#safe');
   assert.equal(sanitizeExternalUrl('https://example.com/setup.exe'), 'https://example.com/setup.exe');
+});
+
+test('saved reseller session helpers accept signed session tokens, reject expired/malformed data, and block raw RS-/CD- keys', () => {
+  const fixedNow = Date.parse('2026-06-01T12:00:00.000Z');
+  const futureExp = fixedNow + 30 * 86400 * 1000;
+  const validToken = `RSL-8f12c9a0-4a1d-4c8b-9f12-77b6120a4411.2.${String(futureExp)}.${'A'.repeat(24)}.${'B'.repeat(43)}`;
+
+  assert.equal(isValidResellerSessionToken(validToken), true);
+  assert.equal(isValidResellerSessionToken(`RS-${'A'.repeat(32)}`), false);
+  assert.equal(isValidResellerSessionToken(`CD-${'B'.repeat(32)}`), false);
+
+  const raw = serializeSavedResellerSession({
+    token: validToken,
+    expiresAt: new Date(futureExp).toISOString(),
+    resellerName: 'Northstar Creator Store',
+    savedAt: new Date(fixedNow).toISOString(),
+  });
+  const parsed = parseSavedResellerSession(raw, fixedNow);
+  assert.ok(parsed);
+  assert.equal(parsed.token, validToken);
+  assert.equal(parsed.resellerName, 'Northstar Creator Store');
+
+  // Expired session must be rejected
+  assert.equal(parseSavedResellerSession(raw, futureExp + 1000), null);
+  assert.equal(parseSavedResellerSession(raw, futureExp - 5000), null);
+
+  // Corrupt or tampered JSON must be rejected safely
+  assert.equal(parseSavedResellerSession('{bad-json', fixedNow), null);
+  assert.equal(
+    parseSavedResellerSession(
+      JSON.stringify({ token: `RS-${'A'.repeat(32)}`, expiresAt: new Date(futureExp).toISOString() }),
+      fixedNow
+    ),
+    null
+  );
+  assert.throws(() =>
+    serializeSavedResellerSession({
+      token: `RS-${'A'.repeat(32)}`,
+      expiresAt: new Date(futureExp).toISOString(),
+      resellerName: 'Should Fail',
+      savedAt: new Date(fixedNow).toISOString(),
+    })
+  );
 });

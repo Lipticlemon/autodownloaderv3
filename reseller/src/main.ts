@@ -4,10 +4,13 @@ import {
   editCustomerLicense,
   enterDemoSession,
   fetchResellerDashboard,
+  forgetSavedSession,
+  getSavedSessionPreview,
   isDemoMode,
   loginWithResellerKey,
   removeCustomerDevice,
   resolveCustomerReset,
+  restoreSavedSession,
   SessionExpiredError,
   signOutSession,
 } from './resellerApi';
@@ -33,6 +36,9 @@ interface AppState {
   signedIn: boolean;
   keyInput: string;
   showKey: boolean;
+  rememberLogin: boolean;
+  restoringSession: boolean;
+  savedResellerName: string | null;
   signingIn: boolean;
   signInError: string;
   data: ResellerDashboardData | null;
@@ -60,6 +66,9 @@ const state: AppState = {
   signedIn: false,
   keyInput: '',
   showKey: false,
+  rememberLogin: true,
+  restoringSession: false,
+  savedResellerName: null,
   signingIn: false,
   signInError: '',
   data: null,
@@ -127,6 +136,8 @@ async function copyTextToClipboard(text: string): Promise<boolean> {
 function handleSessionReset(message: string): void {
   signOutSession();
   state.signedIn = false;
+  state.restoringSession = false;
+  state.savedResellerName = null;
   state.data = null;
   state.newlyIssued = null;
   state.createOpen = false;
@@ -226,6 +237,49 @@ function bindGlobalListenersOnce(): void {
   });
 }
 
+async function attemptRestoreSavedSession(): Promise<void> {
+  const preview = getSavedSessionPreview();
+  if (!preview) {
+    state.restoringSession = false;
+    state.savedResellerName = null;
+    render();
+    return;
+  }
+
+  state.restoringSession = true;
+  state.savedResellerName = preview.resellerName || null;
+  state.signInError = '';
+  render();
+
+  try {
+    const dashboard = await restoreSavedSession();
+    if (!dashboard) {
+      state.savedResellerName = null;
+      return;
+    }
+    state.signedIn = true;
+    state.savedResellerName = dashboard.reseller.name || preview.resellerName || null;
+    state.data = dashboard;
+    state.activeTab = 'keys';
+    state.createForm = {
+      label: '',
+      days: String(Math.min(30, dashboard.reseller.maxDaysPerKey)),
+      maxDevices: '1',
+    };
+  } catch (err) {
+    if (err instanceof SessionExpiredError) {
+      state.savedResellerName = null;
+      state.signInError = err.message;
+    } else {
+      state.savedResellerName = preview.resellerName || 'Reseller account';
+      state.signInError = err instanceof Error ? err.message : 'Unable to restore your saved login.';
+    }
+  } finally {
+    state.restoringSession = false;
+    render();
+  }
+}
+
 function bindSignInEvents(): void {
   const input = document.getElementById('reseller-key-input') as HTMLInputElement | null;
   input?.addEventListener('input', () => {
@@ -240,6 +294,22 @@ function bindSignInEvents(): void {
     state.showKey = !state.showKey;
     render();
     document.getElementById('reseller-key-input')?.focus();
+  });
+
+  const rememberCheckbox = document.getElementById('remember-login-checkbox') as HTMLInputElement | null;
+  rememberCheckbox?.addEventListener('change', () => {
+    state.rememberLogin = rememberCheckbox.checked;
+  });
+
+  document.getElementById('retry-saved-login')?.addEventListener('click', () => {
+    void attemptRestoreSavedSession();
+  });
+
+  document.getElementById('forget-saved-login')?.addEventListener('click', () => {
+    forgetSavedSession();
+    state.savedResellerName = null;
+    state.signInError = '';
+    render();
   });
 
   document.getElementById('enter-demo-btn')?.addEventListener('click', () => {
@@ -262,11 +332,12 @@ function bindSignInEvents(): void {
     render();
 
     try {
-      await loginWithResellerKey(state.keyInput);
+      await loginWithResellerKey(state.keyInput, state.rememberLogin);
       const dashboard = await fetchResellerDashboard();
       state.signedIn = true;
       state.keyInput = '';
       state.showKey = false;
+      state.savedResellerName = state.rememberLogin ? dashboard.reseller.name || null : null;
       state.data = dashboard;
       state.activeTab = 'keys';
       state.createForm = {
@@ -333,6 +404,8 @@ function bindDashboardEvents(): void {
   const signOut = () => {
     signOutSession();
     state.signedIn = false;
+    state.restoringSession = false;
+    state.savedResellerName = null;
     state.data = null;
     state.newlyIssued = null;
     state.createOpen = false;
@@ -688,6 +761,9 @@ function render(): void {
     root.innerHTML = renderSignInView({
       keyValue: state.keyInput,
       showKey: state.showKey,
+      rememberLogin: state.rememberLogin,
+      restoring: state.restoringSession,
+      savedResellerName: state.savedResellerName,
       submitting: state.signingIn,
       error: state.signInError,
       mainSiteHref: resolveMainSiteHref(),
@@ -721,6 +797,10 @@ function bootstrap(): void {
   const params = new URLSearchParams(window.location.search);
   if (params.get('autostart') === '1') {
     openDemoPreview();
+    return;
+  }
+  if (getSavedSessionPreview()) {
+    void attemptRestoreSavedSession();
     return;
   }
   render();

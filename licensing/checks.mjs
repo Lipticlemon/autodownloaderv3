@@ -319,11 +319,15 @@ r=await resellerReq('/api/reseller/login',{key:rslA.key},'',{ip:'198.51.100.71'}
 assert.equal(r.response.status,200);
 assert.equal(r.response.headers.get('access-control-allow-origin'),rslOrigin,'Scoped CORS must echo exact allowed origin');
 assert.ok(r.parsed.token,'Reseller login must return Bearer token');
+assert.equal(r.parsed.remember,false,'Default reseller login must not extend to 30-day remembered session');
+assert.ok(Date.parse(r.parsed.expiresAt)-Date.now()<=9*3600*1000,'Default reseller login must expire within ~8 hours');
 assert.equal(r.parsed.pointsConfig.tier30Days,10,'Default 30-day rate must be 10 points');
 let tokenA=r.parsed.token;
 
-r=await resellerReq('/api/reseller/login',{key:rslB.key},'',{ip:'198.51.100.72'});
+r=await resellerReq('/api/reseller/login',{key:rslB.key,remember:true},'',{ip:'198.51.100.72'});
 assert.equal(r.response.status,200);
+assert.equal(r.parsed.remember,true,'Remembered reseller login must echo remember=true');
+assert.ok(Date.parse(r.parsed.expiresAt)-Date.now()>25*86400*1000,'Remembered reseller login must issue 30-day token');
 const tokenB=r.parsed.token;
 
 // Policy cap enforcement on Reseller A (max 90d, max 2 devices, allowLifetime=false, 45 points)
