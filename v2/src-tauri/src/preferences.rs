@@ -39,10 +39,8 @@ fn normalize_cloud_preferences(raw: RawCloudPreferences, fallback: &CloudPrefere
 pub async fn sync_preferences(local: &CloudPreferences, write_local: bool) -> Result<CloudPreferences, String> {
     let (key, device_id) = current_credentials().ok_or_else(|| "License session not verified.".to_string())?;
     let endpoint = prefs_endpoint();
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(12))
-        .build()
-        .map_err(|e| e.to_string())?;
+    crate::security::assert_allowed_security_url(&endpoint)?;
+    let client = crate::security::build_hardened_http_client(12)?;
 
     let payload = if write_local {
         serde_json::json!({

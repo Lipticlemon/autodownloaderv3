@@ -4,6 +4,7 @@ import { mkdirSync } from 'node:fs';
 import { dirname,join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import worker,{LicenseStore} from './worker.mjs';
+import { signUpdateManifest, verifyUpdateManifest } from './sign-manifest.mjs';
 const records=new Map(),devices=new Map(),attempts=new Map(),rates=new Map(),preferences=new Map(),resetRequests=new Map(),siteConfig=new Map(),fxCache=new Map(),referralAccounts=new Map(),referralClaims=new Map(),referralNonces=new Map(),referralConsumeLog=[],referralConfig=new Map(),resellers=new Map(),pointsConfigStore=new Map();
 class Sql {
   exec(q,...a){
@@ -596,6 +597,46 @@ assert.equal(customPreHttp.status,403,'Non-HTTPS custom domain origin must be bl
 const customPreSharedSuffix=await worker.fetch(new Request('https://admin.com.ph/api/reseller/login',{method:'OPTIONS',headers:{origin:'https://reseller.com.ph'}}),env);
 assert.equal(customPreSharedSuffix.status,403,'Shared public suffix must never be treated as a custom root domain');
 
+// Session heartbeat, signed dynamic runtime policy, and signed update manifest checks
+env.ENGINE_SHA256='a1b2c3d4'.repeat(8);
+env.ENGINE_MAX_FRAGMENTS='3';
+const hbNonce='abcdef0123456789abcdef0123456789';
+r=await request('/api/session/heartbeat',{key:unlimited,deviceId:one},{ip:'192.0.2.25'});
+assert.equal(r.response.status,400,'Heartbeat without nonce must fail');
+r=await request('/api/session/heartbeat',{key:unlimited,deviceId:two,nonce:hbNonce,appVersion:'2.0.1'},{ip:'192.0.2.25'});
+assert.equal(r.response.status,403,'Heartbeat for unregistered device must fail');
+assert.equal(r.parsed.status,'device_removed');
+env.MIN_APP_VERSION='2.5.0';
+r=await request('/api/session/heartbeat',{key:unlimited,deviceId:one,nonce:hbNonce,appVersion:'2.0.1'},{ip:'192.0.2.25'});
+assert.equal(r.response.status,426,'Outdated client heartbeat must return 426 update_required');
+assert.equal(r.parsed.status,'update_required');
+delete env.MIN_APP_VERSION;
+r=await request('/api/session/heartbeat',{key:unlimited,deviceId:one,nonce:hbNonce,appVersion:'2.0.1'},{ip:'192.0.2.25'});
+assert.equal(r.response.status,200,'Active registered device heartbeat must succeed');
+assert.ok(r.parsed.proof&&r.parsed.runtimePolicy,'Heartbeat must return signed proof and runtimePolicy');
+const rp=r.parsed.runtimePolicy;
+assert.equal(rp.version,1);
+assert.equal(rp.mode,'licensed');
+assert.equal(rp.engineSha256,'a1b2c3d4'.repeat(8));
+assert.equal(rp.maxFragments,3);
+const rpCanonical=`clip-policy-v1|${hbNonce}|${one}|${rp.mode}|${rp.issuedAt}|${rp.expiresAt}|${rp.engineSha256||''}|${rp.maxFragments}|${rp.formatH264}|${rp.formatStandard}`;
+const rpSigBytes=Uint8Array.from(atob(rp.signature),c=>c.charCodeAt(0));
+assert.equal(await crypto.subtle.verify('Ed25519',pubVerifyKey,rpSigBytes,new TextEncoder().encode(rpCanonical)),true,'Signed runtimePolicy must verify with Ed25519');
+assert.equal(await crypto.subtle.verify('Ed25519',pubVerifyKey,rpSigBytes,new TextEncoder().encode(rpCanonical.replace('a1b2c3d4'.repeat(8),'0'.repeat(64)))),false,'Tampered engineSha256 in runtimePolicy must fail verification');
+delete env.ENGINE_SHA256;
+delete env.ENGINE_MAX_FRAGMENTS;
+
+// Signed update manifest (latest-v2.json) verification and tamper rejection
+const rawPubB64=btoa(String.fromCharCode(...rawPub));
+const sampleManifest={version:'2.1.0',notes:'Security hardening release',pub_date:'2026-11-23T12:00:00Z',engineSha256:'e'.repeat(64),platforms:{'windows-x86_64':{signature:'minisig',url:'https://autodownloader-r2.digital-world-9896a4.workers.dev/v2/packages/Clip-Downloader_2.1.0.exe'}}};
+const signedManifest=await signUpdateManifest(sampleManifest,env.LICENSE_SIGNING_PRIVATE_KEY);
+assert.equal(signedManifest.manifestVersion,1);
+assert.equal(await verifyUpdateManifest(signedManifest,rawPubB64),true,'Valid signed update manifest must verify');
+assert.equal(await verifyUpdateManifest({...signedManifest,version:'2.0.1'},rawPubB64),false,'Downgraded version in manifest must fail signature check');
+assert.equal(await verifyUpdateManifest({...signedManifest,engineSha256:'f'.repeat(64)},rawPubB64),false,'Swapped engineSha256 in manifest must fail signature check');
+assert.equal(await verifyUpdateManifest({...signedManifest,platforms:{'windows-x86_64':{signature:'minisig',url:'https://evil.example/payload.exe'}}},rawPubB64),false,'Swapped installer URL in manifest must fail signature check');
+
 delete env.LICENSE_SIGNING_PRIVATE_KEY;
-console.log('PASS login rate limiting, secure cookie, CSRF, hashed keys, expiry, device limits/concurrency/reset, IP, revocation, unlimited keys, referrals, separate RS- reseller keys/isolation/rotation, custom-domain CORS, Ed25519 proofs and tamper rejection');
+console.log('PASS login rate limiting, secure cookie, CSRF, hashed keys, expiry, device limits/concurrency/reset, IP, revocation, unlimited keys, referrals, separate RS- reseller keys/isolation/rotation, custom-domain CORS, Ed25519 proofs, runtime policy heartbeats, signed update manifests and tamper rejection');
+
 

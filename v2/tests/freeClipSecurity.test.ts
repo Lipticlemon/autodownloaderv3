@@ -9,6 +9,7 @@ import {
   validateFreeClipDownloadRequest,
   verifyReferralState,
 } from '../src/freeClipSecurity';
+import { isDevToolsShortcut, shouldBlockContextMenu } from '../src/antiTamper';
 import { ReferralStatus, webRuntime } from '../src/webRuntime';
 
 function makeBaseStatus(overrides: Partial<ReferralStatus> = {}): ReferralStatus {
@@ -286,3 +287,19 @@ test('webRuntime free mode blocks direct bypasses, playlists, and localStorage c
     storage.restore();
   }
 });
+
+test('antiTamper blocks DevTools hotkeys and non-input right-click menus while keeping paste inputs usable', () => {
+  assert.equal(isDevToolsShortcut({ key: 'F12', ctrlKey: false, shiftKey: false, metaKey: false }), true);
+  assert.equal(isDevToolsShortcut({ key: 'I', ctrlKey: true, shiftKey: true, metaKey: false }), true);
+  assert.equal(isDevToolsShortcut({ key: 'j', ctrlKey: false, shiftKey: true, metaKey: true }), true);
+  assert.equal(isDevToolsShortcut({ key: 'u', ctrlKey: true, shiftKey: false, metaKey: false }), true);
+  assert.equal(isDevToolsShortcut({ key: 'v', ctrlKey: true, shiftKey: false, metaKey: false }), false);
+  assert.equal(isDevToolsShortcut({ key: 'c', ctrlKey: true, shiftKey: false, metaKey: false }), false);
+
+  assert.equal(shouldBlockContextMenu('DIV', false), true);
+  assert.equal(shouldBlockContextMenu('BUTTON', false), true);
+  assert.equal(shouldBlockContextMenu('INPUT', false), false);
+  assert.equal(shouldBlockContextMenu('TEXTAREA', false), false);
+  assert.equal(shouldBlockContextMenu('DIV', true), false);
+});
+

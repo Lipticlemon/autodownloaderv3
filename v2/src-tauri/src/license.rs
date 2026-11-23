@@ -7,16 +7,17 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Mutex;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const MAX_PROOF_SKEW_SECS: i64 = 300;
 const MAX_REFERRAL_PERMIT_AGE_SECS: i64 = 90;
 const MAX_REFERRAL_PERMIT_LIFETIME_SECS: u64 = 90;
-const EMBEDDED_PUBKEY_RAW: &str = include_str!("../license-pubkey.txt");
+const LICENSE_SESSION_LEASE_SECS: u64 = 1_500; // 25 minutes monotonic lease renewed via heartbeat
 
 static SESSION: Mutex<Option<SessionState>> = Mutex::new(None);
 static REFERRAL_PERMIT: Mutex<Option<ReferralSessionPermit>> = Mutex::new(None);
 static USED_PERMIT_NONCES: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+static ACTIVE_RUNTIME_POLICY: Mutex<Option<VerifiedRuntimePolicy>> = Mutex::new(None);
 
 #[derive(Clone)]
 struct SessionState {
@@ -24,6 +25,13 @@ struct SessionState {
     proof: String,
     key: String,
     device_id: String,
+    lease_expires_monotonic: Instant,
+}
+
+#[derive(Clone)]
+struct VerifiedRuntimePolicy {
+    policy: RuntimePolicy,
+    expires_monotonic: Instant,
 }
 
 #[derive(Clone)]
@@ -99,6 +107,26 @@ pub struct LicenseProof {
     pub signature: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimePolicy {
+    #[serde(default)]
+    pub version: u8,
+    pub nonce: String,
+    pub mode: String,
+    pub issued_at: i64,
+    pub expires_at: i64,
+    #[serde(default)]
+    pub engine_sha256: Option<String>,
+    #[serde(default)]
+    pub max_fragments: u32,
+    #[serde(default)]
+    pub format_h264: String,
+    #[serde(default)]
+    pub format_standard: String,
+    pub signature: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReferralStatus {
@@ -148,6 +176,10 @@ pub fn license_endpoint() -> String {
     obfstring!("https://autodownloader-license.digital-world-9896a4.workers.dev/api/validate")
 }
 
+pub fn session_heartbeat_endpoint() -> String {
+    obfstring!("https://autodownloader-license.digital-world-9896a4.workers.dev/api/session/heartbeat")
+}
+
 pub fn license_info_endpoint() -> String {
     obfstring!("https://autodownloader-license.digital-world-9896a4.workers.dev/api/license-info")
 }
@@ -174,8 +206,8 @@ pub fn parse_pinned_pubkey(raw: &str) -> Option<&str> {
         .find(|line| !line.is_empty() && !line.starts_with('#'))
 }
 
-pub fn pinned_public_key_b64() -> Option<&'static str> {
-    parse_pinned_pubkey(EMBEDDED_PUBKEY_RAW)
+pub fn pinned_public_key_b64() -> Option<String> {
+    crate::security::unseal_ed25519_pubkey_b64()
 }
 
 pub fn canonical_proof_message(
@@ -221,9 +253,93 @@ pub fn verify_license_proof(
     let signature = Signature::from_bytes(&sig_arr);
 
     let msg = canonical_proof_message(expected_nonce, expected_device_id, expires_at, proof.issued_at);
+    let started = Instant::now();
     verifying_key
         .verify_strict(msg.as_bytes(), &signature)
-        .map_err(|_| "License verification signature failed.".to_string())
+        .map_err(|_| "License verification signature failed.".to_string())?;
+    crate::security::check_verification_timing(started)
+}
+
+pub fn canonical_runtime_policy_message(
+    nonce: &str,
+    device_id: &str,
+    policy: &RuntimePolicy,
+) -> String {
+    let domain = obfstring!("clip-policy-v1");
+    let eng = policy.engine_sha256.as_deref().unwrap_or("");
+    format!(
+        "{domain}|{nonce}|{device_id}|{}|{}|{}|{eng}|{}|{}|{}",
+        policy.mode,
+        policy.issued_at,
+        policy.expires_at,
+        policy.max_fragments,
+        policy.format_h264,
+        policy.format_standard
+    )
+}
+
+pub fn verify_runtime_policy(
+    pubkey_b64: &str,
+    expected_nonce: &str,
+    expected_device_id: &str,
+    expected_mode: &str,
+    policy: &RuntimePolicy,
+    now_secs: i64,
+) -> Result<(), String> {
+    if policy.version != 1 || policy.nonce != expected_nonce || policy.mode != expected_mode {
+        return Err("Signed runtime policy metadata mismatch.".into());
+    }
+    if (now_secs - policy.issued_at).abs() > MAX_PROOF_SKEW_SECS || now_secs > policy.expires_at {
+        return Err("Signed runtime policy expired. Check your system clock and try again.".into());
+    }
+    let pk_bytes = base64::engine::general_purpose::STANDARD
+        .decode(pubkey_b64.trim())
+        .map_err(|_| "Invalid embedded verification key.".to_string())?;
+    let pk_arr: [u8; 32] = pk_bytes
+        .try_into()
+        .map_err(|_| "Invalid embedded verification key length.".to_string())?;
+    let verifying_key = VerifyingKey::from_bytes(&pk_arr)
+        .map_err(|_| "Malformed embedded verification key.".to_string())?;
+
+    let sig_bytes = base64::engine::general_purpose::STANDARD
+        .decode(policy.signature.trim())
+        .map_err(|_| "Invalid runtime policy signature encoding.".to_string())?;
+    let sig_arr: [u8; 64] = sig_bytes
+        .try_into()
+        .map_err(|_| "Invalid runtime policy signature length.".to_string())?;
+    let signature = Signature::from_bytes(&sig_arr);
+
+    let msg = canonical_runtime_policy_message(expected_nonce, expected_device_id, policy);
+    let started = Instant::now();
+    verifying_key
+        .verify_strict(msg.as_bytes(), &signature)
+        .map_err(|_| "Signed runtime policy verification failed.".to_string())?;
+    crate::security::check_verification_timing(started)
+}
+
+fn store_verified_runtime_policy(policy: RuntimePolicy) {
+    let ttl_secs = (policy.expires_at - policy.issued_at).clamp(60, 3_600) as u64;
+    if let Ok(mut guard) = ACTIVE_RUNTIME_POLICY.lock() {
+        *guard = Some(VerifiedRuntimePolicy {
+            policy,
+            expires_monotonic: Instant::now() + Duration::from_secs(ttl_secs),
+        });
+    }
+}
+
+pub fn active_runtime_policy() -> Option<RuntimePolicy> {
+    if crate::security::is_tampered() {
+        return None;
+    }
+    ACTIVE_RUNTIME_POLICY.lock().ok().and_then(|g| {
+        g.as_ref().and_then(|v| {
+            if Instant::now() <= v.expires_monotonic {
+                Some(v.policy.clone())
+            } else {
+                None
+            }
+        })
+    })
 }
 
 pub fn hash_download_url(clean_url: &str) -> String {
@@ -343,9 +459,11 @@ pub fn verify_referral_permit_v3(
         expected_url_hash,
         permit.issued_at,
     );
+    let started = Instant::now();
     verifying_key
         .verify_strict(msg.as_bytes(), &signature)
-        .map_err(|_| "Free clip permit signature verification failed.".to_string())
+        .map_err(|_| "Free clip permit signature verification failed.".to_string())?;
+    crate::security::check_verification_timing(started)
 }
 
 fn record_used_permit_nonce(nonce: &str) -> Result<(), String> {
@@ -432,11 +550,17 @@ pub fn license_path() -> PathBuf {
 }
 
 pub fn is_session_verified() -> bool {
+    if crate::security::is_tampered() {
+        return false;
+    }
     SESSION
         .lock()
         .ok()
         .and_then(|g| {
             g.as_ref().map(|s| {
+                if Instant::now() > s.lease_expires_monotonic {
+                    return false;
+                }
                 let mut hasher = Sha256::new();
                 hasher.update(s.salt);
                 hasher.update(format!("{}|{}", s.key, s.device_id).as_bytes());
@@ -447,6 +571,9 @@ pub fn is_session_verified() -> bool {
 }
 
 pub fn current_credentials() -> Option<(String, String)> {
+    if crate::security::is_tampered() {
+        return None;
+    }
     SESSION
         .lock()
         .ok()
@@ -459,6 +586,9 @@ pub fn invalidate_session_for_update() {
     }
     if let Ok(mut permit) = REFERRAL_PERMIT.lock() {
         *permit = None;
+    }
+    if let Ok(mut policy) = ACTIVE_RUNTIME_POLICY.lock() {
+        *policy = None;
     }
 }
 
@@ -474,6 +604,7 @@ fn mark_verified(key: &str, device_id: &str) {
             proof,
             key: key.trim().to_string(),
             device_id: device_id.trim().to_string(),
+            lease_expires_monotonic: Instant::now() + Duration::from_secs(LICENSE_SESSION_LEASE_SECS),
         });
     }
 }
@@ -705,10 +836,8 @@ pub async fn validate_online(key: &str) -> Result<LicenseStatus, String> {
     let dev = device_id();
     let nonce = uuid::Uuid::new_v4().simple().to_string();
     let endpoint = license_endpoint();
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(15))
-        .build()
-        .map_err(|e| e.to_string())?;
+    crate::security::assert_allowed_security_url(&endpoint)?;
+    let client = crate::security::build_hardened_http_client(15)?;
     let resp = client
         .post(&endpoint)
         .json(&serde_json::json!({
@@ -763,19 +892,26 @@ pub async fn validate_online(key: &str) -> Result<LicenseStatus, String> {
     let active = status == "active";
     if active {
         if let Some(pubkey_b64) = pinned_public_key_b64() {
+            let now_secs = current_unix_secs();
             let proof_val = body.get("proof").cloned().ok_or_else(|| {
                 "License server response is missing cryptographic proof.".to_string()
             })?;
             let proof: LicenseProof = serde_json::from_value(proof_val)
                 .map_err(|_| "Malformed license verification proof.".to_string())?;
             verify_license_proof(
-                pubkey_b64,
+                &pubkey_b64,
                 &nonce,
                 &dev,
                 expires_at.as_deref(),
                 &proof,
-                current_unix_secs(),
+                now_secs,
             )?;
+            if let Some(policy_val) = body.get("runtimePolicy").cloned() {
+                let policy: RuntimePolicy = serde_json::from_value(policy_val)
+                    .map_err(|_| "Malformed signed runtime policy.".to_string())?;
+                verify_runtime_policy(&pubkey_b64, &nonce, &dev, "licensed", &policy, now_secs)?;
+                store_verified_runtime_policy(policy);
+            }
         } else if let Some(proof_val) = body.get("proof").cloned() {
             let proof: LicenseProof = serde_json::from_value(proof_val)
                 .map_err(|_| "Malformed license verification proof.".to_string())?;
@@ -847,10 +983,8 @@ pub async fn fetch_license_details(ack_reset_id: Option<&str>) -> Result<License
     let (key, dev) =
         current_credentials().ok_or_else(|| "License session is not active.".to_string())?;
     let endpoint = license_info_endpoint();
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(15))
-        .build()
-        .map_err(|e| e.to_string())?;
+    crate::security::assert_allowed_security_url(&endpoint)?;
+    let client = crate::security::build_hardened_http_client(15)?;
     let mut payload = serde_json::json!({
         "key": key,
         "deviceId": dev,
@@ -887,10 +1021,8 @@ pub async fn submit_device_reset(reason: &str) -> Result<ResetRequestInfo, Strin
     let (key, dev) =
         current_credentials().ok_or_else(|| "License session is not active.".to_string())?;
     let endpoint = reset_request_endpoint();
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(15))
-        .build()
-        .map_err(|e| e.to_string())?;
+    crate::security::assert_allowed_security_url(&endpoint)?;
+    let client = crate::security::build_hardened_http_client(15)?;
     let resp = client
         .post(&endpoint)
         .json(&serde_json::json!({
@@ -928,10 +1060,8 @@ pub async fn fetch_referral_status() -> Result<ReferralStatus, String> {
     let dev = device_id();
     let hw = hardware_fingerprint();
     let endpoint = referral_status_endpoint();
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(15))
-        .build()
-        .map_err(|e| e.to_string())?;
+    crate::security::assert_allowed_security_url(&endpoint)?;
+    let client = crate::security::build_hardened_http_client(15)?;
     let resp = client
         .post(&endpoint)
         .json(&serde_json::json!({ "deviceId": dev, "hardwareId": hw }))
@@ -962,10 +1092,8 @@ pub async fn redeem_referral_code(code: &str) -> Result<ReferralRedeemResponse, 
     let dev = device_id();
     let hw = hardware_fingerprint();
     let endpoint = referral_redeem_endpoint();
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(15))
-        .build()
-        .map_err(|e| e.to_string())?;
+    crate::security::assert_allowed_security_url(&endpoint)?;
+    let client = crate::security::build_hardened_http_client(15)?;
     let resp = client
         .post(&endpoint)
         .json(&serde_json::json!({ "deviceId": dev, "hardwareId": hw, "code": clean_code }))
@@ -1000,10 +1128,8 @@ pub async fn consume_referral_credit(clean_url: &str) -> Result<ReferralStatus, 
         "Security verification key is missing from this build. Reinstall Clip Downloader.".to_string()
     })?;
     let endpoint = referral_consume_endpoint();
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(15))
-        .build()
-        .map_err(|e| e.to_string())?;
+    crate::security::assert_allowed_security_url(&endpoint)?;
+    let client = crate::security::build_hardened_http_client(15)?;
     let resp = client
         .post(&endpoint)
         .json(&serde_json::json!({
@@ -1067,7 +1193,7 @@ pub async fn consume_referral_credit(clean_url: &str) -> Result<ReferralStatus, 
     let permit: ReferralPermit = serde_json::from_value(permit_val)
         .map_err(|_| "Malformed free clip download permit.".to_string())?;
     verify_referral_permit_v3(
-        pubkey_b64,
+        &pubkey_b64,
         &nonce,
         &dev,
         status.remaining_clips,
@@ -1075,10 +1201,107 @@ pub async fn consume_referral_credit(clean_url: &str) -> Result<ReferralStatus, 
         &permit,
         now_secs,
     )?;
+    if let Some(policy_val) = body.get("runtimePolicy").cloned() {
+        let policy: RuntimePolicy = serde_json::from_value(policy_val)
+            .map_err(|_| "Malformed signed runtime policy.".to_string())?;
+        verify_runtime_policy(&pubkey_b64, &nonce, &dev, "referral", &policy, now_secs)?;
+        store_verified_runtime_policy(policy);
+    }
     record_used_permit_nonce(&nonce)?;
 
     grant_referral_download_permit(&dev, &url_hash, now_secs);
     Ok(status)
+}
+
+/// Periodically renews the short-lived licensed session lease and signed dynamic engine policy.
+/// Returns `Ok(true)` if renewed, `Ok(false)` if no licensed session is active, or `Err(reason)` if revoked/expired.
+pub async fn refresh_session_heartbeat() -> Result<bool, String> {
+    let Some((key, dev)) = current_credentials() else {
+        return Ok(false);
+    };
+    let nonce = uuid::Uuid::new_v4().simple().to_string();
+    let endpoint = session_heartbeat_endpoint();
+    crate::security::assert_allowed_security_url(&endpoint)?;
+    let client = crate::security::build_hardened_http_client(15)?;
+    let resp = client
+        .post(&endpoint)
+        .json(&serde_json::json!({
+            "key": key,
+            "deviceId": dev,
+            "nonce": nonce,
+            "appVersion": crate::updater_guard::CURRENT_APP_VERSION,
+        }))
+        .send()
+        .await
+        .map_err(|_| "Heartbeat network check skipped.".to_string())?;
+    let status_code = resp.status();
+    let body: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|_| "Unreadable heartbeat response.".to_string())?;
+    let status = body
+        .get("status")
+        .and_then(|v| v.as_str())
+        .unwrap_or("invalid");
+    if status == "update_required" {
+        let min_ver = body
+            .get("minVersion")
+            .and_then(|v| v.as_str())
+            .unwrap_or("latest")
+            .to_string();
+        let reason = body
+            .get("message")
+            .and_then(|v| v.as_str())
+            .unwrap_or("This version of Clip Downloader is outdated and disabled for security.")
+            .to_string();
+        crate::updater_guard::trigger_lockout(crate::updater_guard::MandatoryUpdateInfo {
+            update_required: true,
+            current_version: crate::updater_guard::CURRENT_APP_VERSION.to_string(),
+            latest_version: min_ver,
+            release_notes: String::new(),
+            download_url: None,
+            reason: reason.clone(),
+        });
+        return Err(format!("SECURITY_LOCKOUT: {reason}"));
+    }
+    if !status_code.is_success() || status != "active" {
+        let msg = body
+            .get("message")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Your license session is no longer active.")
+            .to_string();
+        invalidate_session_for_update();
+        return Err(msg);
+    }
+    let expires_at = body
+        .get("expiresAt")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+    if let Some(pubkey_b64) = pinned_public_key_b64() {
+        let now_secs = current_unix_secs();
+        let proof_val = body
+            .get("proof")
+            .cloned()
+            .ok_or_else(|| "Heartbeat response missing cryptographic proof.".to_string())?;
+        let proof: LicenseProof = serde_json::from_value(proof_val)
+            .map_err(|_| "Malformed heartbeat proof.".to_string())?;
+        verify_license_proof(
+            &pubkey_b64,
+            &nonce,
+            &dev,
+            expires_at.as_deref(),
+            &proof,
+            now_secs,
+        )?;
+        if let Some(policy_val) = body.get("runtimePolicy").cloned() {
+            let policy: RuntimePolicy = serde_json::from_value(policy_val)
+                .map_err(|_| "Malformed heartbeat runtime policy.".to_string())?;
+            verify_runtime_policy(&pubkey_b64, &nonce, &dev, "licensed", &policy, now_secs)?;
+            store_verified_runtime_policy(policy);
+        }
+    }
+    mark_verified(&key, &dev);
+    Ok(true)
 }
 
 #[cfg(test)]

@@ -1,4 +1,5 @@
 import './styles.css';
+import { installProductionWebViewLockdown } from './antiTamper';
 import {
   api,
   AppSettings,
@@ -1752,7 +1753,7 @@ function bindMainHandlers() {
             slotName: entry.slotName || settings.FolderSlotNames[settings.SelectedFolderSlot],
             quality: entry.quality,
             audioOnly: entry.audioOnly,
-            playlist: entry.playlist,
+            playlist: accessMode === 'referral' ? false : entry.playlist,
             fileName: entry.fileName,
             trimStart: trimParts[0] ?? null,
             trimEnd: trimParts[1] ?? null,
@@ -2091,12 +2092,6 @@ async function startMain(initialStatus?: LicenseStatus | null, mode: AccessMode 
       applyLibrarySyncPayload(payload);
     });
 
-    await api.onUpdateLockout((info) => {
-      if (info.updateRequired) {
-        activateMandatoryUpdateLockout(info);
-      }
-    });
-
     // Re-sync instantly when user returns from Windows File Explorer
     window.addEventListener('focus', () => {
       if (settings?.UiPreferences?.autoSyncExplorer && !isUpdateLockoutActive()) {
@@ -2137,6 +2132,20 @@ async function startMain(initialStatus?: LicenseStatus | null, mode: AccessMode 
 
 (async () => {
   try {
+    installProductionWebViewLockdown();
+
+    // Bind mandatory update lockout and runtime security listeners immediately at boot
+    await api.onUpdateLockout((info) => {
+      if (info.updateRequired) {
+        activateMandatoryUpdateLockout(info);
+      }
+    });
+    await api.onSecurityAlert((msg) => {
+      if (msg) {
+        showToast(msg.replace(/^SECURITY_TAMPER:\s*/i, ''), true);
+      }
+    });
+
     // Check mandatory update lockout immediately on startup before allowing any interaction
     const existingLockout = await api.getUpdateLockout();
     if (existingLockout?.updateRequired) {

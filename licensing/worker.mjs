@@ -39,6 +39,9 @@ function validReferralCode(code){return typeof code==='string'&&/^REF-[A-Z0-9]{6
 function generateReferralCode(){const alphabet='ABCDEFGHJKLMNPQRSTUVWXYZ23456789';const bytes=crypto.getRandomValues(new Uint8Array(6));let out='REF-';for(let i=0;i<bytes.length;i++)out+=alphabet[bytes[i]%alphabet.length];return out;}
 async function signLicenseProof(privateKeyB64,{nonce,deviceId,expiresAt}){if(typeof privateKeyB64!=='string'||!privateKeyB64.trim()||!validNonce(nonce))return null;const cleaned=privateKeyB64.replace(/-----BEGIN [^-]+-----|-----END [^-]+-----|\s+/g,'');const key=await crypto.subtle.importKey('pkcs8',fromStdB64(cleaned),{name:'Ed25519'},false,['sign']);const issuedAt=Math.floor(Date.now()/1000);const canonical=`clip-license-v2|${nonce}|${deviceId}|active|${expiresAt||''}|${issuedAt}`;const sig=await crypto.subtle.sign('Ed25519',key,enc.encode(canonical));return {nonce,issuedAt,signature:stdB64(sig)};}
 async function signReferralPermit(privateKeyB64,{nonce,deviceId,remainingClips,urlHash=null}){if(typeof privateKeyB64!=='string'||!privateKeyB64.trim()||!validNonce(nonce))return null;const cleaned=privateKeyB64.replace(/-----BEGIN [^-]+-----|-----END [^-]+-----|\s+/g,'');const key=await crypto.subtle.importKey('pkcs8',fromStdB64(cleaned),{name:'Ed25519'},false,['sign']);const issuedAt=Math.floor(Date.now()/1000);if(urlHash&&validSha256Hex(urlHash)){const canonical=`clip-referral-v3|${nonce}|${deviceId}|${remainingClips}|${urlHash}|${issuedAt}`;const sig=await crypto.subtle.sign('Ed25519',key,enc.encode(canonical));return {version:3,nonce,issuedAt,remainingClips,urlHash,signature:stdB64(sig)};}const canonical=`clip-referral-v2|${nonce}|${deviceId}|${remainingClips}|${issuedAt}`;const sig=await crypto.subtle.sign('Ed25519',key,enc.encode(canonical));return {version:2,nonce,issuedAt,remainingClips,signature:stdB64(sig)};}
+function safeEngineFormatSelector(raw,fallback){if(typeof raw!=='string')return fallback;const t=raw.trim();if(!t||t.length>140||!/^[A-Za-z0-9*+\/[\]^=<>._:-]+$/.test(t)||t.startsWith('-'))return fallback;return t;}
+function runtimePolicyConfig(env){const rawHash=typeof env?.ENGINE_SHA256==='string'?env.ENGINE_SHA256.trim().toLowerCase():'';const engineSha256=validSha256Hex(rawHash)?rawHash:'';const rawFrag=Number(env?.ENGINE_MAX_FRAGMENTS);const maxFragments=Number.isInteger(rawFrag)&&rawFrag>=1&&rawFrag<=8?rawFrag:4;const formatH264=safeEngineFormatSelector(env?.ENGINE_FORMAT_H264,'bv*[vcodec^=avc1]{filter}+ba[ext=m4a]/b[ext=mp4]{filter}/b{filter}');const formatStandard=safeEngineFormatSelector(env?.ENGINE_FORMAT_STANDARD,'bv*{filter}+ba/b{filter}');return {engineSha256,maxFragments,formatH264,formatStandard};}
+async function signRuntimePolicy(privateKeyB64,env,{nonce,deviceId,mode,ttlSecs}){if(typeof privateKeyB64!=='string'||!privateKeyB64.trim()||!validNonce(nonce))return null;const cleaned=privateKeyB64.replace(/-----BEGIN [^-]+-----|-----END [^-]+-----|\s+/g,'');const key=await crypto.subtle.importKey('pkcs8',fromStdB64(cleaned),{name:'Ed25519'},false,['sign']);const issuedAt=Math.floor(Date.now()/1000);const expiresAt=issuedAt+Math.max(60,Math.min(3600,ttlSecs||1200));const cfg=runtimePolicyConfig(env);const canonical=`clip-policy-v1|${nonce}|${deviceId}|${mode}|${issuedAt}|${expiresAt}|${cfg.engineSha256}|${cfg.maxFragments}|${cfg.formatH264}|${cfg.formatStandard}`;const sig=await crypto.subtle.sign('Ed25519',key,enc.encode(canonical));return {version:1,nonce,mode,issuedAt,expiresAt,engineSha256:cfg.engineSha256||null,maxFragments:cfg.maxFragments,formatH264:cfg.formatH264,formatStandard:cfg.formatStandard,signature:stdB64(sig)};}
 function randomKey(){const b=crypto.getRandomValues(new Uint8Array(24)); return 'CD-'+btoa(String.fromCharCode(...b)).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');}
 function randomResellerKey(){const b=crypto.getRandomValues(new Uint8Array(24)); return 'RS-'+btoa(String.fromCharCode(...b)).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');}
 const RESELLER_SESSION_SECONDS=8*3600, RESELLER_REMEMBER_SECONDS=30*86400;
@@ -202,7 +205,7 @@ export default {async fetch(request,env){
     if(request.method==='OPTIONS') return withCors(new Response(null,{status:204}),reqOrigin);
   }
   if(request.method!=='POST') return fail('Not found.',404);
-  if(!['/api/validate','/api/preferences','/api/license-info','/api/reset-request','/api/referral/status','/api/referral/redeem','/api/referral/consume','/api/admin/login','/api/admin/logout','/api/admin/list','/api/admin/create','/api/admin/edit','/api/admin/edit-batch','/api/admin/regenerate-key','/api/admin/remove-device','/api/admin/resolve-reset','/api/admin/site-get','/api/admin/site-save','/api/admin/referrals-save','/api/admin/resellers-list','/api/admin/resellers-create','/api/admin/resellers-edit','/api/admin/resellers-rotate-key','/api/admin/reseller-points-save','/api/reseller/login','/api/reseller/dashboard','/api/reseller/create-license','/api/reseller/edit-license','/api/reseller/regenerate-key','/api/reseller/remove-device','/api/reseller/resolve-reset'].includes(route)) return fail('Not found.',404);
+  if(!['/api/validate','/api/session/heartbeat','/api/preferences','/api/license-info','/api/reset-request','/api/referral/status','/api/referral/redeem','/api/referral/consume','/api/admin/login','/api/admin/logout','/api/admin/list','/api/admin/create','/api/admin/edit','/api/admin/edit-batch','/api/admin/regenerate-key','/api/admin/remove-device','/api/admin/resolve-reset','/api/admin/site-get','/api/admin/site-save','/api/admin/referrals-save','/api/admin/resellers-list','/api/admin/resellers-create','/api/admin/resellers-edit','/api/admin/resellers-rotate-key','/api/admin/reseller-points-save','/api/reseller/login','/api/reseller/dashboard','/api/reseller/create-license','/api/reseller/edit-license','/api/reseller/regenerate-key','/api/reseller/remove-device','/api/reseller/resolve-reset'].includes(route)) return fail('Not found.',404);
   const resellerOrigin=route.startsWith('/api/reseller/')?(request.headers.get('origin')||''):'';
   const respond=resp=>resellerOrigin?withCors(resp,resellerOrigin):resp;
   if(!(request.headers.get('content-type')||'').toLowerCase().startsWith('application/json')) return respond(fail('JSON required.',415));
@@ -237,16 +240,17 @@ export default {async fetch(request,env){
     const session=await newResellerSession(env.ADMIN_TOKEN,parsed.reseller.id,parsed.reseller.keyVersion,remember?RESELLER_REMEMBER_SECONDS:RESELLER_SESSION_SECONDS);
     return respond(json({token:session.token,expiresAt:session.expiresAt,remember,reseller:parsed.reseller,pointsConfig:parsed.pointsConfig,site:parsed.site}));
   }
-  if(route==='/api/validate'||route==='/api/preferences'||route==='/api/license-info'||route==='/api/reset-request'){
-    if(route==='/api/validate' && env.MIN_APP_VERSION && isAppVersionOutdated(data.appVersion, env.MIN_APP_VERSION)) {
+  if(route==='/api/validate'||route==='/api/session/heartbeat'||route==='/api/preferences'||route==='/api/license-info'||route==='/api/reset-request'){
+    if((route==='/api/validate'||route==='/api/session/heartbeat') && env.MIN_APP_VERSION && isAppVersionOutdated(data.appVersion, env.MIN_APP_VERSION)) {
       return json({status:'update_required',minVersion:String(env.MIN_APP_VERSION).trim(),message:`Clip Downloader v${String(env.MIN_APP_VERSION).trim()} or newer is required for security. Please update to continue.`,expiresAt:null}, 426);
     }
     if(!validKey(data.key)||!validDevice(data.deviceId)) return json({status:'invalid',message:'Invalid license key or device.',expiresAt:null});
-    if(route==='/api/validate' && data.nonce!==undefined && data.nonce!==null && !validNonce(data.nonce)) return fail('Invalid nonce.');
+    if((route==='/api/validate'||route==='/api/session/heartbeat') && data.nonce!==undefined && data.nonce!==null && !validNonce(data.nonce)) return fail('Invalid nonce.');
+    if(route==='/api/session/heartbeat' && !validNonce(data.nonce)) return fail('Session heartbeat requires a valid nonce.');
     if(route==='/api/license-info' && data.ackResetId!==undefined && data.ackResetId!==null && (typeof data.ackResetId!=='string'||!/^R-[0-9a-f-]{36}$/.test(data.ackResetId))) return fail('Invalid request ID.');
     if(route==='/api/reset-request' && !safeReason(data.reason)) return fail('Please enter a reason between 5 and 500 characters.');
     if(route==='/api/preferences' && (!['read','write'].includes(data.action) || (data.action==='write' && (!Number.isInteger(data.revision)||data.revision<0||!Number.isInteger(data.quality)||data.quality<0||data.quality>2||!Array.isArray(data.names)||data.names.length!==5||!data.names.every(n=>typeof n==='string'&&n.trim().length>=1&&n.length<=40&&!/[\u0000-\u001f\u007f]/.test(n)))))) return fail('Invalid preferences.');
-    const ip=(request.headers.get('cf-connecting-ip')||'').slice(0,64);data={hash:await digest(data.key),deviceId:data.deviceId,nonce:route==='/api/validate'&&validNonce(data.nonce)?data.nonce:null,ackResetId:route==='/api/license-info'&&typeof data.ackResetId==='string'?data.ackResetId:null,reason:route==='/api/reset-request'?data.reason.trim():null,ip,ipHash:await digest(ip||'unknown'),action:data.action,revision:data.revision,quality:data.quality,names:data.names};
+    const ip=(request.headers.get('cf-connecting-ip')||'').slice(0,64);data={hash:await digest(data.key),deviceId:data.deviceId,nonce:(route==='/api/validate'||route==='/api/session/heartbeat')&&validNonce(data.nonce)?data.nonce:null,ackResetId:route==='/api/license-info'&&typeof data.ackResetId==='string'?data.ackResetId:null,reason:route==='/api/reset-request'?data.reason.trim():null,ip,ipHash:await digest(ip||'unknown'),action:data.action,revision:data.revision,quality:data.quality,names:data.names};
   } else if(route==='/api/referral/status'||route==='/api/referral/redeem'||route==='/api/referral/consume') {
     if(route==='/api/referral/consume' && env.MIN_APP_VERSION && isAppVersionOutdated(data.appVersion, env.MIN_APP_VERSION)) {
       return json({status:'update_required',minVersion:String(env.MIN_APP_VERSION).trim(),error:`Clip Downloader v${String(env.MIN_APP_VERSION).trim()} or newer is required for security. Please update to continue.`}, 426);
@@ -494,6 +498,29 @@ export class LicenseStore {
       if(data.nonce&&this.env.LICENSE_SIGNING_PRIVATE_KEY){
         const proof=await signLicenseProof(this.env.LICENSE_SIGNING_PRIVATE_KEY,{nonce:data.nonce,deviceId:data.deviceId,expiresAt:expires});
         if(proof) response.proof=proof;
+        const runtimePolicy=await signRuntimePolicy(this.env.LICENSE_SIGNING_PRIVATE_KEY,this.env,{nonce:data.nonce,deviceId:data.deviceId,mode:'licensed',ttlSecs:1200});
+        if(runtimePolicy) response.runtimePolicy=runtimePolicy;
+      }
+      return json(response);
+    }
+    if(route==='/api/session/heartbeat'){
+      const time=Date.now();sql.exec('DELETE FROM validation_rates WHERE started<?',time-86400000);
+      const rate=[...sql.exec('SELECT requests,started FROM validation_rates WHERE ip_hash=?',data.ipHash)][0];
+      if(rate&&time-rate.started<60000&&rate.requests>=120)return fail('Too many requests. Try again later.',429);
+      if(!rate||time-rate.started>=60000)sql.exec('INSERT INTO validation_rates (ip_hash,requests,started) VALUES (?,1,?) ON CONFLICT(ip_hash) DO UPDATE SET requests=1,started=excluded.started',data.ipHash,time);else sql.exec('UPDATE validation_rates SET requests=requests+1 WHERE ip_hash=?',data.ipHash);
+      const row=[...sql.exec('SELECT * FROM licenses WHERE key_hash=?',data.hash)][0];
+      if(!row) return json({status:'invalid',message:'License key not found.',expiresAt:null},403);
+      if(!row.enabled) return json({status:'revoked',message:row.message||'This license has been disabled.',expiresAt:row.expires_at},403);
+      if(row.expires_at && row.expires_at<=now) return json({status:'expired',message:'This license has expired.',expiresAt:row.expires_at},403);
+      const registered=[...sql.exec('SELECT device_id FROM devices WHERE license_id=? AND device_id=?',row.id,data.deviceId)][0];
+      if(!registered) return json({status:'device_removed',message:'This device is no longer authorized for this license.',expiresAt:row.expires_at},403);
+      sql.exec('INSERT INTO devices (license_id,device_id,last_ip,last_seen) VALUES (?,?,?,?) ON CONFLICT(license_id,device_id) DO UPDATE SET last_ip=excluded.last_ip,last_seen=excluded.last_seen',row.id,data.deviceId,data.ip,now);
+      const response={status:'active',message:'Session lease renewed.',expiresAt:row.expires_at||null};
+      if(data.nonce&&this.env.LICENSE_SIGNING_PRIVATE_KEY){
+        const proof=await signLicenseProof(this.env.LICENSE_SIGNING_PRIVATE_KEY,{nonce:data.nonce,deviceId:data.deviceId,expiresAt:row.expires_at||null});
+        if(proof) response.proof=proof;
+        const runtimePolicy=await signRuntimePolicy(this.env.LICENSE_SIGNING_PRIVATE_KEY,this.env,{nonce:data.nonce,deviceId:data.deviceId,mode:'licensed',ttlSecs:1200});
+        if(runtimePolicy) response.runtimePolicy=runtimePolicy;
       }
       return json(response);
     }
@@ -666,6 +693,8 @@ export class LicenseStore {
       if(data.nonce&&this.env.LICENSE_SIGNING_PRIVATE_KEY){
         const permit=await signReferralPermit(this.env.LICENSE_SIGNING_PRIVATE_KEY,{nonce:data.nonce,deviceId:data.deviceId,remainingClips:nextStatus.remainingClips,urlHash:data.urlHash});
         if(permit)response.permit=permit;
+        const runtimePolicy=await signRuntimePolicy(this.env.LICENSE_SIGNING_PRIVATE_KEY,this.env,{nonce:data.nonce,deviceId:data.deviceId,mode:'referral',ttlSecs:90});
+        if(runtimePolicy)response.runtimePolicy=runtimePolicy;
       }
       return json(response);
     }

@@ -1,7 +1,15 @@
 import { defineConfig } from 'vite';
 
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
   clearScreen: false,
   server: { host: '0.0.0.0', port: 3000, strictPort: true, allowedHosts: true },
-  build: { target: 'es2022', outDir: 'dist' },
-});
+  esbuild: {
+    drop: mode === 'production' ? ['debugger'] : [],
+  },
+  build: {
+    target: 'es2022',
+    outDir: 'dist',
+    sourcemap: false,
+    minify: 'esbuild',
+  },
+}));

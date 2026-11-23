@@ -4,6 +4,7 @@ mod engine;
 mod library;
 mod license;
 mod preferences;
+mod security;
 mod settings;
 mod updater_guard;
 
@@ -146,6 +147,9 @@ fn cancel_download(state: State<'_, AppState>, id: String) -> bool {
 }
 
 fn main() {
+    security::harden_webview_environment();
+    security::initialize_integrity_baseline();
+
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
@@ -166,6 +170,18 @@ fn main() {
                 }
             });
 
+            // Background runtime anti-tamper & integrity watchdog (hidden from debuggers on Windows release)
+            let sec_handle = app.handle().clone();
+            std::thread::spawn(move || {
+                security::hide_current_thread_from_debugger();
+                loop {
+                    if let Err(msg) = security::verify_runtime_integrity() {
+                        let _ = sec_handle.emit("security-alert", msg);
+                    }
+                    std::thread::sleep(Duration::from_secs(45));
+                }
+            });
+
             // Background mandatory security update monitor: checks on launch and every 15 minutes
             let update_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
@@ -176,6 +192,21 @@ fn main() {
                         }
                     }
                     tokio::time::sleep(Duration::from_secs(900)).await;
+                }
+            });
+
+            // Background signed session heartbeat monitor: renews short-lived session lease every 12 minutes
+            let hb_handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    tokio::time::sleep(Duration::from_secs(720)).await;
+                    if let Err(err) = license::refresh_session_heartbeat().await {
+                        if let Some(lockout) = updater_guard::current_lockout() {
+                            let _ = hb_handle.emit("update-lockout", lockout);
+                        } else if !err.contains("network check skipped") {
+                            let _ = hb_handle.emit("security-alert", err);
+                        }
+                    }
                 }
             });
 

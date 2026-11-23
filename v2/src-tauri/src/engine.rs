@@ -170,12 +170,36 @@ pub fn validate_trim_range(start: Option<&str>, end: Option<&str>) -> Result<Opt
     }
 }
 
+fn is_safe_policy_selector(raw: &str) -> bool {
+    let t = raw.trim();
+    !t.is_empty()
+        && t.len() <= 140
+        && !t.starts_with('-')
+        && t.bytes().all(|b| {
+            b.is_ascii_alphanumeric()
+                || matches!(
+                    b,
+                    b'*' | b'+' | b'/' | b'[' | b']' | b'^' | b'=' | b'<' | b'>' | b'.' | b'_' | b':' | b'-' | b'{' | b'}'
+                )
+        })
+}
+
 pub fn build_video_format_selector(quality: &str, editor_ready: bool) -> String {
     let filter = match quality {
         "1080p" => obfstring!("[height<=1080]"),
         "720p" => obfstring!("[height<=720]"),
         _ => String::new(),
     };
+    if let Some(policy) = crate::license::active_runtime_policy() {
+        let tmpl = if editor_ready {
+            policy.format_h264.as_str()
+        } else {
+            policy.format_standard.as_str()
+        };
+        if is_safe_policy_selector(tmpl) {
+            return tmpl.replace("{filter}", &filter);
+        }
+    }
     if editor_ready {
         format!("bv*[vcodec^=avc1]{filter}+ba[ext=m4a]/b[ext=mp4]{filter}/b{filter}")
     } else {
@@ -373,14 +397,26 @@ fn format_codec_label(vcodec: Option<&str>, acodec: Option<&str>, audio_only: bo
 }
 
 fn parse_gui_meta_line(rest: &str, req: &DownloadRequest, clean_url: &str, trim_label: Option<String>) -> Option<LibraryVideo> {
-    let parts: Vec<&str> = rest.split('|').collect();
+    let parts: Vec<&str> = rest.splitn(10, '\t').collect();
     let filepath = parse_opt_str(parts.first())?;
     let path_obj = Path::new(&filepath);
     let file_name = path_obj
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| filepath.clone());
-    let title = parse_opt_str(parts.get(1))
+    let width = parse_opt_u32(parts.get(1));
+    let height = parse_opt_u32(parts.get(2));
+    let duration_secs = parse_opt_u64(parts.get(3));
+    let reported_size = parse_opt_u64(parts.get(4)).unwrap_or(0);
+    let actual_size = fs::metadata(path_obj).map(|m| m.len()).unwrap_or(reported_size);
+    let ext = parse_opt_str(parts.get(5))
+        .or_else(|| path_obj.extension().map(|e| e.to_string_lossy().into_owned()))
+        .unwrap_or_else(|| if req.audio_only { "mp3".into() } else { "mp4".into() })
+        .to_ascii_uppercase();
+    let thumb = parse_opt_str(parts.get(6)).filter(|u| u.starts_with("https://") || u.starts_with("http://"));
+    let vcodec = parse_opt_str(parts.get(7));
+    let acodec = parse_opt_str(parts.get(8));
+    let title = parse_opt_str(parts.get(9))
         .or_else(|| req.file_name.clone())
         .unwrap_or_else(|| {
             path_obj
@@ -388,18 +424,6 @@ fn parse_gui_meta_line(rest: &str, req: &DownloadRequest, clean_url: &str, trim_
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_else(|| file_name.clone())
         });
-    let width = parse_opt_u32(parts.get(2));
-    let height = parse_opt_u32(parts.get(3));
-    let duration_secs = parse_opt_u64(parts.get(4));
-    let reported_size = parse_opt_u64(parts.get(5)).unwrap_or(0);
-    let actual_size = fs::metadata(path_obj).map(|m| m.len()).unwrap_or(reported_size);
-    let ext = parse_opt_str(parts.get(6))
-        .or_else(|| path_obj.extension().map(|e| e.to_string_lossy().into_owned()))
-        .unwrap_or_else(|| if req.audio_only { "mp3".into() } else { "mp4".into() })
-        .to_ascii_uppercase();
-    let thumb = parse_opt_str(parts.get(7)).filter(|u| u.starts_with("https://") || u.starts_with("http://"));
-    let vcodec = parse_opt_str(parts.get(8));
-    let acodec = parse_opt_str(parts.get(9));
 
     let slot_index = req.slot_index.unwrap_or(0).min(4);
     let slot_name = req
@@ -435,8 +459,9 @@ fn parse_gui_meta_line(rest: &str, req: &DownloadRequest, clean_url: &str, trim_
 }
 
 pub fn run_download(app: AppHandle, active: Arc<Mutex<HashMap<String, u32>>>, req: DownloadRequest) -> Result<(), String> {
-    // Hard security gate: refuse to execute downloads on outdated binaries even if UI is bypassed
+    // Hard security gates: refuse downloads on outdated or tampered binaries even if UI is bypassed
     updater_guard::ensure_not_locked()?;
+    crate::security::verify_runtime_integrity()?;
 
     let url = validate_url(&req.url)?;
     let folder = PathBuf::from(&req.folder);
@@ -490,11 +515,27 @@ pub fn run_download(app: AppHandle, active: Arc<Mutex<HashMap<String, u32>>>, re
         return Err("The download engine was not found. Reinstall Clip Downloader to restore it.".into());
     }
 
+    let active_policy = crate::license::active_runtime_policy();
+    let expected_engine_sha = active_policy
+        .as_ref()
+        .and_then(|p| p.engine_sha256.clone())
+        .or_else(updater_guard::signed_engine_sha256);
+    if let Err(err) = crate::security::verify_engine_binary(&engine, expected_engine_sha.as_deref()) {
+        if let Some(lock) = lock_path { let _ = fs::remove_file(lock); }
+        return Err(err);
+    }
+
+    let concurrent_fragments = active_policy
+        .as_ref()
+        .map(|p| p.max_fragments.clamp(1, 8))
+        .unwrap_or(4)
+        .to_string();
+
     let mut args = vec![
         obfstring!("--ignore-config"),
         obfstring!("--no-simulate"),
         obfstring!("--concurrent-fragments"),
-        "4".into(),
+        concurrent_fragments,
         obfstring!("--newline"),
         obfstring!("--progress"),
         obfstring!("--no-color"),
@@ -514,7 +555,7 @@ pub fn run_download(app: AppHandle, active: Arc<Mutex<HashMap<String, u32>>>, re
         obfstring!("--progress-template"),
         obfstring!("download:GUI_PROGRESS|%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s"),
         obfstring!("--print"),
-        obfstring!("after_move:GUI_META|%(filepath)s|%(title)s|%(width)s|%(height)s|%(duration)s|%(filesize,filesize_approx)s|%(ext)s|%(thumbnail)s|%(vcodec)s|%(acodec)s"),
+        obfstring!("after_move:GUI_META\t%(filepath)s\t%(width)s\t%(height)s\t%(duration)s\t%(filesize,filesize_approx)s\t%(ext)s\t%(thumbnail)s\t%(vcodec)s\t%(acodec)s\t%(title)s"),
     ];
 
     if !is_licensed {
@@ -598,7 +639,7 @@ pub fn run_download(app: AppHandle, active: Arc<Mutex<HashMap<String, u32>>>, re
     if let Some(stdout) = child.stdout.take() {
         let reader = BufReader::new(stdout);
         for line in reader.lines().map_while(Result::ok) {
-            if let Some(rest) = line.strip_prefix("GUI_META|") {
+            if let Some(rest) = line.strip_prefix("GUI_META\t") {
                 if !is_licensed && completed_files_count >= 1 {
                     kill_process_tree(pid);
                     break;
@@ -736,5 +777,34 @@ mod tests {
         assert!(!msg.to_ascii_lowercase().contains("yt-dlp"));
         assert!(msg.contains("clip-engine.exe"));
         assert!(msg.starts_with("Download failed: "));
+    }
+
+    #[test]
+    fn parses_gui_meta_with_pipes_in_title() {
+        let req = DownloadRequest {
+            id: "job-1".into(),
+            url: "https://www.youtube.com/watch?v=abc123".into(),
+            folder: "C:\\Videos".into(),
+            slot_index: Some(1),
+            slot_name: Some("YouTube".into()),
+            quality: "1080p".into(),
+            audio_only: false,
+            playlist: false,
+            file_name: None,
+            trim_start: None,
+            trim_end: None,
+            editor_ready: true,
+        };
+        let rest = "C:\\Videos\\montage.mp4\t1920\t1080\t185\t42000000\tmp4\thttps://i.ytimg.com/vi/abc123/hqdefault.jpg\tavc1.640028\tmp4a.40.2\tEpic Montage | 4K | Best Clips";
+        let item = parse_gui_meta_line(rest, &req, &req.url, None).expect("meta should parse");
+        assert_eq!(item.title, "Epic Montage | 4K | Best Clips");
+        assert_eq!(item.width, Some(1920));
+        assert_eq!(item.height, Some(1080));
+        assert_eq!(item.duration_secs, Some(185));
+        assert_eq!(item.codec, "H.264 / AAC");
+        assert_eq!(
+            item.thumbnail_url.as_deref(),
+            Some("https://i.ytimg.com/vi/abc123/hqdefault.jpg")
+        );
     }
 }

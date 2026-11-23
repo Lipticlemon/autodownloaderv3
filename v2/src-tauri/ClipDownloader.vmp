@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<Document Version="2">
+    <Protection InputFileName="target/release/clip-downloader.exe" Options="786688" VMCodeSectionName=".vmp0" OutputFileName="target/release/clip-downloader.exe">
+        <Messages />
+        <Folders />
+        <Procedures>
+            <Procedure MapAddress="clip_downloader::security::unseal_ed25519_pubkey_bytes" Options="0" CompilationType="2" />
+            <Procedure MapAddress="clip_downloader::security::verify_runtime_integrity" Options="0" CompilationType="2" />
+            <Procedure MapAddress="clip_downloader::security::verify_engine_binary" Options="0" CompilationType="2" />
+            <Procedure MapAddress="clip_downloader::license::verify_license_proof" Options="0" CompilationType="2" />
+            <Procedure MapAddress="clip_downloader::license::verify_referral_permit_v3" Options="0" CompilationType="2" />
+            <Procedure MapAddress="clip_downloader::license::verify_runtime_policy" Options="0" CompilationType="2" />
+            <Procedure MapAddress="clip_downloader::license::take_referral_download_permit" Options="0" CompilationType="2" />
+            <Procedure MapAddress="clip_downloader::updater_guard::verify_manifest_signature" Options="0" CompilationType="2" />
+        </Procedures>
+        <Objects />
+    </Protection>
+    <DLLBox>
+        <Folders />
+    </DLLBox>
+    <Script />
+    <LicenseManager />
+</Document>

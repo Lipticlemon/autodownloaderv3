@@ -1,3 +1,5 @@
+use base64::Engine;
+use ed25519_dalek::{Signature, VerifyingKey};
 use obfstr::obfstring;
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
@@ -8,6 +10,7 @@ pub const CURRENT_APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 static UPDATE_LOCKOUT_ACTIVE: AtomicBool = AtomicBool::new(false);
 static LOCKOUT_INFO: Mutex<Option<MandatoryUpdateInfo>> = Mutex::new(None);
+static SIGNED_ENGINE_SHA256: Mutex<Option<String>> = Mutex::new(None);
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -22,6 +25,57 @@ pub struct MandatoryUpdateInfo {
 
 pub fn update_manifest_url() -> String {
     obfstring!("https://autodownloader-r2.digital-world-9896a4.workers.dev/v2/latest.json")
+}
+
+pub fn signed_engine_sha256() -> Option<String> {
+    SIGNED_ENGINE_SHA256.lock().ok().and_then(|g| g.clone())
+}
+
+pub fn canonical_manifest_message(
+    version: &str,
+    windows_url: &str,
+    engine_sha256: &str,
+    pub_date: &str,
+) -> String {
+    let domain = obfstring!("clip-manifest-v1");
+    format!(
+        "{domain}|{}|{}|{}|{}",
+        version.trim(),
+        windows_url.trim(),
+        engine_sha256.trim().to_ascii_lowercase(),
+        pub_date.trim()
+    )
+}
+
+pub fn verify_manifest_signature(
+    pubkey_b64: &str,
+    version: &str,
+    windows_url: &str,
+    engine_sha256: &str,
+    pub_date: &str,
+    signature_b64: &str,
+) -> Result<(), String> {
+    let pk_bytes = base64::engine::general_purpose::STANDARD
+        .decode(pubkey_b64.trim())
+        .map_err(|_| "Invalid embedded verification key.".to_string())?;
+    let pk_arr: [u8; 32] = pk_bytes
+        .try_into()
+        .map_err(|_| "Invalid embedded verification key length.".to_string())?;
+    let verifying_key = VerifyingKey::from_bytes(&pk_arr)
+        .map_err(|_| "Malformed embedded verification key.".to_string())?;
+
+    let sig_bytes = base64::engine::general_purpose::STANDARD
+        .decode(signature_b64.trim())
+        .map_err(|_| "Invalid update manifest signature encoding.".to_string())?;
+    let sig_arr: [u8; 64] = sig_bytes
+        .try_into()
+        .map_err(|_| "Invalid update manifest signature length.".to_string())?;
+    let signature = Signature::from_bytes(&sig_arr);
+
+    let msg = canonical_manifest_message(version, windows_url, engine_sha256, pub_date);
+    verifying_key
+        .verify_strict(msg.as_bytes(), &signature)
+        .map_err(|_| "Update manifest signature verification failed (possible spoofing).".to_string())
 }
 
 pub fn parse_semver(raw: &str) -> Option<(u64, u64, u64)> {
@@ -121,10 +175,8 @@ pub async fn check_mandatory_update() -> Result<MandatoryUpdateInfo, String> {
     }
 
     let endpoint = update_manifest_url();
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(10))
-        .build()
-        .map_err(|e| e.to_string())?;
+    crate::security::assert_allowed_security_url(&endpoint)?;
+    let client = crate::security::build_hardened_http_client(10)?;
 
     let resp = client
         .get(&endpoint)
@@ -156,6 +208,13 @@ pub async fn check_mandatory_update() -> Result<MandatoryUpdateInfo, String> {
         .trim()
         .to_string();
 
+    let pub_date = body
+        .get("pub_date")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+
     let download_url = body
         .get("platforms")
         .and_then(|p| p.get("windows-x86_64"))
@@ -163,6 +222,38 @@ pub async fn check_mandatory_update() -> Result<MandatoryUpdateInfo, String> {
         .and_then(|u| u.as_str())
         .or_else(|| body.get("url").and_then(|u| u.as_str()))
         .map(|s| s.to_string());
+
+    let manifest_engine_sha = body
+        .get("engineSha256")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()));
+
+    let manifest_sig = body
+        .get("manifestSignature")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    // Verify Ed25519 manifest signature whenever present (and always reject tampered signatures)
+    if let Some(sig) = manifest_sig {
+        let pubkey_b64 = crate::security::unseal_ed25519_pubkey_b64().ok_or_else(|| {
+            "Embedded verification key is missing; cannot verify update manifest.".to_string()
+        })?;
+        verify_manifest_signature(
+            &pubkey_b64,
+            &latest,
+            download_url.as_deref().unwrap_or(""),
+            manifest_engine_sha.as_deref().unwrap_or(""),
+            &pub_date,
+            sig,
+        )?;
+        if let Some(ref eng_sha) = manifest_engine_sha {
+            if let Ok(mut slot) = SIGNED_ENGINE_SHA256.lock() {
+                *slot = Some(eng_sha.clone());
+            }
+        }
+    }
 
     let info = evaluate_manifest_version(CURRENT_APP_VERSION, &latest, notes, download_url);
     if info.update_required {
@@ -174,6 +265,7 @@ pub async fn check_mandatory_update() -> Result<MandatoryUpdateInfo, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ed25519_dalek::{Signer, SigningKey};
 
     #[test]
     fn compares_semver_and_flags_outdated_versions() {
@@ -193,5 +285,27 @@ mod tests {
 
         let current = evaluate_manifest_version("2.1.0", "2.1.0", String::new(), None);
         assert!(!current.update_required);
+    }
+
+    #[test]
+    fn verifies_signed_update_manifest_and_rejects_spoofing() {
+        let signing_key = SigningKey::from_bytes(&[9u8; 32]);
+        let pubkey_b64 = base64::engine::general_purpose::STANDARD
+            .encode(signing_key.verifying_key().to_bytes());
+        let ver = "2.2.0";
+        let url = "https://autodownloader-r2.digital-world-9896a4.workers.dev/v2/packages/setup.exe";
+        let eng = "a".repeat(64);
+        let pub_date = "2026-11-23T12:00:00Z";
+        let msg = canonical_manifest_message(ver, url, &eng, pub_date);
+        let sig = signing_key.sign(msg.as_bytes());
+        let sig_b64 = base64::engine::general_purpose::STANDARD.encode(sig.to_bytes());
+
+        assert!(verify_manifest_signature(&pubkey_b64, ver, url, &eng, pub_date, &sig_b64).is_ok());
+        // Downgraded version spoofing fails
+        assert!(verify_manifest_signature(&pubkey_b64, "2.0.1", url, &eng, pub_date, &sig_b64).is_err());
+        // Swapped installer URL fails
+        assert!(verify_manifest_signature(&pubkey_b64, ver, "https://evil.example/a.exe", &eng, pub_date, &sig_b64).is_err());
+        // Swapped engine hash fails
+        assert!(verify_manifest_signature(&pubkey_b64, ver, url, &"b".repeat(64), pub_date, &sig_b64).is_err());
     }
 }

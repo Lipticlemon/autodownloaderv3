@@ -317,10 +317,8 @@ pub fn open_media_file_native(file_path: &str, settings: &AppSettings) -> Result
 
     #[cfg(target_os = "windows")]
     {
-        use std::os::windows::process::CommandExt;
-        Command::new("cmd")
-            .args(["/C", "start", "", &path.to_string_lossy()])
-            .creation_flags(0x08000000)
+        Command::new("explorer")
+            .arg(&path)
             .spawn()
             .map_err(|e| format!("Could not open media file: {e}"))?;
         return Ok(());

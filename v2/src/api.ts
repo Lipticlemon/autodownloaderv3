@@ -173,6 +173,11 @@ export const api = {
       ? listen<MandatoryUpdateInfo>('update-lockout', (e) => cb(e.payload))
       : webRuntime.onUpdateLockout(cb),
 
+  onSecurityAlert: (cb: (message: string) => void) =>
+    isTauriRuntime()
+      ? listen<string>('security-alert', (e) => cb(e.payload))
+      : Promise.resolve(() => {}),
+
   openFolder: async (folder: string): Promise<{ ok: boolean; error?: string }> => {
     if (isTauriRuntime()) {
       try {
