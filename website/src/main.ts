@@ -3,6 +3,7 @@ import {
   countryDisplayName,
   CURRENCY_CATALOG,
   currencyDisplayName,
+  DEFAULT_REFERRAL_CONFIG,
   DEFAULT_SITE_CONFIG,
   escapeHtml,
   FALLBACK_USD_RATES,
@@ -11,6 +12,7 @@ import {
   formatPlanDuration,
   PricingPlan,
   rebaseRates,
+  ReferralPublicConfig,
   sanitizeSafeHref,
   SiteConfig,
   VisitorCurrencyState,
@@ -26,6 +28,7 @@ import { renderOrderModalContent } from './components/OrderModal';
 
 interface AppState {
   config: SiteConfig;
+  referral: ReferralPublicConfig;
   visitor: VisitorCurrencyState;
   selectedCurrency: string;
   userOverrodeCurrency: boolean;
@@ -36,6 +39,7 @@ interface AppState {
 
 const state: AppState = {
   config: DEFAULT_SITE_CONFIG,
+  referral: { ...DEFAULT_REFERRAL_CONFIG },
   visitor: {
     country: 'US',
     currency: 'USD',
@@ -56,6 +60,7 @@ const state: AppState = {
 };
 
 let previewTimer: number | null = null;
+let globalListenersBound = false;
 const root = document.getElementById('app');
 
 function stopPreviewTimer(): void {
@@ -95,6 +100,14 @@ function renderDownloadIcon(): string {
   `;
 }
 
+function renderMenuIcon(): string {
+  return `
+    <svg width="20" height="20" viewBox="0 0 20 20" fill="none" aria-hidden="true" class="shrink-0">
+      <path d="M3.5 6H16.5M3.5 10H16.5M3.5 14H16.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+    </svg>
+  `;
+}
+
 function renderPricingCards(): string {
   const { config, selectedCurrency, visitor } = state;
   const base = config.baseCurrency.toUpperCase();
@@ -115,7 +128,7 @@ function renderPricingCards(): string {
           data-plan-card="${escapeHtml(plan.id)}"
           class="${
             plan.popular ? 'hairline-panel-featured' : 'hairline-panel'
-          } flex flex-col justify-between rounded-2xl p-6 sm:p-7"
+          } flex flex-col justify-between rounded-2xl p-5 sm:p-7"
         >
           <div>
             <div class="flex items-baseline justify-between gap-3">
@@ -124,7 +137,7 @@ function renderPricingCards(): string {
               </h3>
               ${
                 plan.popular
-                  ? '<span class="text-xs font-semibold uppercase tracking-[0.08em] text-[#A293FB]">Most popular</span>'
+                  ? '<span class="shrink-0 text-xs font-semibold uppercase tracking-[0.08em] text-[#A293FB]">Most popular</span>'
                   : ''
               }
             </div>
@@ -132,10 +145,10 @@ function renderPricingCards(): string {
               ${escapeHtml(plan.tagline)}
             </p>
 
-            <div class="mt-6 border-t border-white/8 pt-6">
+            <div class="mt-5 border-t border-white/8 pt-5 sm:mt-6 sm:pt-6">
               <div class="flex items-baseline gap-2.5">
                 <span
-                  class="font-display text-4xl font-semibold tracking-tight text-white tabular-nums"
+                  class="font-display text-3xl sm:text-4xl font-semibold tracking-tight text-white tabular-nums"
                   data-testid="plan-price-${escapeHtml(plan.id)}"
                 >
                   ${escapeHtml(formattedLocal)}
@@ -155,7 +168,7 @@ function renderPricingCards(): string {
               </div>
             </div>
 
-            <ul class="mt-6 space-y-2.5 text-sm text-[#C8D0E2]">
+            <ul class="mt-5 space-y-2.5 text-sm text-[#C8D0E2] sm:mt-6">
               ${plan.features
                 .map(
                   (feature) => `
@@ -169,14 +182,14 @@ function renderPricingCards(): string {
             </ul>
           </div>
 
-          <div class="mt-8 pt-2">
+          <div class="mt-7 pt-2 sm:mt-8">
             ${
               directHref
                 ? `<a
                     href="${escapeHtml(directHref)}"
                     target="_blank"
                     rel="noopener noreferrer"
-                    class="inline-flex w-full items-center justify-center rounded-lg px-4 py-2.5 text-sm font-semibold ${
+                    class="inline-flex min-h-[48px] sm:min-h-0 w-full items-center justify-center rounded-lg px-4 py-3 sm:py-2.5 text-sm font-semibold ${
                       plan.popular
                         ? 'bg-[#6C52E8] text-white hover:bg-[#7D65F0]'
                         : 'border border-white/12 bg-white/5 text-white hover:bg-white/10'
@@ -187,7 +200,7 @@ function renderPricingCards(): string {
                 : `<button
                     type="button"
                     data-select-plan="${escapeHtml(plan.id)}"
-                    class="inline-flex w-full items-center justify-center rounded-lg px-4 py-2.5 text-sm font-semibold cursor-pointer ${
+                    class="inline-flex min-h-[48px] sm:min-h-0 w-full items-center justify-center rounded-lg px-4 py-3 sm:py-2.5 text-sm font-semibold cursor-pointer ${
                       plan.popular
                         ? 'bg-[#6C52E8] text-white hover:bg-[#7D65F0]'
                         : 'border border-white/12 bg-white/5 text-white hover:bg-white/10'
@@ -218,26 +231,26 @@ function renderPricingSection(): string {
         : 'lg:grid-cols-3';
 
   return `
-    <section id="pricing" class="mx-auto max-w-6xl px-5 py-24 sm:px-8 md:py-32">
-      <div class="flex flex-col justify-between gap-6 md:flex-row md:items-end">
+    <section id="pricing" class="scroll-mt-14 sm:scroll-mt-16 mx-auto max-w-6xl px-4 py-14 sm:px-8 sm:py-24 md:py-28">
+      <div class="flex flex-col justify-between gap-5 md:flex-row md:items-end md:gap-6">
         <div class="max-w-2xl">
           <div class="font-mono text-xs tracking-wide text-[#9A89F4]">03. PRICING</div>
-          <h2 class="mt-3 font-display text-3xl font-semibold tracking-tight text-white sm:text-4xl">
+          <h2 class="mt-2.5 font-display text-2xl font-semibold tracking-tight text-white sm:mt-3 sm:text-4xl">
             Simple licenses in your local currency.
           </h2>
-          <p class="mt-3 text-base leading-relaxed text-[#9EA5B8]" data-testid="currency-status">
+          <p class="mt-2.5 text-sm leading-relaxed text-[#9EA5B8] sm:mt-3 sm:text-base" data-testid="currency-status">
             ${escapeHtml(locationContext)}. One activation key per license — no recurring subscriptions unless you renew.
           </p>
         </div>
 
-        <div class="flex items-center gap-3 self-start md:self-auto">
-          <label for="currency-selector" class="text-xs font-medium text-[#9EA5B8]">
+        <div class="flex w-full items-center gap-3 sm:w-auto md:self-auto">
+          <label for="currency-selector" class="shrink-0 text-xs font-medium text-[#9EA5B8]">
             Currency
           </label>
           <select
             id="currency-selector"
             aria-label="Display currency"
-            class="rounded-lg border border-white/12 bg-[#121521] px-3 py-2 font-mono text-xs text-[#F5F7FA] focus:border-[#7D65F0] focus:outline-none"
+            class="min-h-[44px] w-full sm:w-auto sm:min-h-0 rounded-lg border border-white/12 bg-[#121521] px-3.5 py-2.5 sm:px-3 sm:py-2 font-mono text-base sm:text-xs text-[#F5F7FA] focus:border-[#7D65F0] focus:outline-none"
           >
             ${CURRENCY_CATALOG.map(
               (item) => `
@@ -252,11 +265,11 @@ function renderPricingSection(): string {
         </div>
       </div>
 
-      <div class="mt-12 grid gap-6 ${gridColsClass}" data-testid="pricing-grid">
+      <div class="mt-8 grid gap-5 sm:mt-12 sm:gap-6 ${gridColsClass}" data-testid="pricing-grid">
         ${renderPricingCards()}
       </div>
 
-      <p class="mt-8 text-xs leading-relaxed text-[#7E879E]">
+      <p class="mt-6 text-xs leading-relaxed text-[#7E879E] sm:mt-8">
         Exchange rates update automatically based on your region. Need to move your license to a new computer later? Open License Details inside ${escapeHtml(config.brandName)} to send a device reset request directly to support.
       </p>
     </section>
@@ -265,17 +278,20 @@ function renderPricingSection(): string {
 
 function renderPage(): void {
   if (!root) return;
-  const { config } = state;
+  const { config, referral } = state;
   const safeDownloadHref = sanitizeSafeHref(config.downloadUrl) || '#pricing';
+  const starterLabel = `${referral.starterClips} free starter ${referral.starterClips === 1 ? 'clip' : 'clips'}`;
+  const referrerLabel = `+${referral.referrerRewardClips} bonus ${referral.referrerRewardClips === 1 ? 'clip' : 'clips'}`;
+  const refereeLabel = `+${referral.refereeRewardClips} ${referral.refereeRewardClips === 1 ? 'clip' : 'clips'}`;
 
   root.innerHTML = `
     <div class="min-h-screen flex flex-col">
-      <!-- Strict 3-zone Top Bar -->
-      <header class="sticky top-0 z-40 border-b border-white/8 bg-[#090A0F]/82 backdrop-blur-md">
-        <div class="mx-auto flex h-16 max-w-6xl items-center justify-between gap-4 px-5 sm:px-8">
-          <a href="#" class="flex items-center gap-2.5 whitespace-nowrap font-display text-base font-semibold tracking-tight text-white">
+      <!-- Strict 3-zone Top Bar + Compact Mobile Drawer -->
+      <header class="sticky top-0 z-40 border-b border-white/8 bg-[#090A0F]/88 backdrop-blur-md">
+        <div class="mx-auto flex h-14 sm:h-16 max-w-6xl items-center justify-between gap-3 sm:gap-8 px-4 sm:px-8">
+          <a href="#" class="flex min-w-0 items-center gap-2.5 whitespace-nowrap font-display text-base font-semibold tracking-tight text-white">
             ${renderBrandMark()}
-            <span>${escapeHtml(config.brandName)}</span>
+            <span class="truncate">${escapeHtml(config.brandName)}</span>
           </a>
 
           <nav aria-label="Primary navigation" class="hidden md:flex items-center gap-7 text-sm font-medium text-[#A4ACC0]">
@@ -285,48 +301,87 @@ function renderPage(): void {
             <a href="#faq" class="whitespace-nowrap hover:text-white">FAQ</a>
           </nav>
 
-          <a
-            href="${escapeHtml(safeDownloadHref)}"
-            class="inline-flex shrink-0 items-center gap-2 whitespace-nowrap rounded-lg bg-[#6C52E8] px-3.5 py-2 text-xs sm:text-sm font-semibold text-white hover:bg-[#7D65F0]"
-          >
-            ${renderDownloadIcon()}
-            <span>${escapeHtml(config.downloadLabel)}</span>
-          </a>
+          <div class="flex shrink-0 items-center gap-2">
+            <a
+              href="${escapeHtml(safeDownloadHref)}"
+              class="inline-flex min-h-[40px] sm:min-h-0 shrink-0 items-center gap-1.5 sm:gap-2 whitespace-nowrap rounded-lg bg-[#6C52E8] px-3 sm:px-3.5 py-2 text-xs sm:text-sm font-semibold text-white hover:bg-[#7D65F0]"
+            >
+              ${renderDownloadIcon()}
+              <span class="sm:hidden">Download</span>
+              <span class="hidden sm:inline">${escapeHtml(config.downloadLabel)}</span>
+            </a>
+            <button
+              id="mobile-menu-toggle"
+              type="button"
+              aria-label="Open navigation menu"
+              aria-expanded="false"
+              aria-controls="mobile-nav-drawer"
+              class="inline-flex md:hidden min-h-[44px] min-w-[44px] items-center justify-center rounded-lg border border-white/10 bg-white/[0.03] text-[#CBD2E4] hover:border-white/20 hover:text-white cursor-pointer"
+            >
+              ${renderMenuIcon()}
+            </button>
+          </div>
         </div>
+
+        <nav
+          id="mobile-nav-drawer"
+          aria-label="Mobile navigation"
+          hidden
+          class="md:hidden border-t border-white/8 bg-[#0D0F17]/98 px-4 pt-2 pb-4 backdrop-blur-xl"
+        >
+          <div class="flex flex-col divide-y divide-white/6">
+            <a href="#features" data-mobile-nav-link class="flex min-h-[48px] items-center justify-between text-base font-medium text-[#E4E8F5] hover:text-white">
+              <span>Features</span>
+              <span class="font-mono text-xs text-[#7E879E]">01</span>
+            </a>
+            <a href="#workflow" data-mobile-nav-link class="flex min-h-[48px] items-center justify-between text-base font-medium text-[#E4E8F5] hover:text-white">
+              <span>Workflow</span>
+              <span class="font-mono text-xs text-[#7E879E]">02</span>
+            </a>
+            <a href="#pricing" data-mobile-nav-link class="flex min-h-[48px] items-center justify-between text-base font-medium text-[#E4E8F5] hover:text-white">
+              <span>Pricing</span>
+              <span class="font-mono text-xs text-[#7E879E]">03</span>
+            </a>
+            <a href="#faq" data-mobile-nav-link class="flex min-h-[48px] items-center justify-between text-base font-medium text-[#E4E8F5] hover:text-white">
+              <span>FAQ</span>
+              <span class="font-mono text-xs text-[#7E879E]">04</span>
+            </a>
+          </div>
+        </nav>
       </header>
 
       <main class="flex-1">
         <!-- Hero Section -->
-        <section id="download" class="mx-auto max-w-6xl px-5 pt-12 pb-20 sm:px-8 md:pt-16 md:pb-24">
+        <section id="download" class="mx-auto max-w-6xl px-4 pt-8 pb-14 sm:px-8 sm:pt-14 sm:pb-20 md:pt-16 md:pb-24">
           <div class="mx-auto max-w-3xl text-center">
             <p class="font-mono text-xs tracking-wide text-[#9A89F4]">
               ${escapeHtml(config.releaseVersion)} · Native Windows Desktop App
             </p>
             <h1
               data-testid="hero-title"
-              class="mt-3.5 font-display text-4xl font-semibold tracking-[-0.03em] text-white sm:text-5xl md:text-[3.5rem] md:leading-[1.05]"
+              class="mt-3 font-display text-[2rem] leading-[1.08] font-semibold tracking-[-0.03em] text-white sm:mt-3.5 sm:text-5xl md:text-[3.5rem] md:leading-[1.05]"
             >
               ${escapeHtml(config.heroTitle)}
             </h1>
             <p
               data-testid="hero-subtitle"
-              class="mx-auto mt-4 max-w-2xl text-base leading-relaxed text-[#A3ABC0] sm:text-lg"
+              class="mx-auto mt-3.5 max-w-2xl text-[15px] leading-relaxed text-[#A3ABC0] sm:mt-4 sm:text-lg"
             >
               ${escapeHtml(config.heroSubtitle)}
             </p>
 
-            <div class="mt-7 flex flex-wrap items-center justify-center gap-3.5">
+            <div class="mt-6 flex flex-col items-stretch justify-center gap-3 sm:mt-7 sm:flex-row sm:flex-wrap sm:items-center sm:gap-3.5">
               <a
                 href="${escapeHtml(safeDownloadHref)}"
                 data-testid="hero-download-link"
-                class="inline-flex items-center gap-2.5 rounded-lg bg-[#6C52E8] px-6 py-3 text-sm font-semibold text-white hover:bg-[#7D65F0] shadow-[0_14px_34px_-12px_rgba(108,82,232,0.72)]"
+                class="inline-flex min-h-[48px] w-full sm:w-auto items-center justify-center gap-2.5 rounded-lg bg-[#6C52E8] px-6 py-3 text-sm font-semibold text-white hover:bg-[#7D65F0] shadow-[0_14px_34px_-12px_rgba(108,82,232,0.72)]"
               >
                 ${renderDownloadIcon()}
                 <span>${escapeHtml(config.downloadLabel)}</span>
               </a>
               <a
                 href="#pricing"
-                class="inline-flex items-center rounded-lg border border-white/12 bg-white/4 px-5 py-3 text-sm font-semibold text-[#E8ECF7] hover:bg-white/8"
+                class="inline-flex min-h-[48px] w-full sm:w-auto items-center justify-center rounded-lg border border-white/12 bg-white/4 px-5 py-3 text-sm font-semibold text-[#E8ECF7] hover:bg-white/8"
               >
                 View pricing
               </a>
@@ -337,36 +392,36 @@ function renderPage(): void {
             </p>
           </div>
 
-          <div id="preview-stage-mount" class="mt-10 md:mt-12">
+          <div id="preview-stage-mount" class="mt-8 sm:mt-10 md:mt-12">
             ${renderAppPreviewStage(state.preview, config.releaseVersion)}
           </div>
         </section>
 
         <!-- Bento Capabilities Section -->
-        <section id="features" class="mx-auto max-w-6xl border-t border-white/8 px-5 py-24 sm:px-8 md:py-32">
+        <section id="features" class="scroll-mt-14 sm:scroll-mt-16 mx-auto max-w-6xl border-t border-white/8 px-4 py-14 sm:px-8 sm:py-24 md:py-28">
           <div class="max-w-2xl">
             <div class="font-mono text-xs tracking-wide text-[#9A89F4]">01. CAPABILITIES</div>
-            <h2 class="mt-3 font-display text-3xl font-semibold tracking-tight text-white sm:text-4xl">
+            <h2 class="mt-2.5 font-display text-2xl font-semibold tracking-tight text-white sm:mt-3 sm:text-4xl">
               Built like a desktop utility, not a crowded browser converter.
             </h2>
-            <p class="mt-3 text-base leading-relaxed text-[#9EA5B8]">
+            <p class="mt-2.5 text-sm leading-relaxed text-[#9EA5B8] sm:mt-3 sm:text-base">
               Everything runs natively on your Windows machine — no browser extensions, pop-up ads, or terminal commands.
             </p>
           </div>
 
-          <div class="mt-12 grid gap-5 md:grid-cols-12">
+          <div class="mt-8 grid gap-4 sm:mt-12 sm:gap-5 md:grid-cols-12">
             <!-- Feature 01 (Wide with visual) -->
             <article class="hairline-panel md:col-span-7 overflow-hidden rounded-2xl flex flex-col justify-between">
-              <div class="p-6 sm:p-8">
+              <div class="p-5 sm:p-8">
                 <div class="font-mono text-xs text-[#8D96AE]">01. TRIMMING &amp; EDITOR-READY H.264</div>
-                <h3 class="mt-3 font-display text-2xl font-semibold tracking-tight text-white">
+                <h3 class="mt-2.5 font-display text-xl font-semibold tracking-tight text-white sm:mt-3 sm:text-2xl">
                   Trim exact timestamps and export CapCut-ready MP4s
                 </h3>
-                <p class="mt-2.5 max-w-xl text-sm leading-relaxed text-[#9EA5B8]">
+                <p class="mt-2 max-w-xl text-sm leading-relaxed text-[#9EA5B8] sm:mt-2.5">
                   Pull full-resolution 4K/1080p MP4 or 320 kbps MP3, cut exact start-to-end clip ranges before saving, and toggle Editor-Ready H.264 so files open cleanly in CapCut, Premiere Pro, and DaVinci Resolve.
                 </p>
               </div>
-              <div class="relative h-52 sm:h-60 w-full overflow-hidden border-t border-white/8 media-visual-fallback">
+              <div class="relative h-44 sm:h-60 w-full overflow-hidden border-t border-white/8 media-visual-fallback">
                 <img
                   src="/images/bento-media.jpg"
                   alt="Abstract dark glass video frames and audio waveform strips representing crisp media conversion"
@@ -376,59 +431,59 @@ function renderPage(): void {
                 />
                 <div
                   class="pointer-events-none absolute inset-0"
-                  style="background: linear-gradient(180deg, rgba(17,19,28,0.22) 0%, rgba(17,19,28,0.68) 100%);"
+                  style="background: linear-gradient(180deg, rgba(17,19,28,0.18) 0%, rgba(17,19,28,0.78) 100%);"
                 ></div>
-                <div class="absolute bottom-4 left-6 right-6 flex flex-wrap items-center justify-between gap-2 font-mono text-xs text-[#D8DFF0]">
+                <div class="absolute bottom-3 left-4 right-4 sm:bottom-4 sm:left-6 sm:right-6 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 font-mono text-[11px] sm:text-xs text-[#D8DFF0]">
                   <span>H.264 MP4 · Timestamp Trim · 320k MP3</span>
-                  <span class="text-[#9EA5B8]">CapCut &amp; Premiere ready</span>
+                  <span class="text-[#A8B1C7]">CapCut &amp; Premiere ready</span>
                 </div>
               </div>
             </article>
 
             <!-- Feature 02 (Compact) -->
-            <article class="hairline-panel md:col-span-5 rounded-2xl p-6 sm:p-8 flex flex-col justify-between">
+            <article class="hairline-panel md:col-span-5 rounded-2xl p-5 sm:p-8 flex flex-col justify-between">
               <div>
                 <div class="font-mono text-xs text-[#8D96AE]">02. BATCH QUEUE &amp; HISTORY</div>
-                <h3 class="mt-3 font-display text-2xl font-semibold tracking-tight text-white">
+                <h3 class="mt-2.5 font-display text-xl font-semibold tracking-tight text-white sm:mt-3 sm:text-2xl">
                   Queue multiple links and organize folders in one click
                 </h3>
-                <p class="mt-2.5 text-sm leading-relaxed text-[#9EA5B8]">
+                <p class="mt-2 text-sm leading-relaxed text-[#9EA5B8] sm:mt-2.5">
                   Paste a whole list of links into the sequential batch queue, route clips into five pinned folder slots, and reopen or re-queue past saves from your local Download History.
                 </p>
               </div>
-              <div class="mt-8 space-y-2.5 border-t border-white/8 pt-5 font-mono text-xs">
-                <div class="flex items-center justify-between text-[#E6EBF7]">
-                  <span>01 · D:\\Projects\\Client-A\\B-Roll</span>
-                  <span class="text-[#9A89F4]">Queued (3)</span>
+              <div class="mt-6 space-y-2.5 border-t border-white/8 pt-4 font-mono text-xs sm:mt-8 sm:pt-5">
+                <div class="flex min-w-0 items-center justify-between gap-3 text-[#E6EBF7]">
+                  <span class="min-w-0 truncate">01 · D:\\Projects\\Client-A\\B-Roll</span>
+                  <span class="shrink-0 text-[#9A89F4]">Queued (3)</span>
                 </div>
-                <div class="flex items-center justify-between text-[#8891A8]">
-                  <span>02 · D:\\Audio\\Soundbeds</span>
-                  <span>Saved</span>
+                <div class="flex min-w-0 items-center justify-between gap-3 text-[#8891A8]">
+                  <span class="min-w-0 truncate">02 · D:\\Audio\\Soundbeds</span>
+                  <span class="shrink-0">Saved</span>
                 </div>
-                <div class="flex items-center justify-between text-[#8891A8]">
-                  <span>03 · C:\\Users\\Studio\\References</span>
-                  <span>History</span>
+                <div class="flex min-w-0 items-center justify-between gap-3 text-[#8891A8]">
+                  <span class="min-w-0 truncate">03 · C:\\Users\\Studio\\References</span>
+                  <span class="shrink-0">History</span>
                 </div>
               </div>
             </article>
 
             <!-- Feature 03 (Compact) -->
-            <article class="hairline-panel md:col-span-5 rounded-2xl p-6 sm:p-8 flex flex-col justify-between">
+            <article class="hairline-panel md:col-span-5 rounded-2xl p-5 sm:p-8 flex flex-col justify-between">
               <div>
                 <div class="font-mono text-xs text-[#8D96AE]">03. SIGNED AUTO-UPDATES</div>
-                <h3 class="mt-3 font-display text-2xl font-semibold tracking-tight text-white">
+                <h3 class="mt-2.5 font-display text-xl font-semibold tracking-tight text-white sm:mt-3 sm:text-2xl">
                   Always compatible when sites change
                 </h3>
-                <p class="mt-2.5 text-sm leading-relaxed text-[#9EA5B8]">
+                <p class="mt-2 text-sm leading-relaxed text-[#9EA5B8] sm:mt-2.5">
                   Platforms change video formats constantly. ${escapeHtml(config.brandName)} verifies cryptographically signed updates automatically so downloads keep working smoothly.
                 </p>
               </div>
-              <div class="mt-8 border-t border-white/8 pt-5 font-mono text-xs text-[#A3ABC0] space-y-1.5">
-                <div class="flex items-center justify-between">
+              <div class="mt-6 border-t border-white/8 pt-4 font-mono text-xs text-[#A3ABC0] space-y-1.5 sm:mt-8 sm:pt-5">
+                <div class="flex items-center justify-between gap-3">
                   <span>Installer signature</span>
                   <span class="text-[#E6EBF7]">Verified Ed25519</span>
                 </div>
-                <div class="flex items-center justify-between">
+                <div class="flex items-center justify-between gap-3">
                   <span>Current release</span>
                   <span class="text-[#E6EBF7]">${escapeHtml(config.releaseVersion)}</span>
                 </div>
@@ -436,17 +491,27 @@ function renderPage(): void {
             </article>
 
             <!-- Feature 04 (Wide with visual) -->
-            <article class="hairline-panel md:col-span-7 overflow-hidden rounded-2xl flex flex-col justify-between">
-              <div class="p-6 sm:p-8">
-                <div class="font-mono text-xs text-[#8D96AE]">04. REFERRAL CLIPS &amp; DEVICE LICENSING</div>
-                <h3 class="mt-3 font-display text-2xl font-semibold tracking-tight text-white">
-                  Earn free clips with referrals or manage your full license
+            <article class="hairline-panel md:col-span-7 overflow-hidden rounded-2xl flex flex-col justify-between" data-testid="referral-feature-card">
+              <div class="p-5 sm:p-8">
+                <div class="font-mono text-xs text-[#8D96AE]">${
+                  referral.enabled ? '04. REFERRAL CLIPS &amp; DEVICE LICENSING' : '04. DEVICE LICENSING &amp; PC TRANSFERS'
+                }</div>
+                <h3 class="mt-2.5 font-display text-xl font-semibold tracking-tight text-white sm:mt-3 sm:text-2xl">
+                  ${
+                    referral.enabled
+                      ? 'Earn free clips with referrals or manage your full license'
+                      : 'View license details and switch Windows PCs in-app'
+                  }
                 </h3>
-                <p class="mt-2.5 max-w-xl text-sm leading-relaxed text-[#9EA5B8]">
-                  Start with free starter clips and invite friends with your personal referral code to earn bonus downloads. Ready for unlimited access? Activate a license key and manage PC transfers right inside the app.
+                <p class="mt-2 max-w-xl text-sm leading-relaxed text-[#9EA5B8] sm:mt-2.5" data-testid="referral-feature-copy">
+                  ${
+                    referral.enabled
+                      ? `Start with ${escapeHtml(starterLabel)} and invite friends with your personal referral code to earn ${escapeHtml(referrerLabel)} per invite (${escapeHtml(refereeLabel)} for your friend). Ready for unlimited access? Activate a license key and manage PC transfers right inside the app.`
+                      : 'Check your total days, days remaining, expiry time, and registered devices right inside Clip Downloader. Switching computers? Submit a reset request with your reason and get notified automatically when approved.'
+                  }
                 </p>
               </div>
-              <div class="relative h-52 sm:h-60 w-full overflow-hidden border-t border-white/8 transfer-visual-fallback">
+              <div class="relative h-44 sm:h-60 w-full overflow-hidden border-t border-white/8 transfer-visual-fallback">
                 <img
                   src="/images/bento-transfer.jpg"
                   alt="Minimal obsidian architectural tiles linked by an indigo light bridge illustrating seamless device license transfers"
@@ -456,11 +521,15 @@ function renderPage(): void {
                 />
                 <div
                   class="pointer-events-none absolute inset-0"
-                  style="background: linear-gradient(180deg, rgba(17,19,28,0.2) 0%, rgba(17,19,28,0.7) 100%);"
+                  style="background: linear-gradient(180deg, rgba(17,19,28,0.18) 0%, rgba(17,19,28,0.78) 100%);"
                 ></div>
-                <div class="absolute bottom-4 left-6 right-6 flex flex-wrap items-center justify-between gap-2 font-mono text-xs text-[#D8DFF0]">
-                  <span>In-app License Details & Device Reset</span>
-                  <span class="text-[#9EA5B8]">Instant status notification</span>
+                <div class="absolute bottom-3 left-4 right-4 sm:bottom-4 sm:left-6 sm:right-6 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 font-mono text-[11px] sm:text-xs text-[#D8DFF0]">
+                  <span>${
+                    referral.enabled
+                      ? `${escapeHtml(starterLabel)} · ${escapeHtml(referrerLabel)} per friend`
+                      : 'In-app License Details &amp; Device Reset'
+                  }</span>
+                  <span class="text-[#A8B1C7]">Instant status notification</span>
                 </div>
               </div>
             </article>
@@ -468,33 +537,33 @@ function renderPage(): void {
         </section>
 
         <!-- 3-Step Workflow Section -->
-        <section id="workflow" class="mx-auto max-w-6xl border-t border-white/8 px-5 py-24 sm:px-8 md:py-32">
+        <section id="workflow" class="scroll-mt-14 sm:scroll-mt-16 mx-auto max-w-6xl border-t border-white/8 px-4 py-14 sm:px-8 sm:py-24 md:py-28">
           <div class="max-w-2xl">
             <div class="font-mono text-xs tracking-wide text-[#9A89F4]">02. WORKFLOW</div>
-            <h2 class="mt-3 font-display text-3xl font-semibold tracking-tight text-white sm:text-4xl">
+            <h2 class="mt-2.5 font-display text-2xl font-semibold tracking-tight text-white sm:mt-3 sm:text-4xl">
               From copied link to local file in three steps.
             </h2>
           </div>
 
-          <div class="mt-12 grid gap-8 md:grid-cols-3">
-            <div class="border-t border-white/12 pt-6">
+          <div class="mt-8 grid gap-6 sm:mt-12 md:grid-cols-3 md:gap-8">
+            <div class="border-t border-white/12 pt-5 sm:pt-6">
               <div class="font-mono text-xs text-[#9A89F4]">01.</div>
-              <h3 class="mt-3 font-display text-xl font-semibold text-white">Install on Windows</h3>
-              <p class="mt-2.5 text-sm leading-relaxed text-[#9EA5B8]">
+              <h3 class="mt-2.5 font-display text-lg font-semibold text-white sm:mt-3 sm:text-xl">Install on Windows</h3>
+              <p class="mt-2 text-sm leading-relaxed text-[#9EA5B8] sm:mt-2.5">
                 Download the lightweight Windows 10/11 installer and activate your license key. No Python, Node, or manual FFmpeg setup required.
               </p>
             </div>
-            <div class="border-t border-white/12 pt-6">
+            <div class="border-t border-white/12 pt-5 sm:pt-6">
               <div class="font-mono text-xs text-[#9A89F4]">02.</div>
-              <h3 class="mt-3 font-display text-xl font-semibold text-white">Paste and pick format</h3>
-              <p class="mt-2.5 text-sm leading-relaxed text-[#9EA5B8]">
+              <h3 class="mt-2.5 font-display text-lg font-semibold text-white sm:mt-3 sm:text-xl">Paste and pick format</h3>
+              <p class="mt-2 text-sm leading-relaxed text-[#9EA5B8] sm:mt-2.5">
                 Drop any supported link or playlist, choose your resolution or MP3 audio mode, and optionally set a clean custom filename.
               </p>
             </div>
-            <div class="border-t border-white/12 pt-6">
+            <div class="border-t border-white/12 pt-5 sm:pt-6">
               <div class="font-mono text-xs text-[#9A89F4]">03.</div>
-              <h3 class="mt-3 font-display text-xl font-semibold text-white">Save directly to disk</h3>
-              <p class="mt-2.5 text-sm leading-relaxed text-[#9EA5B8]">
+              <h3 class="mt-2.5 font-display text-lg font-semibold text-white sm:mt-3 sm:text-xl">Save directly to disk</h3>
+              <p class="mt-2 text-sm leading-relaxed text-[#9EA5B8] sm:mt-2.5">
                 Track live speed and progress right inside the desktop window, then open the saved folder immediately when the file finishes.
               </p>
             </div>
@@ -507,61 +576,65 @@ function renderPage(): void {
         </div>
 
         <!-- FAQ Section -->
-        <section id="faq" class="mx-auto max-w-4xl border-t border-white/8 px-5 py-24 sm:px-8 md:py-32">
+        <section id="faq" class="scroll-mt-14 sm:scroll-mt-16 mx-auto max-w-4xl border-t border-white/8 px-4 py-14 sm:px-8 sm:py-24 md:py-28">
           <div class="max-w-2xl">
             <div class="font-mono text-xs tracking-wide text-[#9A89F4]">04. QUESTIONS</div>
-            <h2 class="mt-3 font-display text-3xl font-semibold tracking-tight text-white sm:text-4xl">
+            <h2 class="mt-2.5 font-display text-2xl font-semibold tracking-tight text-white sm:mt-3 sm:text-4xl">
               Frequently asked questions
             </h2>
           </div>
 
-          <div class="mt-10 divide-y divide-white/8 border-y border-white/8">
-            <details class="group py-5">
-              <summary class="flex cursor-pointer items-center justify-between gap-4 text-left text-base font-medium text-white">
+          <div class="mt-7 divide-y divide-white/8 border-y border-white/8 sm:mt-10">
+            <details class="group py-4 sm:py-5">
+              <summary class="flex min-h-[44px] cursor-pointer items-center justify-between gap-4 text-left text-[15px] sm:text-base font-medium text-white">
                 <span>How does automatic currency pricing work?</span>
-                <span class="faq-chevron font-mono text-lg text-[#9EA5B8] transition-transform" aria-hidden="true">+</span>
+                <span class="faq-chevron shrink-0 font-mono text-lg text-[#9EA5B8] transition-transform" aria-hidden="true">+</span>
               </summary>
-              <p class="mt-3 pr-8 text-sm leading-relaxed text-[#9EA5B8]">
+              <p class="mt-2.5 pr-2 sm:mt-3 sm:pr-8 text-sm leading-relaxed text-[#9EA5B8]">
                 When you open this page, we detect your region from your connection and convert all plan prices into your local currency using current exchange rates. You can also switch to any of the 38 supported currencies using the selector above the pricing cards.
               </p>
             </details>
 
-            <details class="group py-5">
-              <summary class="flex cursor-pointer items-center justify-between gap-4 text-left text-base font-medium text-white">
+            <details class="group py-4 sm:py-5">
+              <summary class="flex min-h-[44px] cursor-pointer items-center justify-between gap-4 text-left text-[15px] sm:text-base font-medium text-white">
                 <span>What happens if I switch to a new Windows PC?</span>
-                <span class="faq-chevron font-mono text-lg text-[#9EA5B8] transition-transform" aria-hidden="true">+</span>
+                <span class="faq-chevron shrink-0 font-mono text-lg text-[#9EA5B8] transition-transform" aria-hidden="true">+</span>
               </summary>
-              <p class="mt-3 pr-8 text-sm leading-relaxed text-[#9EA5B8]">
+              <p class="mt-2.5 pr-2 sm:mt-3 sm:pr-8 text-sm leading-relaxed text-[#9EA5B8]">
                 Open the License button inside ${escapeHtml(config.brandName)}, write a short reason in the device reset box, and submit it. Once reviewed and approved, you will receive an in-app notification and your license slots will reset for your new computer.
               </p>
             </details>
 
-            <details class="group py-5">
-              <summary class="flex cursor-pointer items-center justify-between gap-4 text-left text-base font-medium text-white">
+            <details class="group py-4 sm:py-5">
+              <summary class="flex min-h-[44px] cursor-pointer items-center justify-between gap-4 text-left text-[15px] sm:text-base font-medium text-white">
                 <span>Does ${escapeHtml(config.brandName)} require terminal tools or extra installs?</span>
-                <span class="faq-chevron font-mono text-lg text-[#9EA5B8] transition-transform" aria-hidden="true">+</span>
+                <span class="faq-chevron shrink-0 font-mono text-lg text-[#9EA5B8] transition-transform" aria-hidden="true">+</span>
               </summary>
-              <p class="mt-3 pr-8 text-sm leading-relaxed text-[#9EA5B8]">
+              <p class="mt-2.5 pr-2 sm:mt-3 sm:pr-8 text-sm leading-relaxed text-[#9EA5B8]">
                 No. Everything needed to download MP4 videos, playlists, and MP3 audio is handled automatically by the desktop installer for Windows 10 and Windows 11 (64-bit).
               </p>
             </details>
 
-            <details class="group py-5">
-              <summary class="flex cursor-pointer items-center justify-between gap-4 text-left text-base font-medium text-white">
-                <span>Can I try Clip Downloader for free with referral clips?</span>
-                <span class="faq-chevron font-mono text-lg text-[#9EA5B8] transition-transform" aria-hidden="true">+</span>
-              </summary>
-              <p class="mt-3 pr-8 text-sm leading-relaxed text-[#9EA5B8]">
-                Yes. Install ${escapeHtml(config.brandName)} on Windows and choose "Use free referral clips" on the activation screen to start with free starter clip downloads. Share your personal referral code to earn extra free clips whenever friends join, or activate a full license key anytime for unlimited downloads.
-              </p>
-            </details>
+            ${
+              referral.enabled
+                ? `<details class="group py-4 sm:py-5" data-testid="referral-faq">
+                    <summary class="flex min-h-[44px] cursor-pointer items-center justify-between gap-4 text-left text-[15px] sm:text-base font-medium text-white">
+                      <span>Can I try ${escapeHtml(config.brandName)} for free with referral clips?</span>
+                      <span class="faq-chevron shrink-0 font-mono text-lg text-[#9EA5B8] transition-transform" aria-hidden="true">+</span>
+                    </summary>
+                    <p class="mt-2.5 pr-2 sm:mt-3 sm:pr-8 text-sm leading-relaxed text-[#9EA5B8]">
+                      Yes. Install ${escapeHtml(config.brandName)} on Windows and choose &ldquo;Use free referral clips&rdquo; on the activation screen to start with ${escapeHtml(starterLabel)}. Share your personal referral code to earn ${escapeHtml(referrerLabel)} whenever friends join (and they receive ${escapeHtml(refereeLabel)}), or activate a full license key anytime for unlimited downloads.
+                    </p>
+                  </details>`
+                : ''
+            }
 
-            <details class="group py-5">
-              <summary class="flex cursor-pointer items-center justify-between gap-4 text-left text-base font-medium text-white">
+            <details class="group py-4 sm:py-5">
+              <summary class="flex min-h-[44px] cursor-pointer items-center justify-between gap-4 text-left text-[15px] sm:text-base font-medium text-white">
                 <span>How do updates work after I install?</span>
-                <span class="faq-chevron font-mono text-lg text-[#9EA5B8] transition-transform" aria-hidden="true">+</span>
+                <span class="faq-chevron shrink-0 font-mono text-lg text-[#9EA5B8] transition-transform" aria-hidden="true">+</span>
               </summary>
-              <p class="mt-3 pr-8 text-sm leading-relaxed text-[#9EA5B8]">
+              <p class="mt-2.5 pr-2 sm:mt-3 sm:pr-8 text-sm leading-relaxed text-[#9EA5B8]">
                 You can check for updates directly inside the app. Every release is cryptographically verified before installation so you always get authentic builds.
               </p>
             </details>
@@ -569,8 +642,8 @@ function renderPage(): void {
         </section>
 
         <!-- Final Quiet CTA Band -->
-        <section class="mx-auto max-w-6xl border-t border-white/8 px-5 py-20 sm:px-8">
-          <div class="hairline-panel flex flex-col items-start justify-between gap-6 rounded-2xl p-8 sm:flex-row sm:items-center sm:p-10">
+        <section class="mx-auto max-w-6xl border-t border-white/8 px-4 py-14 sm:px-8 sm:py-20">
+          <div class="hairline-panel flex flex-col items-start justify-between gap-5 rounded-2xl p-6 sm:flex-row sm:items-center sm:gap-6 sm:p-10">
             <div>
               <h2 class="font-display text-2xl font-semibold tracking-tight text-white sm:text-3xl">
                 Ready for cleaner Windows downloads?
@@ -581,7 +654,7 @@ function renderPage(): void {
             </div>
             <a
               href="${escapeHtml(safeDownloadHref)}"
-              class="inline-flex shrink-0 items-center gap-2.5 rounded-lg bg-[#6C52E8] px-5 py-3 text-sm font-semibold text-white hover:bg-[#7D65F0]"
+              class="inline-flex min-h-[48px] w-full sm:w-auto shrink-0 items-center justify-center gap-2.5 rounded-lg bg-[#6C52E8] px-5 py-3 text-sm font-semibold text-white hover:bg-[#7D65F0]"
             >
               ${renderDownloadIcon()}
               <span>${escapeHtml(config.downloadLabel)}</span>
@@ -591,20 +664,20 @@ function renderPage(): void {
       </main>
 
       <!-- Quiet Footer -->
-      <footer class="border-t border-white/8 py-10">
-        <div class="mx-auto flex max-w-6xl flex-col items-start justify-between gap-4 px-5 text-xs text-[#7C859C] sm:flex-row sm:items-center sm:px-8">
+      <footer class="border-t border-white/8 pt-8 mobile-safe-footer sm:py-10">
+        <div class="mx-auto flex max-w-6xl flex-col items-start justify-between gap-4 px-4 text-xs text-[#7C859C] sm:flex-row sm:items-center sm:px-8">
           <div class="flex items-center gap-2.5">
             ${renderBrandMark()}
             <span class="font-medium text-[#CBD2E4]">${escapeHtml(config.brandName)}</span>
             <span aria-hidden="true">·</span>
             <span>${escapeHtml(config.releaseVersion)}</span>
           </div>
-          <div class="flex flex-wrap items-center gap-5">
-            <a href="#features" class="hover:text-white">Features</a>
-            <a href="#workflow" class="hover:text-white">Workflow</a>
-            <a href="#pricing" class="hover:text-white">Pricing</a>
-            <a href="#faq" class="hover:text-white">FAQ</a>
-            <a href="${escapeHtml(safeDownloadHref)}" class="hover:text-white">Windows Installer</a>
+          <div class="flex flex-wrap items-center gap-x-5 gap-y-1">
+            <a href="#features" class="inline-flex min-h-[44px] sm:min-h-0 items-center hover:text-white">Features</a>
+            <a href="#workflow" class="inline-flex min-h-[44px] sm:min-h-0 items-center hover:text-white">Workflow</a>
+            <a href="#pricing" class="inline-flex min-h-[44px] sm:min-h-0 items-center hover:text-white">Pricing</a>
+            <a href="#faq" class="inline-flex min-h-[44px] sm:min-h-0 items-center hover:text-white">FAQ</a>
+            <a href="${escapeHtml(safeDownloadHref)}" class="inline-flex min-h-[44px] sm:min-h-0 items-center hover:text-white">Windows Installer</a>
           </div>
         </div>
       </footer>
@@ -721,9 +794,49 @@ function bindPricingEvents(): void {
   });
 }
 
+function setMobileMenuOpen(open: boolean): void {
+  const menuToggle = document.getElementById('mobile-menu-toggle') as HTMLButtonElement | null;
+  const menuDrawer = document.getElementById('mobile-nav-drawer') as HTMLElement | null;
+  if (!menuToggle || !menuDrawer) return;
+  menuDrawer.hidden = !open;
+  menuToggle.setAttribute('aria-expanded', String(open));
+  menuToggle.setAttribute('aria-label', open ? 'Close navigation menu' : 'Open navigation menu');
+}
+
+function bindGlobalListenersOnce(): void {
+  if (globalListenersBound) return;
+  globalListenersBound = true;
+
+  document.addEventListener(
+    'keydown',
+    (event) => {
+      const menuDrawer = document.getElementById('mobile-nav-drawer');
+      if (event.key === 'Escape' && menuDrawer && !menuDrawer.hidden) {
+        setMobileMenuOpen(false);
+        const menuToggle = document.getElementById('mobile-menu-toggle') as HTMLButtonElement | null;
+        menuToggle?.focus();
+      }
+    },
+    { passive: true }
+  );
+}
+
 function bindEvents(): void {
+  bindGlobalListenersOnce();
   bindPreviewEvents();
   bindPricingEvents();
+
+  const menuToggle = document.getElementById('mobile-menu-toggle') as HTMLButtonElement | null;
+  const menuDrawer = document.getElementById('mobile-nav-drawer') as HTMLElement | null;
+
+  menuToggle?.addEventListener('click', () => {
+    if (!menuDrawer) return;
+    setMobileMenuOpen(menuDrawer.hidden);
+  });
+
+  document.querySelectorAll<HTMLAnchorElement>('[data-mobile-nav-link]').forEach((link) => {
+    link.addEventListener('click', () => setMobileMenuOpen(false));
+  });
 
   const dialog = document.getElementById('order-dialog') as HTMLDialogElement | null;
   dialog?.addEventListener('click', (event) => {
@@ -739,6 +852,7 @@ async function bootstrap(): Promise<void> {
 
   const synced = await loadSyncedSiteData();
   state.config = synced.config;
+  state.referral = synced.referral;
   state.visitor = synced.visitor;
   if (!state.userOverrodeCurrency) {
     state.selectedCurrency = synced.visitor.currency;

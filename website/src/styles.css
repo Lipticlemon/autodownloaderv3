@@ -32,10 +32,21 @@
     font-family: var(--font-display);
   }
 
+  h1, h2 {
+    text-wrap: balance;
+  }
+
   button, a, select, summary {
     transition-property: color, background-color, border-color, opacity, transform;
     transition-duration: 180ms;
     transition-timing-function: cubic-bezier(0.2, 0, 0, 1);
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  button:focus-visible, a:focus-visible, select:focus-visible, summary:focus-visible {
+    outline: 2px solid #9A89F4;
+    outline-offset: 2px;
   }
 }
 
@@ -84,13 +95,32 @@ dialog.order-dialog {
   background: #11131C;
   color: #F5F7FA;
   width: min(520px, calc(100vw - 2rem));
-  max-height: calc(100vh - 2rem);
+  max-height: calc(100dvh - 2rem);
+  overflow-y: auto;
   box-shadow: 0 32px 96px rgba(0, 0, 0, 0.72), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+@media (max-width: 639px) {
+  dialog.order-dialog {
+    margin: auto 0 0 0;
+    width: 100%;
+    max-width: 100%;
+    max-height: 88dvh;
+    border-bottom: none;
+    border-left: none;
+    border-right: none;
+    border-radius: 1.25rem 1.25rem 0 0;
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
 }
 
 dialog.order-dialog::backdrop {
   background: rgba(5, 6, 11, 0.76);
   backdrop-filter: blur(8px);
+}
+
+.mobile-safe-footer {
+  padding-bottom: calc(2.25rem + env(safe-area-inset-bottom, 0px));
 }
 
 details > summary {

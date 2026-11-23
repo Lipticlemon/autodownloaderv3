@@ -262,6 +262,30 @@ button.icon-btn { padding: 6px 10px; font-size: 14px; line-height: 1; }
 .status-badge.failed { background: var(--danger-soft); color: var(--danger); }
 .status-badge.cancelled { background: var(--warn-soft); color: var(--warn); }
 .error { color: var(--danger); font-size: 13px; margin-top: 8px; }
+.input-hint {
+  min-height: 18px; font-size: 12px; color: var(--muted);
+  margin-bottom: 10px; line-height: 1.35;
+}
+.stat-sub { font-size: 12px; color: var(--success); font-weight: 600; margin-top: 2px; }
+
+button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, a:focus-visible {
+  outline: 2px solid var(--accent-hover);
+  outline-offset: 2px;
+}
+
+:root[data-theme="light"] .tab.active,
+:root[data-theme="light"] .subtab.active,
+:root[data-theme="light"] .meta-tag.accent,
+:root[data-theme="light"] .pill,
+:root[data-theme="light"] .ref-code-value,
+:root[data-theme="light"] .status-badge.downloading {
+  color: var(--accent);
+}
+:root[data-theme="light"] .console {
+  background: #181e2e;
+  color: #eef1f8;
+  border: 1px solid var(--border);
+}
 
 @media (max-width: 600px) {
   .license-grid { grid-template-columns: 1fr; }

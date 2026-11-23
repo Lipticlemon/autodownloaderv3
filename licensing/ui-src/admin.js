@@ -1,10 +1,29 @@
 'use strict';
 const $ = id => document.getElementById(id);
-let currentLicenses=[], currentDevices=[], currentResets=[], currentSite=null, currentReferral=null, currentReferralSummary=null, supportedCurrencies=['USD','EUR','GBP','PHP','JPY','INR','AUD','CAD','SGD'], activeAdminTab='licenses', newKey='', flashTimer, savingAll=false, savingSite=false, savingReferrals=false;
+let currentLicenses=[], currentDevices=[], currentResets=[], currentSite=null, currentReferral=null, currentReferralSummary=null, supportedCurrencies=['USD','EUR','GBP','PHP','JPY','INR','AUD','CAD','SGD'], activeAdminTab='licenses', newKey='', flashTimer, savingAll=false, savingSite=false, savingReferrals=false, siteDirty=false, referralDirty=false;
 const drafts = new Map(), expandedIds = new Set();
 function node(tag,text,cls){const x=document.createElement(tag);if(text!==undefined)x.textContent=text;if(cls)x.className=cls;return x}
 function announce(message,isError){const box=$('feedback');clearTimeout(flashTimer);box.textContent=message;box.classList.toggle('error',!!isError);box.hidden=false;flashTimer=setTimeout(()=>box.hidden=true,7000)}
 function clearDrafts(){drafts.clear();updateSaveBar()}
+function setSiteDirty(dirty){
+  siteDirty=!!dirty;
+  const st=$('site-sync-status');
+  if(!st)return;
+  st.classList.toggle('unsaved',siteDirty);
+  st.textContent=siteDirty?'Unsaved website changes':(currentSite&&currentSite.updatedAt?'Synced to main website':'Ready to sync');
+}
+function setReferralDirty(dirty){
+  referralDirty=!!dirty;
+  const note=$('ref-updated-note');
+  if(!note)return;
+  if(referralDirty){
+    note.textContent='Unsaved referral reward changes — click Save referral rewards to apply.';
+  }else if(currentReferral&&currentReferral.updatedAt){
+    note.textContent='Last updated '+dateTime(currentReferral.updatedAt,'just now')+' · Synced to desktop app and website';
+  }else{
+    note.textContent='Each new Windows PC gets a unique REF-XXXXXX code automatically.';
+  }
+}
 function setAdminTab(tab){
   activeAdminTab=tab;
   const isSite=tab==='website';
@@ -14,7 +33,7 @@ function setAdminTab(tab){
   if($('tab-licenses')){$('tab-licenses').classList.toggle('active',!isSite);$('tab-licenses').setAttribute('aria-selected',String(!isSite))}
   if($('tab-website')){$('tab-website').classList.toggle('active',isSite);$('tab-website').setAttribute('aria-selected',String(isSite))}
 }
-function showLogin(){ $('loading').hidden=true;$('manage').hidden=true;$('logout').hidden=true;$('signin-view').hidden=false;$('licenses').replaceChildren();if($('reset-list'))$('reset-list').replaceChildren();currentLicenses=[];currentDevices=[];currentResets=[];currentSite=null;expandedIds.clear();clearDrafts() }
+function showLogin(){ $('loading').hidden=true;$('manage').hidden=true;$('logout').hidden=true;$('signin-view').hidden=false;$('licenses').replaceChildren();if($('reset-list'))$('reset-list').replaceChildren();currentLicenses=[];currentDevices=[];currentResets=[];currentSite=null;siteDirty=false;referralDirty=false;expandedIds.clear();clearDrafts() }
 function showDashboard(){ $('loading').hidden=true;$('signin-view').hidden=true;$('manage').hidden=false;$('logout').hidden=false;setAdminTab(activeAdminTab);updateSaveBar() }
 async function call(path,data){let response;try{response=await fetch('/api/admin/'+path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(data||{})})}catch(e){throw Error('Unable to reach the server. Check your connection and try again.')};let result;try{result=await response.json()}catch(e){throw Error('The server returned an unexpected response. Try again.')};if(!response.ok){if(response.status===401&&path!=='login'){showLogin();throw Error('Your session has ended. Please sign in again.')}throw Error(result.error||'The request failed. Please try again.')}return result}
 function button(text,cls,click){const b=node('button',text,'button '+cls);b.type='button';b.addEventListener('click',click);return b}
@@ -145,6 +164,7 @@ function renderSiteEditor(){
   $('site-purchase-url').value=currentSite.purchaseUrl||'';
   $('site-support-note').value=currentSite.supportNote||'';
   if($('site-updated-note'))$('site-updated-note').textContent=currentSite.updatedAt?'Last synced '+dateTime(currentSite.updatedAt,'just now')+' · Public endpoint /api/public/site':'Using default website settings · Click Save & sync to publish';
+  setSiteDirty(false);
   renderPlanCards();
   renderReferralEditor();
 }
@@ -158,9 +178,7 @@ function renderReferralEditor(){
   if($('ref-stats-summary')&&currentReferralSummary){
     $('ref-stats-summary').textContent=currentReferralSummary.totalAccounts+' devices · '+currentReferralSummary.totalClaims+' referrals · '+currentReferralSummary.totalUsed+' free clips used';
   }
-  if($('ref-updated-note')&&currentReferral.updatedAt){
-    $('ref-updated-note').textContent='Last updated '+dateTime(currentReferral.updatedAt,'just now')+' · Synced to desktop app and website';
-  }
+  setReferralDirty(false);
 }
 function renderPlanCards(){
   const wrap=$('plan-editor-list');
@@ -172,18 +190,18 @@ function renderPlanCards(){
     const head=node('div',undefined,'plan-editor-head');
     head.append(node('h3','Plan '+(index+1)+' · '+(plan.name||'Untitled')));
     if(plans.length>1){
-      head.append(button('Remove plan','danger',()=>{currentSite.plans.splice(index,1);renderPlanCards()}));
+      head.append(button('Remove plan','danger',()=>{currentSite.plans.splice(index,1);setSiteDirty(true);renderPlanCards()}));
     }
     const grid=node('div',undefined,'plan-editor-grid');
-    const nameIn=document.createElement('input');nameIn.maxLength=60;nameIn.value=plan.name||'';nameIn.addEventListener('input',()=>{plan.name=nameIn.value;head.firstChild.textContent='Plan '+(index+1)+' · '+(plan.name||'Untitled')});
-    const tagIn=document.createElement('input');tagIn.maxLength=140;tagIn.value=plan.tagline||'';tagIn.addEventListener('input',()=>{plan.tagline=tagIn.value});
-    const priceIn=document.createElement('input');priceIn.type='number';priceIn.min='0';priceIn.max='100000';priceIn.step='0.01';priceIn.value=String(plan.price??0);priceIn.addEventListener('input',()=>{plan.price=Number(priceIn.value)});
-    const daysIn=document.createElement('input');daysIn.type='number';daysIn.min='0';daysIn.max='36500';daysIn.step='1';daysIn.value=String(plan.days??30);daysIn.addEventListener('input',()=>{plan.days=Number(daysIn.value)});
-    const devIn=document.createElement('input');devIn.type='number';devIn.min='1';devIn.max='10000';devIn.step='1';devIn.value=String(plan.maxDevices??1);devIn.addEventListener('input',()=>{plan.maxDevices=Number(devIn.value)});
-    const popIn=document.createElement('input');popIn.type='checkbox';popIn.checked=!!plan.popular;popIn.addEventListener('change',()=>{plan.popular=popIn.checked});
-    const ctaIn=document.createElement('input');ctaIn.maxLength=50;ctaIn.value=plan.ctaLabel||'';ctaIn.addEventListener('input',()=>{plan.ctaLabel=ctaIn.value});
-    const urlIn=document.createElement('input');urlIn.maxLength=400;urlIn.placeholder='Optional checkout URL (overrides default)';urlIn.value=plan.ctaUrl||'';urlIn.addEventListener('input',()=>{plan.ctaUrl=urlIn.value});
-    const featIn=document.createElement('textarea');featIn.rows=3;featIn.placeholder='One feature per line';featIn.value=(plan.features||[]).join('\n');featIn.addEventListener('input',()=>{plan.features=featIn.value.split('\n').map(s=>s.trim()).filter(Boolean)});
+    const nameIn=document.createElement('input');nameIn.maxLength=60;nameIn.value=plan.name||'';nameIn.addEventListener('input',()=>{plan.name=nameIn.value;head.firstChild.textContent='Plan '+(index+1)+' · '+(plan.name||'Untitled');setSiteDirty(true)});
+    const tagIn=document.createElement('input');tagIn.maxLength=140;tagIn.value=plan.tagline||'';tagIn.addEventListener('input',()=>{plan.tagline=tagIn.value;setSiteDirty(true)});
+    const priceIn=document.createElement('input');priceIn.type='number';priceIn.min='0';priceIn.max='100000';priceIn.step='0.01';priceIn.value=String(plan.price??0);priceIn.addEventListener('input',()=>{plan.price=Number(priceIn.value);setSiteDirty(true)});
+    const daysIn=document.createElement('input');daysIn.type='number';daysIn.min='0';daysIn.max='36500';daysIn.step='1';daysIn.value=String(plan.days??30);daysIn.addEventListener('input',()=>{plan.days=Number(daysIn.value);setSiteDirty(true)});
+    const devIn=document.createElement('input');devIn.type='number';devIn.min='1';devIn.max='10000';devIn.step='1';devIn.value=String(plan.maxDevices??1);devIn.addEventListener('input',()=>{plan.maxDevices=Number(devIn.value);setSiteDirty(true)});
+    const popIn=document.createElement('input');popIn.type='checkbox';popIn.checked=!!plan.popular;popIn.addEventListener('change',()=>{plan.popular=popIn.checked;setSiteDirty(true)});
+    const ctaIn=document.createElement('input');ctaIn.maxLength=50;ctaIn.value=plan.ctaLabel||'';ctaIn.addEventListener('input',()=>{plan.ctaLabel=ctaIn.value;setSiteDirty(true)});
+    const urlIn=document.createElement('input');urlIn.maxLength=400;urlIn.placeholder='Optional checkout URL (overrides default)';urlIn.value=plan.ctaUrl||'';urlIn.addEventListener('input',()=>{plan.ctaUrl=urlIn.value;setSiteDirty(true)});
+    const featIn=document.createElement('textarea');featIn.rows=3;featIn.placeholder='One feature per line';featIn.value=(plan.features||[]).join('\n');featIn.addEventListener('input',()=>{plan.features=featIn.value.split('\n').map(s=>s.trim()).filter(Boolean);setSiteDirty(true)});
     grid.append(
       field('Plan name',nameIn,'span-2'),
       field('Short tagline',tagIn,'span-2'),
@@ -227,9 +245,10 @@ function readSiteFieldsIntoState(){
   };
 }
 async function refresh(){
-  const [result,siteRes]=await Promise.all([call('list'),call('site-get')]);
+  const result=await call('list');
   if(!Array.isArray(result.licenses)||!Array.isArray(result.devices))throw Error('The server returned an unexpected response.');
   currentLicenses=result.licenses;currentDevices=result.devices;currentResets=Array.isArray(result.resetRequests)?result.resetRequests:[];
+  const siteRes=await call('site-get');
   if(siteRes&&siteRes.config){
     currentSite=siteRes.config;
     if(siteRes.referralConfig)currentReferral=siteRes.referralConfig;
@@ -269,31 +288,38 @@ $('save-all').addEventListener('click',async()=>{
 $('discard-all').addEventListener('click',()=>{if(!drafts.size)return;drafts.clear();render();announce('Unsaved changes discarded.')});
 $('login').addEventListener('submit',async event=>{event.preventDefault();const submit=$('sign-in'),password=$('token').value;submit.disabled=true;submit.textContent='Signing in…';try{await call('login',{password,remember:$('remember').checked});$('token').value='';await refresh();showDashboard();announce('Signed in.')}catch(e){announce(e.message,true)}finally{submit.disabled=false;submit.textContent='Sign in'}});
 $('toggle-password').addEventListener('click',()=>{const show=$('token').type==='password';$('token').type=show?'text':'password';$('toggle-password').textContent=show?'Hide':'Show';$('toggle-password').setAttribute('aria-label',show?'Hide password':'Show password');$('toggle-password').setAttribute('aria-pressed',String(show))});
-$('logout').addEventListener('click',async()=>{if(newKey&&!confirm('You have a new key visible. Have you copied and saved it?'))return;if(drafts.size&&!confirm('You have unsaved license changes. Sign out and discard them?'))return;try{await call('logout')}catch(e){announce(e.message,true);return}newKey='';$('newkey').textContent='';$('newkey-panel').hidden=true;showLogin();announce('Signed out.')});
+$('logout').addEventListener('click',async()=>{if(newKey&&!confirm('You have a new key visible. Have you copied and saved it?'))return;if((drafts.size||siteDirty||referralDirty)&&!confirm('You have unsaved changes. Sign out and discard them?'))return;try{await call('logout')}catch(e){announce(e.message,true);return}newKey='';$('newkey').textContent='';$('newkey-panel').hidden=true;showLogin();announce('Signed out.')});
 $('new-license').addEventListener('click',()=>{$('create-panel').hidden=false;$('label').focus()});$('cancel-create').addEventListener('click',()=>{$('create-panel').hidden=true});
 $('create').addEventListener('submit',async event=>{event.preventDefault();if(newKey&&!confirm('Your previous key is still displayed. Have you copied and saved it?'))return;const submit=$('create-submit');submit.disabled=true;submit.textContent='Generating…';try{const result=await call('create',{label:$('label').value,maxDevices:Number($('max').value),days:Number($('days').value)});newKey=result.key;$('newkey').textContent=newKey;$('newkey-panel').hidden=false;$('create-panel').hidden=true;$('label').value='';try{await refresh()}catch(e){announce('Key created, but the license list could not refresh. Copy your key now.',true);return}announce('Key created. Copy it before dismissing.')}catch(e){announce(e.message,true)}finally{submit.disabled=false;submit.textContent='Generate key'}});
 $('copy-key').addEventListener('click',async()=>{if(!newKey)return;try{await navigator.clipboard.writeText(newKey);announce('License key copied.')}catch(e){const selection=window.getSelection(),range=document.createRange();range.selectNodeContents($('newkey'));selection.removeAllRanges();selection.addRange(range);announce('Select the key and copy it manually.',true)}});
 $('dismiss-key').addEventListener('click',()=>{if(!confirm('Have you copied and saved this key? It cannot be displayed again.'))return;newKey='';$('newkey').textContent='';$('newkey-panel').hidden=true});$('search').addEventListener('input',render);$('refresh').addEventListener('click',async()=>{if(drafts.size&&!confirm('Refreshing will discard your unsaved changes. Continue?'))return;const b=$('refresh');b.disabled=true;try{drafts.clear();await refresh();announce('Licenses refreshed.')}catch(e){announce(e.message,true)}finally{b.disabled=false}});
 if($('tab-licenses'))$('tab-licenses').addEventListener('click',()=>setAdminTab('licenses'));
 if($('tab-website'))$('tab-website').addEventListener('click',()=>setAdminTab('website'));
-if($('site-currency'))$('site-currency').addEventListener('change',()=>{if(currentSite){currentSite.baseCurrency=$('site-currency').value;renderPlanCards()}});
+for(const id of ['site-brand','site-version','site-hero-title','site-download-label','site-hero-subtitle','site-download-url','site-purchase-url','site-support-note']){
+  if($(id))$(id).addEventListener('input',()=>setSiteDirty(true));
+}
+if($('site-currency'))$('site-currency').addEventListener('change',()=>{if(currentSite){currentSite.baseCurrency=$('site-currency').value;setSiteDirty(true);renderPlanCards()}});
+for(const id of ['ref-starter','ref-referrer-reward','ref-referee-reward','ref-max-referrals']){
+  if($(id))$(id).addEventListener('input',()=>setReferralDirty(true));
+}
+if($('ref-enabled'))$('ref-enabled').addEventListener('change',()=>setReferralDirty(true));
 if($('add-plan'))$('add-plan').addEventListener('click',()=>{
   if(!currentSite)return;
   if((currentSite.plans||[]).length>=6){announce('You can publish up to 6 pricing plans.',true);return}
   currentSite.plans.push({id:'plan-'+(currentSite.plans.length+1),name:'New Plan',tagline:'Custom license tier.',price:15,days:90,maxDevices:2,popular:false,ctaLabel:'Get License',ctaUrl:'',features:['All supported platforms','Automatic updates']});
+  setSiteDirty(true);
   renderPlanCards();
 });
 if($('save-site'))$('save-site').addEventListener('click',async()=>{
   if(savingSite||!currentSite)return;
   const payload=readSiteFieldsIntoState();
   if(!payload)return;
-  const btn=$('save-site'), status=$('site-sync-status');
+  const btn=$('save-site');
   savingSite=true;btn.disabled=true;btn.textContent='Syncing…';
   try{
     const res=await call('site-save',{config:payload});
     currentSite=res.config;
     renderSiteEditor();
-    if(status)status.textContent='Synced to main website';
     announce('Website & pricing synced live.');
   }catch(e){
     announce(e.message,true);
@@ -323,5 +349,5 @@ if($('save-referrals'))$('save-referrals').addEventListener('click',async()=>{
     savingReferrals=false;btn.disabled=false;btn.textContent='Save referral rewards';
   }
 });
-window.addEventListener('beforeunload',event=>{if(newKey||drafts.size){event.preventDefault();event.returnValue=''}});
+window.addEventListener('beforeunload',event=>{if(newKey||drafts.size||siteDirty||referralDirty){event.preventDefault();event.returnValue=''}});
 (async()=>{try{await refresh();showDashboard()}catch(e){showLogin();if(!/session has ended/i.test(e.message))announce(e.message,true)}})();

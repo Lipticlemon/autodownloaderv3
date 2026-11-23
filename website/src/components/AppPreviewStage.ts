@@ -89,7 +89,7 @@ export function renderAppPreviewStage(state: PreviewState, releaseVersion: strin
   const progressWidth = state.completed ? 100 : state.progress;
 
   return `
-    <div class="relative overflow-hidden rounded-2xl border border-white/10 stage-backdrop-fallback p-4 sm:p-6 lg:p-8 shadow-[0_32px_90px_-30px_rgba(0,0,0,0.85)]">
+    <div class="relative overflow-hidden rounded-2xl border border-white/10 stage-backdrop-fallback p-2.5 sm:p-6 lg:p-8 shadow-[0_32px_90px_-30px_rgba(0,0,0,0.85)]">
       <img
         src="/images/hero-backdrop.jpg"
         alt="Ambient studio workspace surface behind the Clip Downloader desktop window"
@@ -107,8 +107,8 @@ export function renderAppPreviewStage(state: PreviewState, releaseVersion: strin
         data-testid="app-preview-window"
       >
         <!-- Native desktop window chrome -->
-        <div class="flex flex-wrap items-center justify-between gap-3 border-b border-white/8 bg-[#121520]/95 px-4 py-3">
-          <div class="flex items-center gap-3 min-w-0">
+        <div class="flex flex-col gap-3 border-b border-white/8 bg-[#121520]/95 px-3.5 py-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:px-4">
+          <div class="flex items-center gap-2.5 sm:gap-3 min-w-0">
             <div class="flex items-center gap-1.5" aria-hidden="true">
               <span class="h-2.5 w-2.5 rounded-full bg-white/18"></span>
               <span class="h-2.5 w-2.5 rounded-full bg-white/18"></span>
@@ -123,7 +123,7 @@ export function renderAppPreviewStage(state: PreviewState, releaseVersion: strin
           <div
             role="tablist"
             aria-label="Preview source presets"
-            class="flex items-center gap-1 overflow-x-auto"
+            class="grid grid-cols-4 gap-1 rounded-lg bg-white/[0.03] p-1 sm:flex sm:items-center sm:bg-transparent sm:p-0"
           >
             ${PREVIEW_PRESETS.map((tab) => {
               const active = tab.id === preset.id;
@@ -133,7 +133,7 @@ export function renderAppPreviewStage(state: PreviewState, releaseVersion: strin
                   role="tab"
                   aria-selected="${active ? 'true' : 'false'}"
                   data-preview-tab="${tab.id}"
-                  class="whitespace-nowrap rounded-md px-2 py-1 text-[11px] sm:px-2.5 sm:text-xs font-medium cursor-pointer ${
+                  class="min-h-[38px] sm:min-h-0 min-w-0 truncate whitespace-nowrap rounded-md px-1 py-1.5 text-[11px] sm:px-2.5 sm:py-1 sm:text-xs font-medium cursor-pointer text-center ${
                     active
                       ? 'bg-[#6C52E8] text-white'
                       : 'text-[#9EA5B8] hover:bg-white/6 hover:text-white'
@@ -147,15 +147,15 @@ export function renderAppPreviewStage(state: PreviewState, releaseVersion: strin
         </div>
 
         <!-- Desktop window body -->
-        <div class="grid gap-5 p-4 sm:p-6 md:grid-cols-[1.4fr_1fr]">
-          <div class="space-y-3.5">
-            <div>
-              <div class="mb-1.5 flex items-center justify-between text-xs text-[#8D96AE]">
+        <div class="grid gap-4 p-3.5 sm:gap-5 sm:p-6 md:grid-cols-[1.4fr_1fr]">
+          <div class="min-w-0 space-y-3.5">
+            <div class="min-w-0">
+              <div class="mb-1.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-xs text-[#8D96AE]">
                 <span>Video or playlist link</span>
                 <span class="font-mono text-[11px] text-[#A8B1C7]">${escapeHtml(preset.formatLabel)}</span>
               </div>
-              <div class="flex items-center justify-between gap-3 rounded-lg border border-white/10 bg-[#090B11] px-3.5 py-2.5">
-                <span class="truncate font-mono text-xs text-[#E4E9F5]" data-testid="preview-url">
+              <div class="flex min-w-0 items-center justify-between gap-3 rounded-lg border border-white/10 bg-[#090B11] px-3.5 py-2.5">
+                <span class="min-w-0 flex-1 truncate font-mono text-xs text-[#E4E9F5]" data-testid="preview-url">
                   ${escapeHtml(preset.url)}
                 </span>
                 <span class="shrink-0 text-[11px] font-medium text-[#8D96AE]">Paste</span>
@@ -163,13 +163,13 @@ export function renderAppPreviewStage(state: PreviewState, releaseVersion: strin
             </div>
 
             <div class="grid gap-3 sm:grid-cols-2">
-              <div class="rounded-lg border border-white/8 bg-[#121622] px-3.5 py-2.5">
+              <div class="min-w-0 rounded-lg border border-white/8 bg-[#121622] px-3.5 py-2.5">
                 <div class="text-[11px] text-[#7E879E]">Quality preset</div>
-                <div class="mt-0.5 font-mono text-xs font-medium text-[#F5F7FA]" data-testid="preview-quality">
+                <div class="mt-0.5 truncate font-mono text-xs font-medium text-[#F5F7FA]" data-testid="preview-quality">
                   ${escapeHtml(preset.quality)}
                 </div>
               </div>
-              <div class="rounded-lg border border-white/8 bg-[#121622] px-3.5 py-2.5">
+              <div class="min-w-0 rounded-lg border border-white/8 bg-[#121622] px-3.5 py-2.5">
                 <div class="text-[11px] text-[#7E879E]">Output filename</div>
                 <div class="mt-0.5 truncate font-mono text-xs font-medium text-[#F5F7FA]">
                   ${escapeHtml(preset.filename)}
@@ -177,7 +177,7 @@ export function renderAppPreviewStage(state: PreviewState, releaseVersion: strin
               </div>
             </div>
 
-            <div class="rounded-lg border border-white/8 bg-[#121622] px-3.5 py-2.5">
+            <div class="min-w-0 rounded-lg border border-white/8 bg-[#121622] px-3.5 py-2.5">
               <div class="flex items-center justify-between gap-2 text-[11px] text-[#7E879E]">
                 <span>Destination folder</span>
                 <span>Slot 1 of 5</span>
@@ -188,7 +188,7 @@ export function renderAppPreviewStage(state: PreviewState, releaseVersion: strin
             </div>
           </div>
 
-          <div class="flex flex-col justify-between rounded-lg border border-white/8 bg-[#111420] p-4">
+          <div class="min-w-0 flex flex-col justify-between rounded-lg border border-white/8 bg-[#111420] p-4">
             <div class="space-y-3">
               <div class="text-[11px] font-medium uppercase tracking-[0.08em] text-[#8E96AD]">
                 Active queue
@@ -220,7 +220,7 @@ export function renderAppPreviewStage(state: PreviewState, releaseVersion: strin
                 type="button"
                 data-preview-run="true"
                 ${state.running ? 'disabled' : ''}
-                class="whitespace-nowrap shrink-0 rounded-md bg-[#6C52E8] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#7D65F0] disabled:opacity-60 cursor-pointer"
+                class="min-h-[44px] sm:min-h-0 whitespace-nowrap shrink-0 rounded-md bg-[#6C52E8] px-3.5 py-2 sm:px-3 sm:py-1.5 text-xs font-semibold text-white hover:bg-[#7D65F0] disabled:opacity-60 cursor-pointer"
               >
                 ${state.running ? 'Downloading...' : state.completed ? 'Run again' : 'Run sample download'}
               </button>

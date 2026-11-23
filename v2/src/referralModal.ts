@@ -68,8 +68,9 @@ export function openReferralModal(options: ReferralModalOptions) {
                 ? `
                   <div class="license-grid">
                     <div class="license-stat">
-                      <span class="stat-label">Free clips available</span>
+                      <span class="stat-label">${options.isLicensed ? 'Referral clip bank' : 'Free clips available'}</span>
                       <strong class="stat-value ${status.remainingClips === 0 && !options.isLicensed ? 'text-danger' : ''}" id="refModalBalance">${escapeHtml(remainingText)}</strong>
+                      ${options.isLicensed ? '<span class="stat-sub">Unlimited with your active license</span>' : ''}
                     </div>
                     <div class="license-stat">
                       <span class="stat-label">Friends invited</span>
@@ -132,7 +133,7 @@ export function openReferralModal(options: ReferralModalOptions) {
                           ${status.referredBy || submitting || !status.enabled ? 'disabled' : ''}
                         >${submitting ? 'Claiming...' : 'Claim bonus'}</button>
                       </div>
-                      ${formError ? `<div class="error" role="alert">${escapeHtml(formError)}</div>` : ''}
+                      ${formError ? `<div id="redeemFormError" class="error" role="alert">${escapeHtml(formError)}</div>` : '<div id="redeemFormError" class="error" role="alert" hidden></div>'}
                       ${formSuccess ? `<div class="success-msg" role="status">${escapeHtml(formSuccess)}</div>` : ''}
                     </form>
                   </section>
@@ -187,11 +188,16 @@ export function openReferralModal(options: ReferralModalOptions) {
     });
 
     const inputEl = dialog.querySelector('#redeemCodeInput') as HTMLInputElement | null;
+    const errEl = dialog.querySelector('#redeemFormError') as HTMLElement | null;
     if (inputEl) {
       inputEl.addEventListener('input', () => {
         redeemCodeInput = inputEl.value.toUpperCase();
         if (formError) {
           formError = '';
+          if (errEl) {
+            errEl.textContent = '';
+            errEl.hidden = true;
+          }
         }
       });
     }

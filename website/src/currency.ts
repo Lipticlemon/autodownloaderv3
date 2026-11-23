@@ -34,6 +34,20 @@ export interface VisitorCurrencyState {
   rates: Record<string, number>;
 }
 
+export interface ReferralPublicConfig {
+  enabled: boolean;
+  starterClips: number;
+  referrerRewardClips: number;
+  refereeRewardClips: number;
+}
+
+export const DEFAULT_REFERRAL_CONFIG: ReferralPublicConfig = {
+  enabled: true,
+  starterClips: 2,
+  referrerRewardClips: 5,
+  refereeRewardClips: 3,
+};
+
 export interface CurrencyMeta {
   code: string;
   name: string;
@@ -339,4 +353,31 @@ export function formatPlanDuration(days: number): string {
 export function formatDeviceLimit(maxDevices: number): string {
   const count = Math.max(1, Math.round(maxDevices || 1));
   return count === 1 ? '1 Windows PC' : `${count} Windows PCs`;
+}
+
+export function normalizeReferralConfig(
+  raw: Partial<ReferralPublicConfig> | null | undefined
+): ReferralPublicConfig {
+  if (!raw || typeof raw !== 'object') return { ...DEFAULT_REFERRAL_CONFIG };
+  const clampInt = (v: unknown, fallback: number, min: number, max: number): number => {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return fallback;
+    return Math.min(max, Math.max(min, Math.round(n)));
+  };
+  return {
+    enabled: typeof raw.enabled === 'boolean' ? raw.enabled : DEFAULT_REFERRAL_CONFIG.enabled,
+    starterClips: clampInt(raw.starterClips, DEFAULT_REFERRAL_CONFIG.starterClips, 0, 100),
+    referrerRewardClips: clampInt(
+      raw.referrerRewardClips,
+      DEFAULT_REFERRAL_CONFIG.referrerRewardClips,
+      0,
+      100
+    ),
+    refereeRewardClips: clampInt(
+      raw.refereeRewardClips,
+      DEFAULT_REFERRAL_CONFIG.refereeRewardClips,
+      0,
+      100
+    ),
+  };
 }

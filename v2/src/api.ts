@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { open } from '@tauri-apps/plugin-dialog';
-import { openPath } from '@tauri-apps/plugin-opener';
+import { openPath, openUrl } from '@tauri-apps/plugin-opener';
 import { check } from '@tauri-apps/plugin-updater';
 import {
   AppSettings,
@@ -115,6 +115,20 @@ export const api = {
       return true;
     }
     return false;
+  },
+
+  openExternalUrl: async (url: string): Promise<boolean> => {
+    try {
+      const parsed = new URL(url);
+      if (parsed.protocol !== 'https:') return false;
+      if (isTauriRuntime()) {
+        await openUrl(parsed.toString());
+        return true;
+      }
+      return false;
+    } catch {
+      return false;
+    }
   },
 
   pickFolder: async (defaultPath: string): Promise<string | null> => {

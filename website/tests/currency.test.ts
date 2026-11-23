@@ -7,6 +7,7 @@ import {
   formatDeviceLimit,
   formatLocalPrice,
   formatPlanDuration,
+  normalizeReferralConfig,
   rebaseRates,
   sanitizeSafeHref,
 } from '../src/currency';
@@ -63,4 +64,40 @@ test('sanitizeSafeHref permits safe links and blocks javascript/data URLs', () =
   assert.equal(sanitizeSafeHref('#pricing'), '#pricing');
   assert.equal(sanitizeSafeHref('javascript:alert(1)'), null);
   assert.equal(sanitizeSafeHref('data:text/html,<script>alert(1)</script>'), null);
+});
+
+test('normalizeReferralConfig handles synced values, disabled state, and out-of-range inputs', () => {
+  assert.deepEqual(normalizeReferralConfig(null), {
+    enabled: true,
+    starterClips: 2,
+    referrerRewardClips: 5,
+    refereeRewardClips: 3,
+  });
+  assert.deepEqual(
+    normalizeReferralConfig({
+      enabled: false,
+      starterClips: 4,
+      referrerRewardClips: 8,
+      refereeRewardClips: 6,
+    }),
+    {
+      enabled: false,
+      starterClips: 4,
+      referrerRewardClips: 8,
+      refereeRewardClips: 6,
+    }
+  );
+  assert.deepEqual(
+    normalizeReferralConfig({
+      starterClips: -5,
+      referrerRewardClips: 999,
+      refereeRewardClips: Number.NaN,
+    }),
+    {
+      enabled: true,
+      starterClips: 0,
+      referrerRewardClips: 100,
+      refereeRewardClips: 3,
+    }
+  );
 });

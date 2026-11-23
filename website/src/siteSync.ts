@@ -1,8 +1,11 @@
 import {
   countryToCurrency,
+  DEFAULT_REFERRAL_CONFIG,
   DEFAULT_SITE_CONFIG,
   FALLBACK_USD_RATES,
+  normalizeReferralConfig,
   rebaseRates,
+  ReferralPublicConfig,
   SiteConfig,
   VisitorCurrencyState,
 } from './currency';
@@ -11,6 +14,7 @@ const PRODUCTION_SITE_API_ORIGIN = 'https://autodownloader-license.digital-world
 
 export interface SyncedSitePayload {
   config: SiteConfig;
+  referral: ReferralPublicConfig;
   visitor: VisitorCurrencyState;
   syncedFromEditor: boolean;
 }
@@ -99,6 +103,7 @@ export async function loadSyncedSiteData(): Promise<SyncedSitePayload> {
 
   const remote = await fetchJsonWithTimeout<{
     config?: SiteConfig;
+    referral?: Partial<ReferralPublicConfig>;
     visitor?: {
       country?: string;
       currency?: string;
@@ -139,6 +144,7 @@ export async function loadSyncedSiteData(): Promise<SyncedSitePayload> {
 
     return {
       config,
+      referral: normalizeReferralConfig(remote.referral),
       visitor: {
         country,
         currency,
@@ -179,6 +185,7 @@ export async function loadSyncedSiteData(): Promise<SyncedSitePayload> {
 
   return {
     config,
+    referral: { ...DEFAULT_REFERRAL_CONFIG },
     visitor: {
       country,
       currency: countryToCurrency(country, config.baseCurrency),

@@ -319,7 +319,7 @@ function renderExpiryBanner(): string {
         <div class="notif-banner-text">Renew early to keep uninterrupted batch downloads and automatic updates.</div>
       </div>
       <div class="notif-banner-actions">
-        <a class="btn primary" href="${WEBSITE_PRICING_URL}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">Renew license</a>
+        <a id="renewLicenseBannerLink" class="btn primary" href="${WEBSITE_PRICING_URL}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">Renew license</a>
         <button id="dismissExpiryBannerBtn" class="btn" type="button">Dismiss</button>
       </div>
     </section>
@@ -666,10 +666,39 @@ async function executeDownloadItem(item: QueueItem): Promise<boolean> {
     item.detail = msg;
     progressState.stage = cancelled ? 'Cancelled' : 'Download failed';
     progressState.detail = msg;
+    progressState.percent = 0;
+    progressState.percentLabel = '';
     return false;
   } finally {
     currentJobId = null;
   }
+}
+
+function getLinkCountHint(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  const { valid, invalid } = parseBatchUrls(trimmed);
+  if (valid.length > 1) {
+    return `${valid.length} links detected — custom file name applies to single links only.${invalid.length ? ` (${invalid.length} unrecognized)` : ''}`;
+  }
+  if (valid.length === 1) {
+    return invalid.length
+      ? `1 valid link ready (${invalid.length} unrecognized line will be skipped).`
+      : '1 link ready — press Ctrl+Enter to download immediately.';
+  }
+  return invalid.length ? 'Paste a full http:// or https:// video link.' : '';
+}
+
+async function runSingleItem(item: QueueItem) {
+  if (queueRunning || currentJobId) return;
+  const ok = await executeDownloadItem(item);
+  if (ok) {
+    progressState.stage = 'Completed';
+    progressState.detail = `Saved to ${item.folder}`;
+    progressState.percent = 100;
+    progressState.percentLabel = '100%';
+  }
+  renderMain();
 }
 
 async function runQueue() {
@@ -766,7 +795,7 @@ function renderMain() {
           `
           ).join('')}
         </div>
-        <div class="row align-top">
+        <div class="row align-top" style="margin-bottom:6px;">
           <textarea id="urlInput" class="url-textarea" rows="2" aria-label="Video links" placeholder="${
             activeTab === 0
               ? 'Paste one link or multiple links (one per line)...'
@@ -774,6 +803,7 @@ function renderMain() {
           }">${escapeHtml(draft.url)}</textarea>
           <button id="pasteBtn" class="btn" type="button">Paste</button>
         </div>
+        <div id="linkCountHint" class="input-hint" aria-live="polite">${escapeHtml(getLinkCountHint(draft.url))}</div>
         <div class="row">
           <input id="nameInput" class="grow" aria-label="Custom file name" placeholder="Custom file name (optional, single link)" value="${escapeHtml(draft.fileName)}" />
           <select id="qualitySel" aria-label="Video quality">
@@ -882,6 +912,13 @@ function renderMain() {
     renderActivation('');
   });
 
+  document.getElementById('renewLicenseBannerLink')?.addEventListener('click', (e) => {
+    if (api.isDesktop()) {
+      e.preventDefault();
+      void api.openExternalUrl(WEBSITE_PRICING_URL);
+    }
+  });
+
   document.getElementById('dismissExpiryBannerBtn')?.addEventListener('click', () => {
     expiryBannerDismissed = true;
     captureCurrentInputs();
@@ -922,13 +959,29 @@ function renderMain() {
     renderMain();
   };
 
+  const urlInputEl = document.getElementById('urlInput') as HTMLTextAreaElement;
+  const linkHintEl = document.getElementById('linkCountHint');
+  const syncLinkHint = () => {
+    drafts[activeTab].url = urlInputEl.value;
+    if (linkHintEl) {
+      linkHintEl.textContent = getLinkCountHint(urlInputEl.value);
+    }
+  };
+  urlInputEl.addEventListener('input', syncLinkHint);
+  urlInputEl.addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+      e.preventDefault();
+      const dlBtn = document.getElementById('downloadBtn') as HTMLButtonElement | null;
+      if (dlBtn && !dlBtn.disabled) dlBtn.click();
+    }
+  });
+
   (document.getElementById('pasteBtn') as HTMLButtonElement).onclick = async () => {
     try {
       const text = await navigator.clipboard.readText();
-      const urlEl = document.getElementById('urlInput') as HTMLTextAreaElement;
-      const existing = urlEl.value.trim();
-      urlEl.value = existing ? `${existing}\n${text.trim()}` : text.trim();
-      drafts[activeTab].url = urlEl.value;
+      const existing = urlInputEl.value.trim();
+      urlInputEl.value = existing ? `${existing}\n${text.trim()}` : text.trim();
+      syncLinkHint();
     } catch {
       progressState.detail = 'Clipboard access was blocked by the browser. Paste directly into the link box.';
       updateProgressDOM();
@@ -1008,7 +1061,7 @@ function renderMain() {
 
     const added = enqueueFromCurrentInputs(false);
     if (added.length === 1) {
-      await runQueue();
+      await runSingleItem(added[0]);
     }
   };
 

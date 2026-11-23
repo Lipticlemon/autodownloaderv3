@@ -197,6 +197,23 @@ pub fn runtime_engine_path() -> PathBuf {
         .join(obfstr!("clip-engine.exe"))
 }
 
+pub fn extract_clean_error_detail(last_stderr: Option<&str>) -> String {
+    let Some(raw) = last_stderr else {
+        return "Download failed. Open Engine details for more information.".into();
+    };
+    let clean = sanitize_engine_text(raw);
+    let trimmed = clean.trim().strip_prefix("ERROR:").unwrap_or(clean.trim()).trim();
+    if trimmed.is_empty() {
+        return "Download failed. Open Engine details for more information.".into();
+    }
+    let truncated: String = trimmed.chars().take(220).collect();
+    if trimmed.chars().count() > 220 {
+        format!("Download failed: {truncated}…")
+    } else {
+        format!("Download failed: {truncated}")
+    }
+}
+
 pub fn run_download(app: AppHandle, active: Arc<Mutex<HashMap<String, u32>>>, req: DownloadRequest) -> Result<(), String> {
     let url = validate_url(&req.url)?;
     let folder = PathBuf::from(&req.folder);
@@ -289,6 +306,29 @@ pub fn run_download(app: AppHandle, active: Arc<Mutex<HashMap<String, u32>>>, re
     let pid = child.id();
     if let Ok(mut map) = active.lock() { map.insert(req.id.clone(), pid); }
 
+    let last_stderr_error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let stderr_handle = child.stderr.take().map(|stderr| {
+        let app_clone = app.clone();
+        let req_id = req.id.clone();
+        let err_slot = Arc::clone(&last_stderr_error);
+        std::thread::spawn(move || {
+            let reader = BufReader::new(stderr);
+            for line in reader.lines().map_while(Result::ok) {
+                let clean = sanitize_engine_text(&line);
+                let trimmed = clean.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let _ = app_clone.emit("download-log", serde_json::json!({ "id": req_id, "line": trimmed }));
+                if let Ok(mut slot) = err_slot.lock() {
+                    if trimmed.starts_with("ERROR:") || slot.is_none() {
+                        *slot = Some(trimmed.to_string());
+                    }
+                }
+            }
+        })
+    });
+
     if let Some(stdout) = child.stdout.take() {
         let reader = BufReader::new(stdout);
         for line in reader.lines().map_while(Result::ok) {
@@ -310,6 +350,10 @@ pub fn run_download(app: AppHandle, active: Arc<Mutex<HashMap<String, u32>>>, re
         }
     }
 
+    if let Some(handle) = stderr_handle {
+        let _ = handle.join();
+    }
+
     let status = child.wait().map_err(|e| e.to_string())?;
     if let Ok(mut map) = active.lock() { map.remove(&req.id); }
     if let Some(lock) = lock_path { let _ = fs::remove_file(lock); }
@@ -324,7 +368,8 @@ pub fn run_download(app: AppHandle, active: Arc<Mutex<HashMap<String, u32>>>, re
         });
         Ok(())
     } else {
-        Err("Download failed. Open Details for more information.".into())
+        let err_detail = last_stderr_error.lock().ok().and_then(|g| g.clone());
+        Err(extract_clean_error_detail(err_detail.as_deref()))
     }
 }
 
@@ -391,5 +436,17 @@ mod tests {
         assert!(h264.contains("[height<=1080]"));
         let standard = build_video_format_selector("720p", false);
         assert_eq!(standard, "bv*[height<=720]+ba/b[height<=720]");
+    }
+
+    #[test]
+    fn formats_clean_error_detail_from_stderr() {
+        assert_eq!(
+            extract_clean_error_detail(None),
+            "Download failed. Open Engine details for more information."
+        );
+        let msg = extract_clean_error_detail(Some("ERROR: yt-dlp.exe: Video unavailable"));
+        assert!(!msg.to_ascii_lowercase().contains("yt-dlp"));
+        assert!(msg.contains("clip-engine.exe"));
+        assert!(msg.starts_with("Download failed: "));
     }
 }
