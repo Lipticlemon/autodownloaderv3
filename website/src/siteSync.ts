@@ -10,7 +10,7 @@ import {
   VisitorCurrencyState,
 } from './currency';
 
-const PRODUCTION_SITE_API_ORIGIN = 'https://autodownloader-license.digital-world-9896a4.workers.dev';
+import { DEFAULT_LICENSE_API_ORIGIN, resolveSiteApiOrigin } from './domains';
 
 export interface SyncedSitePayload {
   config: SiteConfig;
@@ -20,23 +20,14 @@ export interface SyncedSitePayload {
 }
 
 function resolveAllowedApiOrigin(): string {
-  if (typeof window === 'undefined') return PRODUCTION_SITE_API_ORIGIN;
-  const params = new URLSearchParams(window.location.search);
-  const override = params.get('api');
-  if (override) {
-    try {
-      const parsed = new URL(override);
-      if (
-        (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
-        (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost')
-      ) {
-        return parsed.origin;
-      }
-    } catch {
-      // Ignore malformed override
-    }
+  const configuredApiBase = (import.meta.env.VITE_LICENSE_API_BASE as string | undefined)?.trim();
+  if (typeof window === 'undefined') {
+    return resolveSiteApiOrigin({ configuredApiBase }) || DEFAULT_LICENSE_API_ORIGIN;
   }
-  return PRODUCTION_SITE_API_ORIGIN;
+  return resolveSiteApiOrigin({
+    search: window.location.search,
+    configuredApiBase,
+  });
 }
 
 function readCountryOverride(): string | null {

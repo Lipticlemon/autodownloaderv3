@@ -14,5 +14,23 @@ html{color:#e9ebf2;background:#11131b;color-scheme:dark;scroll-padding-bottom:11
 .saved-key-code{font:600 13px Consolas,monospace;color:#e7e2ff;overflow-wrap:anywhere;user-select:all}
 .saved-key-row.reseller-saved-key .saved-key-code{color:#a8ecc4}
 .saved-key-empty{font-size:12px;color:#8e96ad}
+.saved-key-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;flex:none}
 .saved-key-row .button{min-height:34px;padding:6px 12px;font-size:13px;flex:none}
+.regen-confirm{margin-top:8px;padding:12px 14px;border-radius:9px;background:#261c24;border:1px solid #6b3d46;display:flex;flex-direction:column;gap:10px;font-size:13px;color:#ffd9de}
+.regen-confirm-top{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.regen-confirm strong{color:#fff}
+.regen-details{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:12px;color:#e7c2c8;padding-top:6px;border-top:1px solid rgba(255,217,222,.14)}
+.regen-details span strong{color:#fff}
+.regen-option{display:flex;align-items:center;gap:8px;font-size:12px;font-weight:500;color:#ffe6ea;cursor:pointer}
+.regen-option input{width:15px;height:15px;margin:0;flex:none;accent-color:#826aeb}
+.regen-confirm-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;flex:none}
+.regen-confirm .button{min-height:32px;padding:5px 11px;font-size:12px}
+.saved-key-row.just-regenerated{border-color:#826aeb;background:#201b36}
+.saved-key-row.reseller-saved-key.just-regenerated{border-color:#34a87e;background:#143026}
+.regen-badge{display:inline-flex;align-items:center;border-radius:99px;padding:2px 8px;font-size:11px;font-weight:650;color:#d8ccff;background:#3a2d6b;margin-left:8px}
+.saved-key-row.reseller-saved-key .regen-badge{color:#b6f5d7;background:#1f4e3c}
+.recovery-box{margin-top:18px;padding:14px 16px;border-radius:9px;background:#141722;border:1px solid #32374a;display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}
+.recovery-box h4{margin:0 0 3px;font-size:14px;color:#f0f1f6}
+.recovery-box p{margin:0;font-size:12px;color:#a8b0c4;max-width:62ch}
 @media(max-width:760px){.reseller-overview{grid-template-columns:repeat(2,1fr)}}
+

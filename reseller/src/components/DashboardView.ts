@@ -8,6 +8,7 @@ import {
   formatDateTimeShort,
   formatDurationDays,
   formatPoints,
+  formatTimeRemaining,
   getLicensePaidPoints,
   getLicenseStatus,
   getResellerPoints,
@@ -30,6 +31,11 @@ export interface NewlyIssuedKey {
   days: number;
   maxDevices: number;
   pointsCharged: number;
+  kind?: 'created' | 'regenerated';
+  activatedAt?: string | null;
+  expiresAt?: string | null;
+  deviceCount?: number;
+  devicesCleared?: boolean;
 }
 
 export interface DashboardViewProps {
@@ -51,6 +57,10 @@ export interface DashboardViewProps {
   statusFilter: LicenseFilter;
   expandedLicenseIds: Set<string>;
   savingLicenseId: string | null;
+  confirmRegenerateId: string | null;
+  confirmRegenerateClearDevices: boolean;
+  regeneratingLicenseId: string | null;
+  lastRegeneratedId: string | null;
   resolvingResetId: string | null;
   toast: { message: string; isError: boolean } | null;
 }
@@ -299,6 +309,12 @@ function renderSidebarNav(props: DashboardViewProps, pendingResets: number, tota
 }
 
 function renderNewlyIssuedBanner(issued: NewlyIssuedKey): string {
+  const isRegen = issued.kind === 'regenerated';
+  const remainingText = formatTimeRemaining({
+    days: issued.days,
+    activated_at: issued.activatedAt ?? null,
+    expires_at: issued.expiresAt ?? null,
+  });
   return `
     <section
       id="newly-issued-banner"
@@ -309,14 +325,26 @@ function renderNewlyIssuedBanner(issued: NewlyIssuedKey): string {
         <div class="min-w-0">
           <div class="flex flex-wrap items-center gap-2">
             <h2 id="newly-issued-title" class="text-sm font-semibold text-white">
-              New customer license key generated
+              ${isRegen ? 'Customer license key regenerated' : 'New customer license key generated'}
             </h2>
             <span class="text-xs text-emerald-300 font-mono tabular-nums">
-              ${escapeHtml(issued.label)} · ${escapeHtml(formatDurationDays(issued.days))} · ${issued.maxDevices} ${issued.maxDevices === 1 ? 'device' : 'devices'} · ${formatPoints(issued.pointsCharged)} deducted
+              ${
+                isRegen
+                  ? `${escapeHtml(issued.label)} · ${escapeHtml(remainingText)} preserved · ${
+                      issued.devicesCleared
+                        ? `Devices cleared (0/${issued.maxDevices})`
+                        : `Devices kept (${issued.deviceCount ?? 0}/${issued.maxDevices})`
+                    } · 0 pts charged`
+                  : `${escapeHtml(issued.label)} · ${escapeHtml(formatDurationDays(issued.days))} · ${issued.maxDevices} ${issued.maxDevices === 1 ? 'device' : 'devices'} · ${formatPoints(issued.pointsCharged)} deducted`
+              }
             </span>
           </div>
           <p class="mt-1 text-xs text-[#B7D7CB]">
-            Copy this key now or anytime later from your customer license list below.
+            ${
+              isRegen
+                ? `Old key invalidated immediately. Prior license details (${escapeHtml(formatDurationDays(issued.days))}, ${escapeHtml(remainingText)}, saved app settings) were preserved — copy this replacement key now or anytime from the list below.`
+                : 'Copy this key now or anytime later from your customer license list below.'
+            }
           </p>
           <code
             id="newly-issued-key-code"
@@ -336,7 +364,7 @@ function renderNewlyIssuedBanner(issued: NewlyIssuedKey): string {
             type="button"
             class="min-h-[40px] inline-flex items-center justify-center rounded-lg border border-emerald-400/30 bg-emerald-500/10 px-3.5 py-2 text-xs font-semibold text-emerald-100 hover:bg-emerald-500/20 cursor-pointer whitespace-nowrap"
           >
-            Copy customer message
+            ${isRegen ? 'Copy recovery message' : 'Copy customer message'}
           </button>
           <button
             id="dismiss-issued-key"
@@ -515,7 +543,25 @@ function renderLicenseRow(props: DashboardViewProps, lic: CustomerLicense): stri
   const { reseller } = props.data;
   const cfg = normalizePointsConfig(props.data.pointsConfig);
   const isSaving = props.savingLicenseId === lic.id;
+  const isConfirmingRegen = props.confirmRegenerateId === lic.id;
+  const isRegenerating = props.regeneratingLicenseId === lic.id;
+  const isJustRegenerated = props.lastRegeneratedId === lic.id;
   const paidPts = getLicensePaidPoints(lic, cfg);
+  const timeRemaining = formatTimeRemaining(lic);
+  const expiresLabel = lic.activated_at
+    ? lic.expires_at
+      ? formatDateShort(lic.expires_at)
+      : 'Never'
+    : lic.days === 0
+      ? 'Never'
+      : 'On first activation';
+  const statusLabel = status === 'active' ? 'Active' : status === 'disabled' ? 'Disabled' : 'Expired';
+  const timeRemainingTone =
+    status === 'expired'
+      ? 'text-amber-300'
+      : lic.activated_at || lic.days === 0
+        ? 'text-emerald-300'
+        : 'text-[#DCE2F0]';
   const editPreview = expanded
     ? buildEditUpgradePreview(lic, String(lic.days), String(lic.max_devices), reseller, cfg)
     : null;
@@ -530,6 +576,8 @@ function renderLicenseRow(props: DashboardViewProps, lic: CustomerLicense): stri
           </div>
           <div class="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[#8E98B0] tabular-nums">
             <span class="font-mono text-[#7C869E]">${escapeHtml(lic.id)}</span>
+            <span aria-hidden="true">·</span>
+            <span>Time left: <strong data-license-remaining="${escapeHtml(lic.id)}" class="font-medium ${timeRemainingTone}">${escapeHtml(timeRemaining)}</strong></span>
             <span aria-hidden="true">·</span>
             <span>Duration: <strong class="font-medium text-[#DCE2F0]">${escapeHtml(formatDurationDays(lic.days))}</strong></span>
             <span aria-hidden="true">·</span>
@@ -546,19 +594,28 @@ function renderLicenseRow(props: DashboardViewProps, lic: CustomerLicense): stri
             }</span>
           </div>
 
-          <div class="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-white/8 bg-[#0D1018] px-3 py-2">
+          <div class="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 ${
+            isJustRegenerated
+              ? 'border-emerald-500/40 bg-emerald-500/[0.08]'
+              : 'border-white/8 bg-[#0D1018]'
+          }">
             <div class="min-w-0 flex flex-wrap items-center gap-x-2 gap-y-1">
               <span class="text-[11px] font-medium text-[#7F89A1] whitespace-nowrap">License key</span>
               ${
                 lic.license_key
                   ? `<code data-license-key-code="${escapeHtml(lic.id)}" class="font-mono text-xs font-semibold text-emerald-200 break-all select-all">${escapeHtml(lic.license_key)}</code>`
-                  : `<span class="text-xs text-[#7E879E]">Created before key storage (old hash cannot be recovered)</span>`
+                  : `<span class="text-xs text-[#7E879E]">Old hash cannot be recovered — regenerate to issue a new key with time left intact</span>`
+              }
+              ${
+                isJustRegenerated
+                  ? `<span data-just-regenerated="${escapeHtml(lic.id)}" class="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-200 whitespace-nowrap">Regenerated · ${escapeHtml(timeRemaining)}</span>`
+                  : ''
               }
             </div>
-            ${
-              lic.license_key
-                ? `
-                  <div class="flex items-center gap-1.5 shrink-0">
+            <div class="flex flex-wrap items-center gap-1.5 shrink-0">
+              ${
+                lic.license_key
+                  ? `
                     <button
                       type="button"
                       data-copy-license-key="${escapeHtml(lic.id)}"
@@ -573,13 +630,81 @@ function renderLicenseRow(props: DashboardViewProps, lic: CustomerLicense): stri
                       aria-label="Copy customer message for ${escapeHtml(lic.label || lic.id)}"
                       class="min-h-[32px] inline-flex items-center justify-center rounded-md border border-white/10 bg-white/[0.03] px-2.5 py-1 text-[11px] font-medium text-[#CBD2E4] hover:bg-white/[0.08] hover:text-white cursor-pointer whitespace-nowrap"
                     >
-                      Copy message
+                      ${isJustRegenerated ? 'Copy recovery msg' : 'Copy message'}
                     </button>
-                  </div>
-                `
-                : ''
-            }
+                  `
+                  : ''
+              }
+              <button
+                type="button"
+                data-regenerate-prompt="${escapeHtml(lic.id)}"
+                aria-expanded="${isConfirmingRegen ? 'true' : 'false'}"
+                aria-label="Regenerate license key for ${escapeHtml(lic.label || lic.id)}"
+                ${isRegenerating ? 'disabled' : ''}
+                class="min-h-[32px] inline-flex items-center justify-center rounded-md border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-[11px] font-medium text-amber-200 hover:bg-amber-500/20 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+              >
+                ${isRegenerating ? 'Regenerating…' : 'Regenerate key'}
+              </button>
+            </div>
           </div>
+
+          ${
+            isConfirmingRegen
+              ? `
+                <div
+                  data-regenerate-confirm-bar="${escapeHtml(lic.id)}"
+                  class="mt-2 rounded-lg border border-amber-500/35 bg-amber-500/[0.08] px-3.5 py-3 space-y-2.5"
+                >
+                  <div class="flex flex-wrap items-start justify-between gap-2.5">
+                    <p class="text-xs text-amber-100 leading-relaxed max-w-2xl">
+                      Regenerate lost/old key for <strong class="text-white">${escapeHtml(lic.label || lic.id)}</strong>?
+                      Issues a fresh <span class="font-mono">CD-</span> key with all prior license details preserved and invalidates the old key immediately.
+                    </p>
+                    <div class="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        data-confirm-regenerate="${escapeHtml(lic.id)}"
+                        ${isRegenerating ? 'disabled' : ''}
+                        class="min-h-[32px] inline-flex items-center justify-center rounded-md bg-amber-400 px-3 py-1 text-xs font-semibold text-[#161106] hover:bg-amber-300 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                      >
+                        ${isRegenerating ? 'Regenerating…' : 'Confirm regenerate'}
+                      </button>
+                      <button
+                        type="button"
+                        data-cancel-regenerate
+                        class="min-h-[32px] inline-flex items-center justify-center rounded-md border border-white/12 px-2.5 py-1 text-xs font-medium text-[#CBD2E4] hover:bg-white/8 cursor-pointer whitespace-nowrap"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                  <div class="flex flex-wrap gap-x-4 gap-y-1 border-t border-amber-400/20 pt-2 text-[11px] text-amber-100/85 tabular-nums">
+                    <span>Time remaining: <strong class="text-emerald-200">${escapeHtml(timeRemaining)}</strong></span>
+                    <span>Expires: <strong class="text-white">${escapeHtml(expiresLabel)}</strong></span>
+                    <span>Devices: <strong class="text-white">${licDevices.length} / ${lic.max_devices}</strong></span>
+                    <span>Duration: <strong class="text-white">${escapeHtml(formatDurationDays(lic.days))}</strong></span>
+                    <span>Status: <strong class="text-white">${statusLabel}</strong></span>
+                    <span>Points: <strong class="text-emerald-200">0 pts charged</strong></span>
+                  </div>
+                  ${
+                    licDevices.length > 0
+                      ? `
+                        <label class="inline-flex items-center gap-2 text-xs text-amber-50 cursor-pointer pt-0.5">
+                          <input
+                            type="checkbox"
+                            data-regenerate-clear-devices="${escapeHtml(lic.id)}"
+                            ${props.confirmRegenerateClearDevices ? 'checked' : ''}
+                            class="h-3.5 w-3.5 accent-amber-400 rounded"
+                          />
+                          <span>Also clear ${licDevices.length} registered ${licDevices.length === 1 ? 'PC' : 'PCs'} (check only if customer replaced/formatted their PC)</span>
+                        </label>
+                      `
+                      : ''
+                  }
+                </div>
+              `
+              : ''
+          }
         </div>
 
         <div class="flex items-center gap-2 shrink-0">
@@ -675,6 +800,24 @@ function renderLicenseRow(props: DashboardViewProps, lic: CustomerLicense): stri
                   </button>
                 </div>
               </form>
+
+              <div class="border-t border-white/7 pt-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <div>
+                  <h4 class="text-xs font-semibold text-white">Lost key recovery</h4>
+                  <p class="mt-0.5 text-xs text-[#8C96AD]">
+                    Issue a replacement <span class="font-mono">CD-</span> key while keeping ${escapeHtml(timeRemaining)}, ${licDevices.length}/${lic.max_devices} devices, ${escapeHtml(formatDurationDays(lic.days))}, and saved preferences intact (0 pts charged).
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  data-regenerate-prompt="${escapeHtml(lic.id)}"
+                  aria-label="Open lost key recovery for ${escapeHtml(lic.label || lic.id)}"
+                  ${isRegenerating ? 'disabled' : ''}
+                  class="min-h-[36px] shrink-0 self-start sm:self-center inline-flex items-center justify-center rounded-lg border border-amber-500/35 bg-amber-500/12 px-3 py-1.5 text-xs font-semibold text-amber-200 hover:bg-amber-500/22 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                >
+                  ${isRegenerating ? 'Regenerating…' : 'Regenerate lost key'}
+                </button>
+              </div>
 
               <div class="border-t border-white/7 pt-4">
                 <h4 class="text-xs font-semibold uppercase tracking-wider text-[#8C96AD]">

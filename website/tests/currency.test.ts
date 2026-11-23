@@ -11,6 +11,12 @@ import {
   rebaseRates,
   sanitizeSafeHref,
 } from '../src/currency';
+import {
+  DEFAULT_LICENSE_API_ORIGIN,
+  DEFAULT_RESELLER_URL,
+  resolveResellerPortalHref,
+  resolveSiteApiOrigin,
+} from '../src/domains';
 
 test('countryToCurrency maps major IP countries accurately and falls back cleanly', () => {
   assert.equal(countryToCurrency('PH'), 'PHP');
@@ -101,3 +107,46 @@ test('normalizeReferralConfig handles synced values, disabled state, and out-of-
     }
   );
 });
+
+test('resolveResellerPortalHref and resolveSiteApiOrigin handle custom domains, overrides, and defaults cleanly', () => {
+  assert.equal(resolveResellerPortalHref({ hostname: 'localhost' }), '/reseller/');
+  assert.equal(resolveResellerPortalHref({ hostname: '127.0.0.1' }), '/reseller/');
+  assert.equal(resolveResellerPortalHref({ hostname: 'preview.run.app' }), '/reseller/');
+  assert.equal(
+    resolveResellerPortalHref({ hostname: 'clip-downloader.digital-world-9896a4.workers.dev' }),
+    DEFAULT_RESELLER_URL
+  );
+  assert.equal(
+    resolveResellerPortalHref({ hostname: 'clipdownloader.app' }),
+    'https://reseller.clipdownloader.app'
+  );
+  assert.equal(
+    resolveResellerPortalHref({ hostname: 'www.clipdownloader.app' }),
+    'https://reseller.clipdownloader.app'
+  );
+  assert.equal(
+    resolveResellerPortalHref({
+      hostname: 'clipdownloader.app',
+      configuredUrl: 'https://partners.clipdownloader.app/',
+    }),
+    'https://partners.clipdownloader.app'
+  );
+
+  assert.equal(resolveSiteApiOrigin({}), DEFAULT_LICENSE_API_ORIGIN);
+  assert.equal(
+    resolveSiteApiOrigin({ configuredApiBase: 'https://admin.clipdownloader.app/api' }),
+    'https://admin.clipdownloader.app'
+  );
+  assert.equal(
+    resolveSiteApiOrigin({
+      search: '?api=http://127.0.0.1:8787',
+      configuredApiBase: 'https://admin.clipdownloader.app',
+    }),
+    'http://127.0.0.1:8787'
+  );
+  assert.equal(
+    resolveSiteApiOrigin({ search: '?api=https://evil.example' }),
+    DEFAULT_LICENSE_API_ORIGIN
+  );
+});
+

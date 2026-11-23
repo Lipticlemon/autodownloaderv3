@@ -463,6 +463,29 @@ export function formatDurationDays(days: number): string {
   return days === 1 ? '1 day' : `${days} days`;
 }
 
+export function formatTimeRemaining(
+  license: Pick<CustomerLicense, 'days' | 'activated_at' | 'expires_at'>,
+  nowMs = Date.now()
+): string {
+  const days = Number(license.days || 0);
+  if (days === 0) return 'Lifetime';
+  if (!license.activated_at && !license.expires_at) {
+    return `${days === 1 ? '1 day' : `${days} days`} left (starts on activation)`;
+  }
+  if (!license.expires_at) return 'Lifetime';
+  const expMs = Date.parse(license.expires_at);
+  if (Number.isNaN(expMs)) return '—';
+  const diffMs = expMs - nowMs;
+  if (diffMs <= 0) return 'Expired';
+  const totalMins = Math.ceil(diffMs / 60000);
+  const d = Math.floor(totalMins / 1440);
+  const h = Math.floor((totalMins % 1440) / 60);
+  const m = totalMins % 60;
+  if (d >= 1) return h > 0 ? `${d}d ${h}h left` : `${d}d left`;
+  if (h >= 1) return m > 0 ? `${h}h ${m}m left` : `${h}h left`;
+  return totalMins <= 1 ? '< 1m left' : `${totalMins}m left`;
+}
+
 export function escapeHtml(raw: string): string {
   return String(raw)
     .replace(/&/g, '&amp;')
@@ -510,6 +533,21 @@ export interface DemoStore {
     pointsCharged: number;
     pointsCost: number;
     reseller: ResellerProfile;
+  };
+  regenerateLicenseKey(
+    id: string,
+    options?: { clearDevices?: boolean }
+  ): {
+    id: string;
+    key: string;
+    label: string;
+    days: number;
+    maxDevices: number;
+    enabled: boolean;
+    activatedAt: string | null;
+    expiresAt: string | null;
+    deviceCount: number;
+    devicesCleared: boolean;
   };
   removeDevice(id: string, deviceId: string): void;
   resolveReset(requestId: string, decision: 'approved' | 'declined', note: string): void;
@@ -775,6 +813,32 @@ export function createDemoStore(nowMs = Date.now()): DemoStore {
       }
       return { pointsCharged: upgradeDelta, pointsCost: nextPointsCost, reseller: { ...reseller } };
     },
+    regenerateLicenseKey(id, options) {
+      const lic = licenses.find((item) => item.id === id);
+      if (!lic) throw new Error('Customer license not found.');
+      let nextKey = generateDemoCustomerKey(200 + seq++);
+      while (nextKey === lic.license_key) {
+        nextKey = generateDemoCustomerKey(200 + seq++);
+      }
+      lic.license_key = nextKey;
+      const clearDevices = options?.clearDevices === true;
+      if (clearDevices) {
+        devices = devices.filter((d) => d.license_id !== id);
+      }
+      const deviceCount = devices.filter((d) => d.license_id === id).length;
+      return {
+        id: lic.id,
+        key: nextKey,
+        label: lic.label,
+        days: lic.days,
+        maxDevices: lic.max_devices,
+        enabled: !!lic.enabled,
+        activatedAt: lic.activated_at,
+        expiresAt: lic.expires_at,
+        deviceCount,
+        devicesCleared: clearDevices,
+      };
+    },
     removeDevice(id, deviceId) {
       devices = devices.filter((d) => !(d.license_id === id && d.device_id === deviceId));
     },
@@ -792,3 +856,135 @@ export function createDemoStore(nowMs = Date.now()): DemoStore {
     },
   };
 }
+
+export const DEFAULT_MAIN_SITE_URL = 'https://clip-downloader.digital-world-9896a4.workers.dev';
+export const DEFAULT_LICENSE_API_BASE = 'https://autodownloader-license.digital-world-9896a4.workers.dev';
+
+function normalizeConfiguredUrl(raw?: string | null): string | null {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return trimmed.replace(/\/+$/, '');
+    }
+  } catch {
+    // Ignore malformed URL
+  }
+  return null;
+}
+
+function normalizeConfiguredOrigin(raw?: string | null): string | null {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return parsed.origin;
+    }
+  } catch {
+    // Ignore malformed URL
+  }
+  return null;
+}
+
+/**
+ * Resolves the main Clip Downloader website link from explicit VITE_MAIN_SITE_URL,
+ * local preview, workers.dev, or sibling custom domain (reseller.domain.com -> https://domain.com).
+ */
+export function resolveMainSiteUrl(options: {
+  hostname: string;
+  pathname?: string;
+  configuredUrl?: string | null;
+}): string {
+  const explicit = normalizeConfiguredUrl(options.configuredUrl);
+  if (explicit) return explicit;
+
+  const host = (options.hostname || '').trim().toLowerCase();
+  const path = options.pathname || '';
+  if (host === 'localhost' || host === '127.0.0.1' || path.startsWith('/reseller')) {
+    return '/';
+  }
+  if (!host || host.endsWith('.workers.dev') || host.endsWith('.run.app')) {
+    return DEFAULT_MAIN_SITE_URL;
+  }
+  if (host.startsWith('reseller.') && host.length > 'reseller.'.length) {
+    return `https://${host.slice('reseller.'.length)}`;
+  }
+  if (host.startsWith('partners.') && host.length > 'partners.'.length) {
+    return `https://${host.slice('partners.'.length)}`;
+  }
+  return DEFAULT_MAIN_SITE_URL;
+}
+
+/**
+ * Resolves the licensing API origin for the Reseller Portal.
+ * Prefers VITE_LICENSE_API_BASE, auto-detects https://admin.<domain> when served on
+ * reseller.<domain> or partners.<domain>, and falls back to the production licensing worker.
+ */
+export function resolveResellerApiBase(options: {
+  hostname: string;
+  configuredApiBase?: string | null;
+}): string {
+  const explicit = normalizeConfiguredOrigin(options.configuredApiBase);
+  if (explicit) return explicit;
+
+  const host = (options.hostname || '').trim().toLowerCase();
+  if (
+    !host ||
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    host.endsWith('.workers.dev') ||
+    host.endsWith('.run.app')
+  ) {
+    return DEFAULT_LICENSE_API_BASE;
+  }
+  if (host.startsWith('reseller.') && host.length > 'reseller.'.length) {
+    return `https://admin.${host.slice('reseller.'.length)}`;
+  }
+  if (host.startsWith('partners.') && host.length > 'partners.'.length) {
+    return `https://admin.${host.slice('partners.'.length)}`;
+  }
+  return DEFAULT_LICENSE_API_BASE;
+}
+
+export function buildCustomerKeyMessage(
+  input: {
+    brandName: string;
+    key: string;
+    days: number;
+    maxDevices: number;
+    activatedAt?: string | null;
+    expiresAt?: string | null;
+    downloadUrl?: string;
+    isRegenerated?: boolean;
+    devicesCleared?: boolean;
+  },
+  nowMs = Date.now()
+): string {
+  const remaining = formatTimeRemaining(
+    {
+      days: input.days,
+      activated_at: input.activatedAt ?? null,
+      expires_at: input.expiresAt ?? null,
+    },
+    nowMs
+  );
+  const expiresSuffix = input.expiresAt ? ` (expires ${formatDateShort(input.expiresAt, '')})` : '';
+  const safeDownload = input.downloadUrl ? sanitizeExternalUrl(input.downloadUrl, '') : '';
+  const lines = [
+    input.isRegenerated
+      ? `Here is your replacement ${input.brandName} license key (your previous key has been deactivated):`
+      : `Thank you for ordering ${input.brandName}!`,
+    `License Key: ${input.key}`,
+    `Plan: ${formatDurationDays(input.days)} · ${input.maxDevices} ${input.maxDevices === 1 ? 'device' : 'devices'}`,
+    input.isRegenerated || input.activatedAt
+      ? `Time Remaining: ${remaining}${expiresSuffix}`
+      : '',
+    input.devicesCleared ? 'Device Slots: Cleared and ready to activate on your PC' : '',
+    safeDownload ? `Windows Installer: ${safeDownload}` : '',
+  ];
+  return lines.filter(Boolean).join('\n');
+}
+
+

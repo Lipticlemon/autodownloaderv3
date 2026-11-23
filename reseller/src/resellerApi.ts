@@ -2,6 +2,7 @@ import {
   createDemoStore,
   normalizePointsConfig,
   parseSavedResellerSession,
+  resolveResellerApiBase,
   SAVED_RESELLER_SESSION_KEY,
   serializeSavedResellerSession,
   type CustomerKeyDraft,
@@ -13,11 +14,10 @@ import {
   type SiteMeta,
 } from './resellerLogic';
 
-const DEFAULT_API_BASE = 'https://autodownloader-license.digital-world-9896a4.workers.dev';
-
 function resolveApiBase(): string {
   const configured = (import.meta.env.VITE_LICENSE_API_BASE as string | undefined)?.trim();
-  return (configured || DEFAULT_API_BASE).replace(/\/+$/, '');
+  const hostname = typeof window !== 'undefined' ? window.location.hostname : '';
+  return resolveResellerApiBase({ hostname, configuredApiBase: configured });
 }
 
 let memoryToken = '';
@@ -248,6 +248,28 @@ export async function editCustomerLicense(input: {
     pointsCost: typeof res.pointsCost === 'number' ? res.pointsCost : 0,
     reseller: res.reseller,
   };
+}
+
+export async function regenerateCustomerLicenseKey(
+  id: string,
+  options?: { clearDevices?: boolean }
+): Promise<{
+  id: string;
+  key: string;
+  label: string;
+  days: number;
+  maxDevices: number;
+  enabled?: boolean;
+  activatedAt: string | null;
+  expiresAt: string | null;
+  deviceCount?: number;
+  devicesCleared?: boolean;
+}> {
+  const clearDevices = options?.clearDevices === true;
+  if (demoStore) {
+    return demoStore.regenerateLicenseKey(id, { clearDevices });
+  }
+  return apiPost('/api/reseller/regenerate-key', { id, clearDevices });
 }
 
 export async function removeCustomerDevice(id: string, deviceId: string): Promise<void> {

@@ -27,6 +27,9 @@ jobs:
           node-version: '22'
 
       - name: Install dependencies and build reseller portal
+        env:
+          VITE_MAIN_SITE_URL: ${{ vars.MAIN_SITE_URL }}
+          VITE_LICENSE_API_BASE: ${{ vars.LICENSE_API_URL }}
         run: |
           npm install
           npx --yes tsx --test reseller/tests/resellerLogic.test.ts

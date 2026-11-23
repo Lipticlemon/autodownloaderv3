@@ -2,6 +2,7 @@
 const $ = id => document.getElementById(id);
 let currentLicenses=[], currentDevices=[], currentResets=[], currentResellers=[], currentPointsConfig=null, currentSite=null, currentReferral=null, currentReferralSummary=null, supportedCurrencies=['USD','EUR','GBP','PHP','JPY','INR','AUD','CAD','SGD'], activeAdminTab='licenses', newKey='', newResellerKey='', flashTimer, savingAll=false, savingSite=false, savingReferrals=false, savingPoints=false, siteDirty=false, referralDirty=false;
 const drafts = new Map(), expandedIds = new Set(), expandedResellerIds = new Set();
+let pendingRegenLicenseId = null, pendingRegenClearDevices = false, pendingRegenResellerId = null, lastRegenLicenseId = null, lastRegenResellerId = null, newKeyMessage = '', newResellerMessage = '';
 function node(tag,text,cls){const x=document.createElement(tag);if(text!==undefined)x.textContent=text;if(cls)x.className=cls;return x}
 async function copyText(text,label){try{await navigator.clipboard.writeText(text);announce(label+' copied.')}catch{const a=document.createElement('textarea');a.value=text;a.setAttribute('readonly','');a.style.position='fixed';a.style.opacity='0';document.body.appendChild(a);a.select();const ok=document.execCommand('copy');a.remove();announce(ok?label+' copied.':'Select the key and copy it manually.',!ok)}}
 function announce(message,isError){const box=$('feedback');clearTimeout(flashTimer);box.textContent=message;box.classList.toggle('error',!!isError);box.hidden=false;flashTimer=setTimeout(()=>box.hidden=true,7000)}
@@ -70,6 +71,54 @@ function updateSaveBar(){
   }
 }
 function dateTime(value,fallback){if(!value)return fallback;const d=new Date(value);return isNaN(d.getTime())?value:d.toLocaleString(undefined,{year:'numeric',month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})}
+function formatRemainingMs(expiresAt){
+  if(!expiresAt)return 'Lifetime';
+  const ms=Date.parse(expiresAt)-Date.now();
+  if(isNaN(ms))return '—';
+  if(ms<=0)return 'Expired';
+  const totalMins=Math.ceil(ms/60000);
+  const d=Math.floor(totalMins/1440), h=Math.floor((totalMins%1440)/60), m=totalMins%60;
+  if(d>=1)return h>0?d+'d '+h+'h left':d+'d left';
+  if(h>=1)return m>0?h+'h '+m+'m left':h+'h left';
+  return totalMins<=1?'< 1m left':totalMins+'m left';
+}
+function formatLicenseRemaining(lic){
+  const days=Number(lic.days||0);
+  if(days===0)return 'Lifetime';
+  if(!lic.activated_at&&!lic.expires_at)return days+(days===1?' day':' days')+' (not activated)';
+  return formatRemainingMs(lic.expires_at);
+}
+function formatResellerRemaining(rsl){
+  if(!rsl.expiresAt)return 'Lifetime';
+  return formatRemainingMs(rsl.expiresAt);
+}
+function buildCustomerKeyMessage(info){
+  const brand=(currentSite&&currentSite.brandName)||'Clip Downloader';
+  const dl=(currentSite&&currentSite.downloadUrl)||'';
+  const rem=formatLicenseRemaining({days:info.days,activated_at:info.activatedAt,expires_at:info.expiresAt});
+  const dur=Number(info.days||0)===0?'Lifetime':info.days+(Number(info.days)===1?' day':' days');
+  const maxD=Number(info.maxDevices||1);
+  const lines=[
+    info.isRegenerated?'Here is your replacement '+brand+' license key (your previous key has been deactivated):':'Your '+brand+' license key:',
+    'License Key: '+info.key,
+    'Plan: '+dur+' · '+maxD+(maxD===1?' Windows PC':' Windows PCs'),
+    'Time Remaining: '+rem+(info.expiresAt?' (expires '+date(info.expiresAt,'')+')':''),
+  ];
+  if(info.devicesCleared)lines.push('Device Slots: Cleared and ready to activate on your PC');
+  if(dl)lines.push('Windows Installer: '+dl);
+  return lines.join('\n');
+}
+function buildResellerKeyMessage(info){
+  const brand=(currentSite&&currentSite.brandName)||'Clip Downloader';
+  const rem=formatResellerRemaining({expiresAt:info.expiresAt});
+  const lines=[
+    info.isRegenerated?'Here is your replacement '+brand+' Reseller Portal key (your previous RS- key has been deactivated):':'Your '+brand+' Reseller Portal access key:',
+    'Reseller Key: '+info.key,
+    'Points Remaining: '+Number(info.pointsRemaining||0)+' pts',
+    'Access Remaining: '+rem+(info.expiresAt?' (expires '+date(info.expiresAt,'')+')':''),
+  ];
+  return lines.join('\n');
+}
 function renderResetRequests(){
   const list=$('reset-list'), badge=$('pending-resets-badge'), stat=$('stat-resets');
   if(!list)return;
@@ -133,17 +182,71 @@ function render(){
     info.append(heading,node('p',subParts.join(' · '),'license-subtitle'));
     const details=node('div',undefined,'license-details');const isOpen=expandedIds.has(license.id);details.hidden=!isOpen;
     const editButton=button(isOpen?'Close':'Manage','secondary',()=>{details.hidden=!details.hidden;if(details.hidden)expandedIds.delete(license.id);else expandedIds.add(license.id);editButton.textContent=details.hidden?'Manage':'Close';editButton.setAttribute('aria-expanded',String(!details.hidden))});editButton.setAttribute('aria-expanded',String(isOpen));header.append(info,editButton);article.append(header);
-    const keyRow=node('div',undefined,'saved-key-row'), keyWrap=node('div');
+    const remainingLabel=formatLicenseRemaining(license);
+    const expiresLabel=date(license.expires_at,license.days?'On first activation':'Never');
+    const durationLabel=license.days?license.days+' days':'Unlimited';
+    const isJustRegen=lastRegenLicenseId===license.id;
+    const keyRow=node('div',undefined,isJustRegen?'saved-key-row just-regenerated':'saved-key-row'), keyWrap=node('div'), keyActions=node('div',undefined,'saved-key-actions');
     keyWrap.append(node('span','License key','saved-key-label'));
     if(license.license_key){
       keyWrap.append(node('code',license.license_key,'saved-key-code'));
-      keyRow.append(keyWrap,button('Copy key','secondary',()=>copyText(license.license_key,'License key')));
+      if(isJustRegen)keyWrap.append(node('span','Regenerated · '+remainingLabel,'regen-badge'));
+      keyActions.append(button('Copy key','secondary',()=>copyText(license.license_key,'License key')));
+      keyActions.append(button('Copy message','secondary',()=>copyText(buildCustomerKeyMessage({key:license.license_key,label:license.label,days:license.days,maxDevices:license.max_devices,activatedAt:license.activated_at,expiresAt:license.expires_at,isRegenerated:isJustRegen}),'Customer message')));
     }else{
-      keyWrap.append(node('span','Created before key vault (old hash cannot be recovered)','saved-key-empty'));
-      keyRow.append(keyWrap);
+      keyWrap.append(node('span','Old hash cannot be recovered — regenerate to issue a new key with time remaining intact','saved-key-empty'));
     }
+    const regenBtn=button('Regenerate key','secondary',()=>{
+      if(pendingRegenLicenseId===license.id){pendingRegenLicenseId=null;pendingRegenClearDevices=false}
+      else{pendingRegenLicenseId=license.id;pendingRegenClearDevices=false}
+      render();
+    });
+    keyActions.append(regenBtn);
+    keyRow.append(keyWrap,keyActions);
     article.append(keyRow);
-    const stats=node('div',undefined,'license-stats');for(const pair of [['Devices',activated.length+' / '+license.max_devices],['Duration',license.days?license.days+' days':'Unlimited'],['Expires',date(license.expires_at,license.days?'On first activation':'Never')]]){const x=node('span');x.append(document.createTextNode(pair[0]+' '),node('strong',pair[1]));stats.append(x)}article.append(stats);
+    if(pendingRegenLicenseId===license.id){
+      const confirmBox=node('div',undefined,'regen-confirm');
+      const topRow=node('div',undefined,'regen-confirm-top');
+      const msg=node('span');
+      msg.append(document.createTextNode('Regenerate lost/old key for '),node('strong',license.label||license.id),document.createTextNode('? Issues a fresh CD- key with all prior license details preserved and invalidates the old key immediately.'));
+      const confirmActions=node('div',undefined,'regen-confirm-actions');
+      const doRegen=button('Confirm regenerate','danger',async()=>{
+        doRegen.disabled=true;
+        try{
+          const clearDevices=activated.length>0&&pendingRegenClearDevices;
+          const res=await call('regenerate-key',{id:license.id,clearDevices});
+          pendingRegenLicenseId=null;
+          pendingRegenClearDevices=false;
+          lastRegenLicenseId=license.id;
+          newKey=res.key;
+          const preservedRem=formatLicenseRemaining({days:res.days,activated_at:res.activatedAt,expires_at:res.expiresAt});
+          newKeyMessage=buildCustomerKeyMessage({key:res.key,label:res.label,days:res.days,maxDevices:res.maxDevices,activatedAt:res.activatedAt,expiresAt:res.expiresAt,isRegenerated:true,devicesCleared:!!res.devicesCleared});
+          if($('newkey-title'))$('newkey-title').textContent='Regenerated license key · '+(license.label||license.id);
+          if($('newkey-desc'))$('newkey-desc').textContent='Old key invalidated · Preserved '+preservedRem+' · '+(res.devicesCleared?'Registered devices cleared (0 / '+res.maxDevices+')':'Devices kept ('+res.deviceCount+' / '+res.maxDevices+')')+' · Saved preferences intact.';
+          $('newkey').textContent=newKey;
+          $('newkey-panel').hidden=false;
+          await refresh();
+          announce('New license key generated · Preserved '+preservedRem+(res.devicesCleared?' (devices cleared).':'.'));
+        }catch(e){announce(e.message,true);doRegen.disabled=false}
+      });
+      const cancelRegen=button('Cancel','secondary',()=>{pendingRegenLicenseId=null;pendingRegenClearDevices=false;render()});
+      confirmActions.append(doRegen,cancelRegen);
+      topRow.append(msg,confirmActions);
+      const detailsBar=node('div',undefined,'regen-details');
+      for(const pair of [['Time remaining',remainingLabel],['Expires',expiresLabel],['Devices',activated.length+' / '+license.max_devices],['Duration',durationLabel],['Status',status[0]],['App settings','Preserved']]){
+        const item=node('span');item.append(document.createTextNode(pair[0]+': '),node('strong',pair[1]));detailsBar.append(item);
+      }
+      confirmBox.append(topRow,detailsBar);
+      if(activated.length>0){
+        const optLabel=node('label',undefined,'regen-option');
+        const optCheck=document.createElement('input');optCheck.type='checkbox';optCheck.checked=pendingRegenClearDevices;
+        optCheck.addEventListener('change',()=>{pendingRegenClearDevices=optCheck.checked});
+        optLabel.append(optCheck,document.createTextNode('Also clear '+activated.length+' registered '+(activated.length===1?'device':'devices')+' (check this only if the user replaced/formatted their PC)'));
+        confirmBox.append(optLabel);
+      }
+      article.append(confirmBox);
+    }
+    const stats=node('div',undefined,'license-stats');for(const pair of [['Time remaining',remainingLabel],['Devices',activated.length+' / '+license.max_devices],['Duration',durationLabel],['Expires',expiresLabel]]){const x=node('span');x.append(document.createTextNode(pair[0]+' '),node('strong',pair[1]));stats.append(x)}article.append(stats);
     const grid=node('div',undefined,'edit-grid');
     const max=document.createElement('input');max.type='number';max.min='1';max.max='10000';max.value=savedDraft?savedDraft.maxDevices:String(license.max_devices);max.required=true;
     const days=document.createElement('input');days.type='number';days.min='0';days.max='36500';days.value=savedDraft?savedDraft.days:String(license.days);days.required=true;
@@ -159,6 +262,15 @@ function render(){
     };
     max.addEventListener('input',syncDraft);days.addEventListener('input',syncDraft);reason.addEventListener('input',syncDraft);enabled.addEventListener('change',syncDraft);
     grid.append(field('Device limit',max),field('Duration in days · 0 is unlimited',days),field('Message when disabled',reason,'reason'),field('License enabled',enabled,'switch-label'));details.append(grid);
+    const recoveryBox=node('div',undefined,'recovery-box'), recoveryCopy=node('div');
+    recoveryCopy.append(node('h4','Lost key recovery'),node('p','Generate a replacement CD- key while keeping prior license details intact: '+remainingLabel+', '+activated.length+'/'+license.max_devices+' devices, '+durationLabel+', and synced app preferences.'));
+    const manageRegenBtn=button('Regenerate key','secondary',()=>{
+      pendingRegenLicenseId=license.id;
+      pendingRegenClearDevices=false;
+      render();
+    });
+    recoveryBox.append(recoveryCopy,manageRegenBtn);
+    details.append(recoveryBox);
     details.append(node('h4','Registered devices','devices-title'));
     if(!activated.length)details.append(node('p','No devices have activated this key.','license-subtitle'));
     for(const d of activated){const row=node('div',undefined,'device'),data=node('div');data.append(node('strong','Device '+d.device_id),node('p','Last IP: '+(d.last_ip||'Unavailable')+' · Last seen: '+date(d.last_seen,'Unknown')));const remove=button('Remove device','danger',async()=>{if(!confirm('Remove this device? It will need an available slot to activate again.'))return;remove.disabled=true;try{await call('remove-device',{id:license.id,deviceId:d.device_id});await refresh();announce('Device removed.')}catch(e){announce(e.message,true)}finally{remove.disabled=false}});row.append(data,remove);details.append(row)}article.append(details);list.append(article)
@@ -225,19 +337,60 @@ function renderResellers(){
     toggleBtn.setAttribute('aria-expanded',String(isOpen));
     header.append(info,toggleBtn);
     article.append(header);
-    const rslKeyRow=node('div',undefined,'saved-key-row reseller-saved-key'), rslKeyWrap=node('div');
+    const rslRemaining=formatResellerRemaining(rsl);
+    const policyLabel=(rsl.allowLifetime?'Up to '+rsl.maxDaysPerKey+'d + Lifetime':'Up to '+rsl.maxDaysPerKey+'d')+' · '+rsl.maxDevicesPerKey+' devices max';
+    const isJustRegenRsl=lastRegenResellerId===rsl.id;
+    const rslKeyRow=node('div',undefined,isJustRegenRsl?'saved-key-row reseller-saved-key just-regenerated':'saved-key-row reseller-saved-key'), rslKeyWrap=node('div'), rslKeyActions=node('div',undefined,'saved-key-actions');
     rslKeyWrap.append(node('span','Reseller key','saved-key-label'));
     if(rsl.licenseKey){
       rslKeyWrap.append(node('code',rsl.licenseKey,'saved-key-code'));
-      rslKeyRow.append(rslKeyWrap,button('Copy RS- key','secondary',()=>copyText(rsl.licenseKey,'Reseller key')));
+      if(isJustRegenRsl)rslKeyWrap.append(node('span','Regenerated · '+rslRemaining,'regen-badge'));
+      rslKeyActions.append(button('Copy RS- key','secondary',()=>copyText(rsl.licenseKey,'Reseller key')));
+      rslKeyActions.append(button('Copy message','secondary',()=>copyText(buildResellerKeyMessage({key:rsl.licenseKey,name:rsl.name,days:rsl.days,expiresAt:rsl.expiresAt,pointsRemaining:ptsRemaining,isRegenerated:isJustRegenRsl}),'Partner message')));
     }else{
-      rslKeyWrap.append(node('span','Created before key vault — click Manage → Rotate RS- key to save a copyable key','saved-key-empty'));
-      rslKeyRow.append(rslKeyWrap);
+      rslKeyWrap.append(node('span','Old hash cannot be recovered — regenerate to issue a saved RS- key','saved-key-empty'));
     }
+    rslKeyActions.append(button('Regenerate RS- key','secondary',()=>{
+      pendingRegenResellerId=pendingRegenResellerId===rsl.id?null:rsl.id;
+      renderResellers();
+    }));
+    rslKeyRow.append(rslKeyWrap,rslKeyActions);
     article.append(rslKeyRow);
+    if(pendingRegenResellerId===rsl.id){
+      const confirmBox=node('div',undefined,'regen-confirm');
+      const topRow=node('div',undefined,'regen-confirm-top');
+      const msg=node('span');
+      msg.append(document.createTextNode('Regenerate lost/old RS- key for '),node('strong',rsl.name),document.createTextNode('? Keeps all prior reseller settings intact and logs out previous portal sessions immediately.'));
+      const confirmActions=node('div',undefined,'regen-confirm-actions');
+      const doRotate=button('Confirm regenerate','danger',async()=>{
+        doRotate.disabled=true;
+        try{
+          const res=await call('resellers-rotate-key',{id:rsl.id});
+          pendingRegenResellerId=null;
+          lastRegenResellerId=rsl.id;
+          newResellerKey=res.key;
+          const preservedRslRem=formatResellerRemaining({expiresAt:res.expiresAt});
+          newResellerMessage=buildResellerKeyMessage({key:res.key,name:res.name||rsl.name,days:res.days,expiresAt:res.expiresAt,pointsRemaining:res.pointsRemaining??ptsRemaining,isRegenerated:true});
+          if($('new-reseller-key-title'))$('new-reseller-key-title').textContent='Regenerated reseller key · '+rsl.name;
+          if($('new-reseller-key-desc'))$('new-reseller-key-desc').textContent='Old RS- key invalidated · Preserved '+preservedRslRem+' · Points balance unchanged ('+(res.pointsRemaining??ptsRemaining)+' pts) · Key policy unchanged.';
+          $('new-reseller-key').textContent=newResellerKey;
+          $('new-reseller-key-panel').hidden=false;
+          await refresh();
+          announce('New RS- key generated for '+rsl.name+' · Preserved '+preservedRslRem+'.');
+        }catch(e){announce(e.message,true);doRotate.disabled=false}
+      });
+      const cancelRotate=button('Cancel','secondary',()=>{pendingRegenResellerId=null;renderResellers()});
+      confirmActions.append(doRotate,cancelRotate);
+      topRow.append(msg,confirmActions);
+      const detailsBar=node('div',undefined,'regen-details');
+      for(const pair of [['Time remaining',rslRemaining],['Expires',date(rsl.expiresAt,'Never')],['Points left',ptsRemaining+' pts ('+ptsUsed+'/'+ptsTotal+' spent)'],['Policy',policyLabel],['Status',statusText]]){
+        const item=node('span');item.append(document.createTextNode(pair[0]+': '),node('strong',pair[1]));detailsBar.append(item);
+      }
+      confirmBox.append(topRow,detailsBar);
+      article.append(confirmBox);
+    }
     const stats=node('div',undefined,'license-stats');
-    const policyLabel=(rsl.allowLifetime?'Up to '+rsl.maxDaysPerKey+'d + Lifetime':'Up to '+rsl.maxDaysPerKey+'d')+' · '+rsl.maxDevicesPerKey+' devices max';
-    for(const pair of [['Points',ptsRemaining+' pts left ('+ptsUsed+' / '+ptsTotal+' spent)'],['Key policy',policyLabel],['Expires',date(rsl.expiresAt,'Never')]]){
+    for(const pair of [['Time remaining',rslRemaining],['Points',ptsRemaining+' pts left ('+ptsUsed+' / '+ptsTotal+' spent)'],['Key policy',policyLabel],['Expires',date(rsl.expiresAt,'Never')]]){
       const x=node('span');x.append(document.createTextNode(pair[0]+' '),node('strong',pair[1]));stats.append(x);
     }
     article.append(stats);
@@ -271,17 +424,9 @@ function renderResellers(){
         announce('Reseller settings saved.');
       }catch(e){announce(e.message,true)}finally{saveBtn.disabled=false}
     });
-    const rotateBtn=button('Rotate RS- key','danger',async()=>{
-      if(!confirm('Generate a new RS- reseller key for '+rsl.name+'? Their current key and active portal sessions will stop working immediately.'))return;
-      rotateBtn.disabled=true;
-      try{
-        const res=await call('resellers-rotate-key',{id:rsl.id});
-        newResellerKey=res.key;
-        $('new-reseller-key').textContent=newResellerKey;
-        $('new-reseller-key-panel').hidden=false;
-        await refresh();
-        announce('New reseller key generated. Copy and send it to '+rsl.name+'.');
-      }catch(e){announce(e.message,true)}finally{rotateBtn.disabled=false}
+    const rotateBtn=button('Regenerate RS- key','danger',()=>{
+      pendingRegenResellerId=rsl.id;
+      renderResellers();
     });
     actions.append(saveBtn,rotateBtn);
     details.append(grid,actions);
@@ -432,9 +577,10 @@ $('login').addEventListener('submit',async event=>{event.preventDefault();const 
 $('toggle-password').addEventListener('click',()=>{const show=$('token').type==='password';$('token').type=show?'text':'password';$('toggle-password').textContent=show?'Hide':'Show';$('toggle-password').setAttribute('aria-label',show?'Hide password':'Show password');$('toggle-password').setAttribute('aria-pressed',String(show))});
 $('logout').addEventListener('click',async()=>{if((drafts.size||siteDirty||referralDirty)&&!confirm('You have unsaved changes. Sign out and discard them?'))return;try{await call('logout')}catch(e){announce(e.message,true);return}newKey='';newResellerKey='';$('newkey').textContent='';$('newkey-panel').hidden=true;if($('new-reseller-key'))$('new-reseller-key').textContent='';if($('new-reseller-key-panel'))$('new-reseller-key-panel').hidden=true;showLogin();announce('Signed out.')});
 $('new-license').addEventListener('click',()=>{$('create-panel').hidden=false;$('label').focus()});$('cancel-create').addEventListener('click',()=>{$('create-panel').hidden=true});
-$('create').addEventListener('submit',async event=>{event.preventDefault();const submit=$('create-submit');submit.disabled=true;submit.textContent='Generating…';try{const result=await call('create',{label:$('label').value,maxDevices:Number($('max').value),days:Number($('days').value)});newKey=result.key;$('newkey').textContent=newKey;$('newkey-panel').hidden=false;$('create-panel').hidden=true;$('label').value='';try{await refresh()}catch(e){announce('Key created, but the license list could not refresh. Copy your key now.',true);return}announce('Key created and saved on the license card below.')}catch(e){announce(e.message,true)}finally{submit.disabled=false;submit.textContent='Generate key'}});
+$('create').addEventListener('submit',async event=>{event.preventDefault();const submit=$('create-submit');submit.disabled=true;submit.textContent='Generating…';try{const maxDevices=Number($('max').value), days=Number($('days').value), label=$('label').value;const result=await call('create',{label,maxDevices,days});newKey=result.key;lastRegenLicenseId=null;newKeyMessage=buildCustomerKeyMessage({key:result.key,label,days,maxDevices,activatedAt:null,expiresAt:null,isRegenerated:false});if($('newkey-title'))$('newkey-title').textContent='Your new license key';if($('newkey-desc'))$('newkey-desc').textContent='Copy this key now or anytime later from the user’s license card below.';$('newkey').textContent=newKey;$('newkey-panel').hidden=false;$('create-panel').hidden=true;$('label').value='';try{await refresh()}catch(e){announce('Key created, but the license list could not refresh. Copy your key now.',true);return}announce('Key created and saved on the license card below.')}catch(e){announce(e.message,true)}finally{submit.disabled=false;submit.textContent='Generate key'}});
 $('copy-key').addEventListener('click',()=>{if(newKey)copyText(newKey,'License key')});
-$('dismiss-key').addEventListener('click',()=>{newKey='';$('newkey').textContent='';$('newkey-panel').hidden=true});$('search').addEventListener('input',render);$('refresh').addEventListener('click',async()=>{if(drafts.size&&!confirm('Refreshing will discard your unsaved changes. Continue?'))return;const b=$('refresh');b.disabled=true;try{drafts.clear();await refresh();announce('Licenses refreshed.')}catch(e){announce(e.message,true)}finally{b.disabled=false}});
+if($('copy-key-msg'))$('copy-key-msg').addEventListener('click',()=>{if(newKeyMessage||newKey)copyText(newKeyMessage||newKey,'Customer message')});
+$('dismiss-key').addEventListener('click',()=>{newKey='';newKeyMessage='';$('newkey').textContent='';$('newkey-panel').hidden=true});$('search').addEventListener('input',render);$('refresh').addEventListener('click',async()=>{if(drafts.size&&!confirm('Refreshing will discard your unsaved changes. Continue?'))return;const b=$('refresh');b.disabled=true;try{drafts.clear();await refresh();announce('Licenses refreshed.')}catch(e){announce(e.message,true)}finally{b.disabled=false}});
 if($('new-reseller'))$('new-reseller').addEventListener('click',()=>{$('create-reseller-panel').hidden=false;$('rsl-name').focus()});
 if($('cancel-create-reseller'))$('cancel-create-reseller').addEventListener('click',()=>{$('create-reseller-panel').hidden=true});
 if($('create-reseller-form'))$('create-reseller-form').addEventListener('submit',async event=>{
@@ -443,6 +589,10 @@ if($('create-reseller-form'))$('create-reseller-form').addEventListener('submit'
   try{
     const result=await call('resellers-create',{name:$('rsl-name').value,contact:$('rsl-contact').value,pointsTotal:Number($('rsl-credits').value),maxDaysPerKey:Number($('rsl-max-days').value),allowLifetime:$('rsl-allow-lifetime').checked,maxDevicesPerKey:Number($('rsl-max-devices').value),days:Number($('rsl-days').value)});
     newResellerKey=result.key;
+    lastRegenResellerId=null;
+    newResellerMessage=buildResellerKeyMessage({key:result.key,name:result.reseller?.name||$('rsl-name').value,days:result.reseller?.days||0,expiresAt:result.reseller?.expiresAt||null,pointsRemaining:result.reseller?.pointsRemaining??Number($('rsl-credits').value),isRegenerated:false});
+    if($('new-reseller-key-title'))$('new-reseller-key-title').textContent='New reseller access license (RS-)';
+    if($('new-reseller-key-desc'))$('new-reseller-key-desc').textContent='Send this separate reseller key to your partner for the Reseller Portal. It also remains saved on their reseller card below.';
     $('new-reseller-key').textContent=newResellerKey;
     $('new-reseller-key-panel').hidden=false;
     $('create-reseller-panel').hidden=true;
@@ -471,7 +621,8 @@ if($('save-reseller-points'))$('save-reseller-points').addEventListener('click',
   }catch(e){announce(e.message,true)}finally{savingPoints=false;btn.disabled=false;btn.textContent='Save points pricing'}
 });
 if($('copy-reseller-key'))$('copy-reseller-key').addEventListener('click',()=>{if(newResellerKey)copyText(newResellerKey,'Reseller key')});
-if($('dismiss-reseller-key'))$('dismiss-reseller-key').addEventListener('click',()=>{newResellerKey='';$('new-reseller-key').textContent='';$('new-reseller-key-panel').hidden=true});
+if($('copy-reseller-msg'))$('copy-reseller-msg').addEventListener('click',()=>{if(newResellerMessage||newResellerKey)copyText(newResellerMessage||newResellerKey,'Partner message')});
+if($('dismiss-reseller-key'))$('dismiss-reseller-key').addEventListener('click',()=>{newResellerKey='';newResellerMessage='';$('new-reseller-key').textContent='';$('new-reseller-key-panel').hidden=true});
 if($('refresh-resellers'))$('refresh-resellers').addEventListener('click',async()=>{const b=$('refresh-resellers');b.disabled=true;try{await refresh();announce('Resellers refreshed.')}catch(e){announce(e.message,true)}finally{b.disabled=false}});
 if($('tab-licenses'))$('tab-licenses').addEventListener('click',()=>setAdminTab('licenses'));
 if($('tab-resellers'))$('tab-resellers').addEventListener('click',()=>setAdminTab('resellers'));

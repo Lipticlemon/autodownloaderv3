@@ -1,16 +1,22 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildCustomerKeyMessage,
   calculateLicensePoints,
   calculateUpgradeDelta,
   computeDashboardMetrics,
   createDemoStore,
+  DEFAULT_LICENSE_API_BASE,
+  DEFAULT_MAIN_SITE_URL,
   DEFAULT_POINTS_CONFIG,
   escapeHtml,
   filterLicenses,
+  formatTimeRemaining,
   getLicenseStatus,
   isValidResellerSessionToken,
   parseSavedResellerSession,
+  resolveMainSiteUrl,
+  resolveResellerApiBase,
   sanitizeExternalUrl,
   serializeSavedResellerSession,
   validateCustomerLicenseInput,
@@ -267,3 +273,147 @@ test('saved reseller session helpers accept signed session tokens, reject expire
     })
   );
 });
+
+test('formatTimeRemaining and DemoStore.regenerateLicenseKey preserve remaining time and charge 0 points', () => {
+  const fixedNow = Date.parse('2026-06-01T12:00:00.000Z');
+  assert.equal(formatTimeRemaining({ days: 0, activated_at: null, expires_at: null }, fixedNow), 'Lifetime');
+  assert.equal(
+    formatTimeRemaining({ days: 30, activated_at: null, expires_at: null }, fixedNow),
+    '30 days left (starts on activation)'
+  );
+  assert.equal(
+    formatTimeRemaining(
+      {
+        days: 90,
+        activated_at: new Date(fixedNow - 10 * 86400000).toISOString(),
+        expires_at: new Date(fixedNow + (12 * 86400 + 5 * 3600) * 1000).toISOString(),
+      },
+      fixedNow
+    ),
+    '12d 5h left'
+  );
+  assert.equal(
+    formatTimeRemaining(
+      {
+        days: 7,
+        activated_at: new Date(fixedNow - 6 * 86400000).toISOString(),
+        expires_at: new Date(fixedNow + (4 * 3600 + 25 * 60) * 1000).toISOString(),
+      },
+      fixedNow
+    ),
+    '4h 25m left'
+  );
+  assert.equal(
+    formatTimeRemaining(
+      {
+        days: 7,
+        activated_at: new Date(fixedNow - 10 * 86400000).toISOString(),
+        expires_at: new Date(fixedNow - 60000).toISOString(),
+      },
+      fixedNow
+    ),
+    'Expired'
+  );
+
+  const store = createDemoStore(fixedNow);
+  const before = store.getDashboard();
+  const target = before.licenses[0];
+  const regen = store.regenerateLicenseKey(target.id);
+
+  assert.match(regen.key, /^CD-[A-Za-z0-9]{32}$/);
+  assert.notEqual(regen.key, target.license_key);
+  assert.equal(regen.expiresAt, target.expires_at);
+  assert.equal(regen.activatedAt, target.activated_at);
+  assert.equal(regen.days, target.days);
+
+  const after = store.getDashboard();
+  const updated = after.licenses.find((l) => l.id === target.id);
+  assert.ok(updated);
+  assert.equal(updated.license_key, regen.key);
+  assert.equal(updated.expires_at, target.expires_at);
+  assert.equal(regen.deviceCount, before.devices.filter((d) => d.license_id === target.id).length);
+  assert.equal(regen.devicesCleared, false);
+  assert.equal(after.reseller.pointsRemaining, before.reseller.pointsRemaining, 'Regenerate must charge 0 points');
+  assert.equal(
+    after.devices.filter((d) => d.license_id === target.id).length,
+    before.devices.filter((d) => d.license_id === target.id).length,
+    'Regenerate must keep registered devices intact by default'
+  );
+
+  // Optional clearDevices=true clears registered PCs while still preserving exact remaining time and charging 0 pts
+  const regenCleared = store.regenerateLicenseKey(target.id, { clearDevices: true });
+  assert.notEqual(regenCleared.key, regen.key);
+  assert.equal(regenCleared.expiresAt, target.expires_at);
+  assert.equal(regenCleared.deviceCount, 0);
+  assert.equal(regenCleared.devicesCleared, true);
+  assert.equal(
+    store.getDashboard().devices.filter((d) => d.license_id === target.id).length,
+    0,
+    'clearDevices=true must clear registered devices'
+  );
+  assert.equal(store.getDashboard().reseller.pointsRemaining, before.reseller.pointsRemaining);
+
+  const recoveryMsg = buildCustomerKeyMessage(
+    {
+      brandName: 'Clip Downloader',
+      key: regenCleared.key,
+      days: regenCleared.days,
+      maxDevices: regenCleared.maxDevices,
+      activatedAt: regenCleared.activatedAt,
+      expiresAt: regenCleared.expiresAt,
+      isRegenerated: true,
+      devicesCleared: true,
+    },
+    fixedNow
+  );
+  assert.match(recoveryMsg, /replacement Clip Downloader license key/i);
+  assert.ok(recoveryMsg.includes(regenCleared.key));
+  assert.match(recoveryMsg, /Time Remaining:/);
+  assert.match(recoveryMsg, /Device Slots: Cleared/);
+});
+
+test('resolveMainSiteUrl and resolveResellerApiBase handle custom domains, overrides, and defaults cleanly', () => {
+  assert.equal(resolveMainSiteUrl({ hostname: 'localhost', pathname: '/' }), '/');
+  assert.equal(resolveMainSiteUrl({ hostname: 'preview.run.app', pathname: '/reseller/' }), '/');
+  assert.equal(
+    resolveMainSiteUrl({ hostname: 'clip-downloader-reseller.digital-world-9896a4.workers.dev', pathname: '/' }),
+    DEFAULT_MAIN_SITE_URL
+  );
+  assert.equal(
+    resolveMainSiteUrl({ hostname: 'reseller.clipdownloader.app', pathname: '/' }),
+    'https://clipdownloader.app'
+  );
+  assert.equal(
+    resolveMainSiteUrl({ hostname: 'partners.clipdownloader.app', pathname: '/' }),
+    'https://clipdownloader.app'
+  );
+  assert.equal(
+    resolveMainSiteUrl({
+      hostname: 'reseller.clipdownloader.app',
+      configuredUrl: 'https://www.clipdownloader.app/',
+    }),
+    'https://www.clipdownloader.app'
+  );
+
+  assert.equal(resolveResellerApiBase({ hostname: 'localhost' }), DEFAULT_LICENSE_API_BASE);
+  assert.equal(
+    resolveResellerApiBase({ hostname: 'clip-downloader-reseller.digital-world-9896a4.workers.dev' }),
+    DEFAULT_LICENSE_API_BASE
+  );
+  assert.equal(
+    resolveResellerApiBase({ hostname: 'reseller.clipdownloader.app' }),
+    'https://admin.clipdownloader.app'
+  );
+  assert.equal(
+    resolveResellerApiBase({ hostname: 'partners.clipdownloader.com.ph' }),
+    'https://admin.clipdownloader.com.ph'
+  );
+  assert.equal(
+    resolveResellerApiBase({
+      hostname: 'reseller.clipdownloader.app',
+      configuredApiBase: 'https://api.clipdownloader.app/v1',
+    }),
+    'https://api.clipdownloader.app'
+  );
+});
+

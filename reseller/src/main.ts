@@ -8,6 +8,7 @@ import {
   getSavedSessionPreview,
   isDemoMode,
   loginWithResellerKey,
+  regenerateCustomerLicenseKey,
   removeCustomerDevice,
   resolveCustomerReset,
   restoreSavedSession,
@@ -15,8 +16,10 @@ import {
   signOutSession,
 } from './resellerApi';
 import {
-  formatDurationDays,
+  buildCustomerKeyMessage,
   formatPoints,
+  formatTimeRemaining,
+  resolveMainSiteUrl,
   sanitizeExternalUrl,
   validateCustomerLicenseInput,
   validateResellerKeyFormat,
@@ -58,6 +61,10 @@ interface AppState {
   statusFilter: LicenseFilter;
   expandedLicenseIds: Set<string>;
   savingLicenseId: string | null;
+  confirmRegenerateId: string | null;
+  confirmRegenerateClearDevices: boolean;
+  regeneratingLicenseId: string | null;
+  lastRegeneratedId: string | null;
   resolvingResetId: string | null;
   toast: { message: string; isError: boolean } | null;
 }
@@ -88,6 +95,10 @@ const state: AppState = {
   statusFilter: 'all',
   expandedLicenseIds: new Set<string>(),
   savingLicenseId: null,
+  confirmRegenerateId: null,
+  confirmRegenerateClearDevices: false,
+  regeneratingLicenseId: null,
+  lastRegeneratedId: null,
   resolvingResetId: null,
   toast: null,
 };
@@ -96,11 +107,11 @@ let toastTimer: number | null = null;
 let globalListenersBound = false;
 
 function resolveMainSiteHref(): string {
-  const host = window.location.hostname;
-  if (host === 'localhost' || host === '127.0.0.1' || window.location.pathname.startsWith('/reseller')) {
-    return '/';
-  }
-  return 'https://clip-downloader.digital-world-9896a4.workers.dev';
+  return resolveMainSiteUrl({
+    hostname: window.location.hostname,
+    pathname: window.location.pathname,
+    configuredUrl: import.meta.env.VITE_MAIN_SITE_URL as string | undefined,
+  });
 }
 
 function showToast(message: string, isError = false): void {
@@ -504,17 +515,26 @@ function bindDashboardEvents(): void {
 
   document.getElementById('copy-delivery-note')?.addEventListener('click', async () => {
     if (!state.newlyIssued || !state.data) return;
-    const downloadUrl = sanitizeExternalUrl(state.data.site.downloadUrl, '');
-    const msg = [
-      `Thank you for ordering ${state.data.site.brandName}!`,
-      `License Key: ${state.newlyIssued.key}`,
-      `Plan: ${formatDurationDays(state.newlyIssued.days)} · ${state.newlyIssued.maxDevices} ${state.newlyIssued.maxDevices === 1 ? 'device' : 'devices'}`,
-      downloadUrl ? `Windows Installer: ${downloadUrl}` : '',
-    ]
-      .filter(Boolean)
-      .join('\n');
+    const msg = buildCustomerKeyMessage({
+      brandName: state.data.site.brandName,
+      key: state.newlyIssued.key,
+      days: state.newlyIssued.days,
+      maxDevices: state.newlyIssued.maxDevices,
+      activatedAt: state.newlyIssued.activatedAt,
+      expiresAt: state.newlyIssued.expiresAt,
+      downloadUrl: state.data.site.downloadUrl,
+      isRegenerated: state.newlyIssued.kind === 'regenerated',
+      devicesCleared: state.newlyIssued.devicesCleared,
+    });
     const copied = await copyTextToClipboard(msg);
-    showToast(copied ? 'Customer delivery message copied.' : 'Copy failed — copy the key manually.', !copied);
+    showToast(
+      copied
+        ? state.newlyIssued.kind === 'regenerated'
+          ? 'Replacement key recovery message copied.'
+          : 'Customer delivery message copied.'
+        : 'Copy failed — copy the key manually.',
+      !copied
+    );
   });
 
   document.getElementById('dismiss-issued-key')?.addEventListener('click', () => {
@@ -565,20 +585,100 @@ function bindDashboardEvents(): void {
       const id = btn.dataset.copyLicenseMsg;
       const lic = state.data.licenses.find((item) => item.id === id);
       if (!lic?.license_key) return;
-      const downloadUrl = sanitizeExternalUrl(state.data.site.downloadUrl, '');
-      const msg = [
-        `Thank you for ordering ${state.data.site.brandName}!`,
-        `License Key: ${lic.license_key}`,
-        `Plan: ${formatDurationDays(lic.days)} · ${lic.max_devices} ${lic.max_devices === 1 ? 'device' : 'devices'}`,
-        downloadUrl ? `Windows Installer: ${downloadUrl}` : '',
-      ]
-        .filter(Boolean)
-        .join('\n');
+      const msg = buildCustomerKeyMessage({
+        brandName: state.data.site.brandName,
+        key: lic.license_key,
+        days: lic.days,
+        maxDevices: lic.max_devices,
+        activatedAt: lic.activated_at,
+        expiresAt: lic.expires_at,
+        downloadUrl: state.data.site.downloadUrl,
+        isRegenerated: state.lastRegeneratedId === lic.id,
+      });
       const copied = await copyTextToClipboard(msg);
       showToast(
         copied ? `Copied customer message for ${lic.label || 'customer'}.` : 'Copy failed — copy the key manually.',
         !copied
       );
+    });
+  });
+
+  // Regenerate customer license key (preserving remaining time & prior details, 0 pts charged)
+  document.querySelectorAll<HTMLButtonElement>('[data-regenerate-prompt]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.dataset.regeneratePrompt;
+      if (!id) return;
+      if (state.confirmRegenerateId === id) {
+        state.confirmRegenerateId = null;
+        state.confirmRegenerateClearDevices = false;
+      } else {
+        state.confirmRegenerateId = id;
+        state.confirmRegenerateClearDevices = false;
+      }
+      render();
+    });
+  });
+
+  document.querySelectorAll<HTMLInputElement>('[data-regenerate-clear-devices]').forEach((input) => {
+    input.addEventListener('change', () => {
+      state.confirmRegenerateClearDevices = input.checked;
+    });
+  });
+
+  document.querySelectorAll<HTMLButtonElement>('[data-cancel-regenerate]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.confirmRegenerateId = null;
+      state.confirmRegenerateClearDevices = false;
+      render();
+    });
+  });
+
+  document.querySelectorAll<HTMLButtonElement>('[data-confirm-regenerate]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const id = btn.dataset.confirmRegenerate;
+      if (!id || state.regeneratingLicenseId) return;
+      const clearDevices = state.confirmRegenerateClearDevices;
+      state.regeneratingLicenseId = id;
+      render();
+      try {
+        const res = await regenerateCustomerLicenseKey(id, { clearDevices });
+        state.confirmRegenerateId = null;
+        state.confirmRegenerateClearDevices = false;
+        state.lastRegeneratedId = res.id;
+        state.newlyIssued = {
+          id: res.id,
+          key: res.key,
+          label: res.label || 'Customer license',
+          days: res.days,
+          maxDevices: res.maxDevices,
+          pointsCharged: 0,
+          kind: 'regenerated',
+          activatedAt: res.activatedAt,
+          expiresAt: res.expiresAt,
+          deviceCount: res.deviceCount,
+          devicesCleared: res.devicesCleared,
+        };
+        state.data = await fetchResellerDashboard();
+        const remaining = formatTimeRemaining({
+          days: res.days,
+          activated_at: res.activatedAt,
+          expires_at: res.expiresAt,
+        });
+        showToast(
+          `Regenerated CD- key for ${res.label || 'customer'} · Preserved ${remaining}${
+            res.devicesCleared ? ' (devices cleared).' : '.'
+          }`
+        );
+      } catch (err) {
+        if (err instanceof SessionExpiredError) {
+          handleSessionReset(err.message);
+          return;
+        }
+        showToast(err instanceof Error ? err.message : 'Could not regenerate license key.', true);
+      } finally {
+        state.regeneratingLicenseId = null;
+        render();
+      }
     });
   });
 
@@ -787,6 +887,10 @@ function render(): void {
     statusFilter: state.statusFilter,
     expandedLicenseIds: state.expandedLicenseIds,
     savingLicenseId: state.savingLicenseId,
+    confirmRegenerateId: state.confirmRegenerateId,
+    confirmRegenerateClearDevices: state.confirmRegenerateClearDevices,
+    regeneratingLicenseId: state.regeneratingLicenseId,
+    lastRegeneratedId: state.lastRegeneratedId,
     resolvingResetId: state.resolvingResetId,
     toast: state.toast,
   });

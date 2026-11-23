@@ -5,3 +5,11 @@ compatibility_date = "2025-02-01"
 [[durable_objects.bindings]]
 name = "LICENSES"
 class_name = "LicenseStore"
+
+# Optional: once your custom domain is added to Cloudflare DNS, attach it in
+# Cloudflare Dashboard (Workers & Pages -> autodownloader-license -> Settings -> Domains & Routes)
+# or uncomment below with your real domain (keeps existing Durable Object data & desktop app URLs intact):
+# routes = [
+#   { pattern = "admin.yourdomain.com", custom_domain = true },
+# ]
+

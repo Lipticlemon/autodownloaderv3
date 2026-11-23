@@ -5,3 +5,11 @@ workers_dev = true
 [assets]
 directory = "./dist"
 not_found_handling = "single-page-application"
+
+# Optional: once your custom domain is added to Cloudflare DNS, attach it in
+# Cloudflare Dashboard (Workers & Pages -> clip-downloader-reseller -> Settings -> Domains & Routes)
+# or uncomment below with your real domain:
+# routes = [
+#   { pattern = "reseller.yourdomain.com", custom_domain = true },
+# ]
+

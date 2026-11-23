@@ -22,6 +22,7 @@ class Sql {
     if(q.startsWith('SELECT count(*)'))return [{total:[...devices.values()].filter(x=>x.license_id===a[0]).length}];
     if(q.startsWith('UPDATE licenses SET activated_at')){Object.assign(records.get(a[2]),{activated_at:a[0],expires_at:a[1]});return [];}
     if(q.startsWith('INSERT INTO devices')){const [license_id,device_id,last_ip,last_seen]=a;devices.set(license_id+'|'+device_id,{license_id,device_id,last_ip,last_seen});return [];}
+    if(q.startsWith('UPDATE licenses SET key_hash=?,key_cipher=?')){Object.assign(records.get(a[2]),{key_hash:a[0],key_cipher:a[1]});return [];}
     if(q.startsWith('UPDATE licenses SET max_devices=?,enabled=?,message=?,days=?,expires_at=?,points_cost=?')){Object.assign(records.get(a[6]),{max_devices:a[0],enabled:a[1],message:a[2],days:a[3],expires_at:a[4],points_cost:a[5]});return [];}
     if(q.startsWith('UPDATE licenses SET max_devices')){Object.assign(records.get(a[5]),{max_devices:a[0],enabled:a[1],message:a[2],days:a[3],expires_at:a[4]});return [];}
     if(q.startsWith('DELETE FROM devices WHERE license_id=? AND')){devices.delete(a[0]+'|'+a[1]);return [];}
@@ -439,6 +440,71 @@ tokenA=r.parsed.token;
 r=await request('/api/admin/resellers-list');
 assert.equal(r.parsed.resellers.find(x=>x.id===rslA.id).licenseKey,rotatedKeyA,'Admin resellers list must reflect rotated RS- key');
 
+// Regenerate customer key (admin + reseller) preserves exact remaining time, invalidates old key, charges 0 reseller points, and enforces isolation
+const cust1Before=records.get(rslCust1.id);
+assert.ok(cust1Before,'Reseller A customer license must exist');
+// Activate rslCust1 on a device so expires_at is populated, then regenerate via reseller A
+r=await request('/api/validate',{key:rslCust1.key,deviceId:one},{ip:'198.51.100.75'});
+assert.equal(r.parsed.status,'active');
+const originalExpiresAt=r.parsed.expiresAt;
+assert.ok(originalExpiresAt,'Activated customer license must have expiresAt');
+
+// Reseller B MUST NOT be able to regenerate Reseller A's customer license
+r=await resellerReq('/api/reseller/regenerate-key',{id:rslCust1.id},tokenB);
+assert.equal(r.response.status,404,'Reseller B must not regenerate Reseller A customer key');
+
+// Reseller A regenerates their own customer license (default clearDevices=false) -> new CD- key, same expiresAt, same devices, 0 pts charged, old key rejected
+const ptsBeforeRegen=(await resellerReq('/api/reseller/dashboard',{},tokenA)).parsed.reseller.pointsRemaining;
+r=await resellerReq('/api/reseller/regenerate-key',{id:rslCust1.id},tokenA);
+assert.equal(r.response.status,200);
+assert.match(r.parsed.key,/^CD-[A-Za-z0-9_-]{32}$/);
+assert.notEqual(r.parsed.key,rslCust1.key,'Regenerated key must differ from previous key');
+assert.equal(r.parsed.expiresAt,originalExpiresAt,'Regenerated key must preserve exact expiresAt remaining time');
+assert.equal(r.parsed.deviceCount,1,'Default regenerate must keep registered devices intact');
+assert.equal(r.parsed.devicesCleared,false);
+const regenKeyReseller=r.parsed.key;
+const dashAfterRegen=(await resellerReq('/api/reseller/dashboard',{},tokenA)).parsed;
+assert.equal(dashAfterRegen.reseller.pointsRemaining,ptsBeforeRegen,'Regenerating a customer key must charge 0 points');
+assert.equal(dashAfterRegen.licenses.find(x=>x.id===rslCust1.id).license_key,regenKeyReseller,'Dashboard must show newly regenerated CD- key');
+r=await request('/api/validate',{key:rslCust1.key,deviceId:one},{ip:'198.51.100.75'});
+assert.equal(r.parsed.status,'invalid','Old customer key must stop working immediately after regeneration');
+r=await request('/api/validate',{key:regenKeyReseller,deviceId:one},{ip:'198.51.100.75'});
+assert.equal(r.parsed.status,'active','New regenerated key must activate cleanly on the same device');
+assert.equal(r.parsed.expiresAt,originalExpiresAt,'New regenerated key must report identical remaining expiry');
+
+// Reseller A regenerates with clearDevices=true -> clears old devices while STILL keeping exact expiresAt and charging 0 pts
+r=await resellerReq('/api/reseller/regenerate-key',{id:rslCust1.id,clearDevices:true},tokenA);
+assert.equal(r.response.status,200);
+assert.equal(r.parsed.expiresAt,originalExpiresAt,'clearDevices regenerate must still preserve exact expiresAt');
+assert.equal(r.parsed.deviceCount,0,'clearDevices=true must clear registered devices');
+assert.equal(r.parsed.devicesCleared,true);
+const regenKeyCleared=r.parsed.key;
+assert.equal((await resellerReq('/api/reseller/dashboard',{},tokenA)).parsed.reseller.pointsRemaining,ptsBeforeRegen,'clearDevices regenerate must charge 0 points');
+r=await request('/api/validate',{key:regenKeyCleared,deviceId:two},{ip:'198.51.100.75'});
+assert.equal(r.parsed.status,'active','Cleared regenerated key must activate cleanly on a replacement PC');
+assert.equal(r.parsed.expiresAt,originalExpiresAt,'Replacement PC must inherit exact remaining expiry');
+
+// Admin regenerates customer key -> new CD- key, preserves exact expiresAt, updates encrypted vault
+r=await request('/api/admin/regenerate-key',{id:rslCust1.id});
+assert.equal(r.response.status,200);
+assert.match(r.parsed.key,/^CD-[A-Za-z0-9_-]{32}$/);
+assert.notEqual(r.parsed.key,regenKeyCleared);
+assert.equal(r.parsed.expiresAt,originalExpiresAt,'Admin regenerate must preserve exact expiresAt');
+assert.equal(r.parsed.deviceCount,1,'Admin regenerate without clearDevices keeps device count');
+assert.equal(r.parsed.devicesCleared,false);
+const regenKeyAdmin=r.parsed.key;
+r=await request('/api/admin/list');
+assert.equal(r.parsed.licenses.find(x=>x.id===rslCust1.id).license_key,regenKeyAdmin,'Admin list must reflect regenerated CD- key');
+assert.equal((await request('/api/validate',{key:regenKeyCleared,deviceId:two},{ip:'198.51.100.75'})).parsed.status,'invalid');
+assert.equal((await request('/api/validate',{key:regenKeyAdmin,deviceId:two},{ip:'198.51.100.75'})).parsed.status,'active');
+
+// Admin regenerates with clearDevices=true -> clears devices while keeping expiresAt intact
+r=await request('/api/admin/regenerate-key',{id:rslCust1.id,clearDevices:true});
+assert.equal(r.response.status,200);
+assert.equal(r.parsed.expiresAt,originalExpiresAt);
+assert.equal(r.parsed.deviceCount,0);
+assert.equal(r.parsed.devicesCleared,true);
+
 // Admin disables Reseller A -> active Bearer token immediately rejected (401)
 r=await request('/api/admin/resellers-edit',{id:rslA.id,name:'Partner Studio A',contact:'@studioA',pointsTotal:100,maxDaysPerKey:90,allowLifetime:false,maxDevicesPerKey:2,days:365,enabled:false,message:'Paused for billing review'});
 assert.equal(r.response.status,200);
@@ -455,5 +521,19 @@ const adminPageRes=await worker.fetch(new Request('https://license.example/'),en
 assert.match(adminPageRes.headers.get('content-security-policy')||'',/img-src 'self'/);
 assert.ok((await adminPageRes.text()).includes('href="/favicon.svg"'),'Admin HTML must link /favicon.svg');
 
+// Custom domain sibling CORS (reseller.<domain> <-> admin.<domain>) + shared-suffix rejection
+const customPreOk=await worker.fetch(new Request('https://admin.clipdownloader.app/api/reseller/login',{method:'OPTIONS',headers:{origin:'https://reseller.clipdownloader.app'}}),env);
+assert.equal(customPreOk.status,204,'Sibling custom reseller subdomain must pass CORS preflight');
+assert.equal(customPreOk.headers.get('access-control-allow-origin'),'https://reseller.clipdownloader.app');
+const customPreMultiTld=await worker.fetch(new Request('https://admin.mybrand.com.ph/api/reseller/login',{method:'OPTIONS',headers:{origin:'https://reseller.mybrand.com.ph'}}),env);
+assert.equal(customPreMultiTld.status,204,'Sibling custom multi-part TLD domain must pass CORS preflight');
+const customPreEvilSub=await worker.fetch(new Request('https://admin.clipdownloader.app/api/reseller/login',{method:'OPTIONS',headers:{origin:'https://evil.clipdownloader.app'}}),env);
+assert.equal(customPreEvilSub.status,403,'Unknown subdomain on custom domain must be blocked');
+const customPreHttp=await worker.fetch(new Request('https://admin.clipdownloader.app/api/reseller/login',{method:'OPTIONS',headers:{origin:'http://reseller.clipdownloader.app'}}),env);
+assert.equal(customPreHttp.status,403,'Non-HTTPS custom domain origin must be blocked');
+const customPreSharedSuffix=await worker.fetch(new Request('https://admin.com.ph/api/reseller/login',{method:'OPTIONS',headers:{origin:'https://reseller.com.ph'}}),env);
+assert.equal(customPreSharedSuffix.status,403,'Shared public suffix must never be treated as a custom root domain');
+
 delete env.LICENSE_SIGNING_PRIVATE_KEY;
-console.log('PASS login rate limiting, secure cookie, CSRF, hashed keys, expiry, device limits/concurrency/reset, IP, revocation, unlimited keys, referrals, separate RS- reseller keys/isolation/rotation, Ed25519 proofs and tamper rejection');
+console.log('PASS login rate limiting, secure cookie, CSRF, hashed keys, expiry, device limits/concurrency/reset, IP, revocation, unlimited keys, referrals, separate RS- reseller keys/isolation/rotation, custom-domain CORS, Ed25519 proofs and tamper rejection');
+

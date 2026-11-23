@@ -17,6 +17,7 @@ import {
   SiteConfig,
   VisitorCurrencyState,
 } from './currency';
+import { resolveResellerPortalHref } from './domains';
 import { loadSyncedSiteData } from './siteSync';
 import {
   PREVIEW_PRESETS,
@@ -679,13 +680,12 @@ function renderPage(): void {
             <a href="#faq" class="inline-flex min-h-[44px] sm:min-h-0 items-center hover:text-white">FAQ</a>
             <a href="${escapeHtml(safeDownloadHref)}" class="inline-flex min-h-[44px] sm:min-h-0 items-center hover:text-white">Windows Installer</a>
             <a
-              href="${
-                window.location.hostname === 'localhost' ||
-                window.location.hostname === '127.0.0.1' ||
-                window.location.hostname.endsWith('.run.app')
-                  ? '/reseller/'
-                  : 'https://clip-downloader-reseller.digital-world-9896a4.workers.dev'
-              }"
+              href="${escapeHtml(
+                resolveResellerPortalHref({
+                  hostname: window.location.hostname,
+                  configuredUrl: import.meta.env.VITE_RESELLER_URL as string | undefined,
+                })
+              )}"
               class="inline-flex min-h-[44px] sm:min-h-0 items-center hover:text-white"
             >Reseller Portal</a>
           </div>
