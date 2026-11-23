@@ -1,7 +1,9 @@
 import {
   createDemoStore,
+  normalizePointsConfig,
   type CustomerKeyDraft,
   type DemoStore,
+  type PointsConfig,
   type ResellerDashboardData,
   type ResellerProfile,
   type SiteMeta,
@@ -87,27 +89,36 @@ async function apiPost<T>(path: string, body: Record<string, unknown>, requireAu
 
 export async function loginWithResellerKey(
   key: string
-): Promise<{ reseller: ResellerProfile; site: SiteMeta }> {
+): Promise<{ reseller: ResellerProfile; pointsConfig: PointsConfig; site: SiteMeta }> {
   demoStore = null;
-  const result = await apiPost<{ token: string; reseller: ResellerProfile; site: SiteMeta }>(
-    '/api/reseller/login',
-    { key: key.trim() },
-    false
-  );
+  const result = await apiPost<{
+    token: string;
+    reseller: ResellerProfile;
+    pointsConfig?: PointsConfig;
+    site: SiteMeta;
+  }>('/api/reseller/login', { key: key.trim() }, false);
   memoryToken = result.token;
-  return { reseller: result.reseller, site: result.site };
+  return {
+    reseller: result.reseller,
+    pointsConfig: normalizePointsConfig(result.pointsConfig),
+    site: result.site,
+  };
 }
 
 export async function fetchResellerDashboard(): Promise<ResellerDashboardData> {
   if (demoStore) {
     return demoStore.getDashboard();
   }
-  return apiPost<ResellerDashboardData>('/api/reseller/dashboard', {}, true);
+  const result = await apiPost<ResellerDashboardData>('/api/reseller/dashboard', {}, true);
+  return {
+    ...result,
+    pointsConfig: normalizePointsConfig(result.pointsConfig),
+  };
 }
 
 export async function createCustomerLicense(
   input: CustomerKeyDraft
-): Promise<{ id: string; key: string; createdAt: string; reseller: ResellerProfile }> {
+): Promise<{ id: string; key: string; createdAt: string; pointsCharged: number; reseller: ResellerProfile }> {
   if (demoStore) {
     return demoStore.createLicense(input);
   }
@@ -124,12 +135,19 @@ export async function editCustomerLicense(input: {
   maxDevices: number;
   days: number;
   message: string;
-}): Promise<void> {
+}): Promise<{ pointsCharged: number; pointsCost: number; reseller?: ResellerProfile }> {
   if (demoStore) {
-    demoStore.editLicense(input);
-    return;
+    return demoStore.editLicense(input);
   }
-  await apiPost('/api/reseller/edit-license', input);
+  const res = await apiPost<{ pointsCharged?: number; pointsCost?: number; reseller?: ResellerProfile }>(
+    '/api/reseller/edit-license',
+    input
+  );
+  return {
+    pointsCharged: typeof res.pointsCharged === 'number' ? res.pointsCharged : 0,
+    pointsCost: typeof res.pointsCost === 'number' ? res.pointsCost : 0,
+    reseller: res.reseller,
+  };
 }
 
 export async function removeCustomerDevice(id: string, deviceId: string): Promise<void> {

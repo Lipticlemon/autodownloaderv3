@@ -47,7 +47,7 @@ export function renderSignInView(props: SignInViewProps): string {
               Sign in with your reseller license
             </h1>
             <p class="mt-2 text-sm leading-relaxed text-[#9DA6BC]">
-              Use your separate <span class="font-mono text-[#E2E8F0]">RS-</span> partner license key to generate customer keys, monitor your credit balance, and handle PC transfer requests.
+              Use your separate <span class="font-mono text-[#E2E8F0]">RS-</span> partner license key to generate customer keys, track your points balance, and handle PC transfer requests.
             </p>
 
             <form id="reseller-signin-form" class="mt-6 space-y-4" novalidate>

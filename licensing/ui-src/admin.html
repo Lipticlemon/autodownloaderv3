@@ -49,22 +49,22 @@
         <div class="overview reseller-overview" aria-label="Reseller summary">
           <div><span>Resellers</span><strong id="stat-resellers-total">—</strong></div>
           <div><span>Active partners</span><strong id="stat-resellers-active">—</strong></div>
-          <div><span>Credits remaining</span><strong id="stat-resellers-remaining">—</strong></div>
-          <div><span>Keys issued by resellers</span><strong id="stat-resellers-issued">—</strong></div>
+          <div><span>Points remaining</span><strong id="stat-resellers-remaining">—</strong></div>
+          <div><span>Points spent</span><strong id="stat-resellers-issued">—</strong></div>
         </div>
         <section class="create-panel" id="create-reseller-panel" hidden aria-labelledby="create-reseller-heading">
-          <div class="section-heading"><div><h2 id="create-reseller-heading">Create a reseller license</h2><p>Generates a separate RS- reseller key that only works on the Reseller Portal and cannot activate the desktop app directly.</p></div><button class="button quiet" id="cancel-create-reseller" type="button">Cancel</button></div>
+          <div class="section-heading"><div><h2 id="create-reseller-heading">Create a reseller license</h2><p>Generates a separate RS- reseller key with a points balance. Each customer key deducts points based on duration and device count.</p></div><button class="button quiet" id="cancel-create-reseller" type="button">Cancel</button></div>
           <form id="create-reseller-form">
             <div class="site-grid">
               <label>Reseller / Partner name<input id="rsl-name" maxlength="80" placeholder="Partner store or reseller name" required></label>
               <label>Contact <span class="optional">Optional</span><input id="rsl-contact" maxlength="120" placeholder="Email, Discord, or handle"></label>
-              <label>Customer key credit quota<input id="rsl-credits" type="number" min="1" max="100000" value="25" required></label>
+              <label>Starting points balance<input id="rsl-credits" type="number" min="1" max="1000000" value="250" required></label>
               <label>Max days per customer key<input id="rsl-max-days" type="number" min="1" max="36500" value="365" required></label>
               <label>Max devices per customer key<input id="rsl-max-devices" type="number" min="1" max="1000" value="3" required></label>
               <label>Reseller access duration (days · 0 = never)<input id="rsl-days" type="number" min="0" max="36500" value="0" required></label>
               <label class="switch-label span-3"><input id="rsl-allow-lifetime" type="checkbox">Allow this reseller to issue Lifetime (0-day) customer keys</label>
             </div>
-            <p class="field-help">Resellers can only view and manage customer keys they generate themselves, up to the credit quota you assign.</p>
+            <p class="field-help">Resellers spend points from their balance whenever they generate or upgrade customer keys according to the Points Pricing Schedule below.</p>
             <button class="button primary" id="create-reseller-submit" type="submit">Generate reseller key</button>
           </form>
         </section>
@@ -79,9 +79,28 @@
             <button class="button secondary" type="button" id="dismiss-reseller-key">I’ve saved it</button>
           </div>
         </section>
+        <div class="site-card" id="reseller-points-card">
+          <div class="section-heading list-heading">
+            <div><h2>Reseller points pricing schedule</h2><p>Set how many points each customer license tier costs. Extra devices add a percentage surcharge per additional PC.</p></div>
+            <span id="points-sync-status" class="site-sync-status">Synced to Reseller Portal</span>
+          </div>
+          <div class="site-grid">
+            <label>1–7 days (points)<input id="pts-7" type="number" min="1" max="100000" value="3"></label>
+            <label>8–30 days (points)<input id="pts-30" type="number" min="1" max="100000" value="10"></label>
+            <label>31–90 days (points)<input id="pts-90" type="number" min="1" max="100000" value="25"></label>
+            <label>91–180 days (points)<input id="pts-180" type="number" min="1" max="100000" value="45"></label>
+            <label>181–365 days (points)<input id="pts-365" type="number" min="1" max="100000" value="80"></label>
+            <label>Lifetime · 0 days (points)<input id="pts-lifetime" type="number" min="1" max="100000" value="150"></label>
+            <label class="span-2">Extra PC surcharge (% of base tier per additional device · 0–200%)<input id="pts-extra-pct" type="number" min="0" max="200" value="50"></label>
+          </div>
+          <div class="site-save-row">
+            <span class="field-help" id="points-updated-note">Example at default rates: 30d 1 PC = 10 pts · 30d 2 PCs = 15 pts · 365d 2 PCs = 120 pts.</span>
+            <button id="save-reseller-points" class="button primary" type="button">Save points pricing</button>
+          </div>
+        </div>
         <section class="license-section" aria-labelledby="resellers-heading">
           <div class="section-heading list-heading">
-            <div><h2 id="resellers-heading">Reseller accounts</h2><p>Issue separate RS- reseller licenses, top up key quotas, rotate compromised keys, or pause reseller access instantly.</p></div>
+            <div><h2 id="resellers-heading">Reseller accounts</h2><p>Issue separate RS- reseller licenses, top up point balances, rotate compromised keys, or pause reseller access instantly.</p></div>
             <button class="button secondary" id="refresh-resellers" type="button">Refresh</button>
           </div>
           <div id="resellers-list" class="license-list"></div>

@@ -13,6 +13,7 @@ import {
 } from './resellerApi';
 import {
   formatDurationDays,
+  formatPoints,
   sanitizeExternalUrl,
   validateCustomerLicenseInput,
   validateResellerKeyFormat,
@@ -20,6 +21,8 @@ import {
   type ResellerDashboardData,
 } from './resellerLogic';
 import {
+  buildCreatePointsPreview,
+  buildEditUpgradePreview,
   renderDashboardView,
   type NewlyIssuedKey,
   type ResellerTab,
@@ -131,6 +134,40 @@ function handleSessionReset(message: string): void {
   state.expandedLicenseIds.clear();
   state.signInError = message;
   render();
+}
+
+function syncCreatePointsPreviewDom(): void {
+  if (!state.data) return;
+  const preview = buildCreatePointsPreview(
+    state.createForm.days,
+    state.createForm.maxDevices,
+    state.data.reseller,
+    state.data.pointsConfig
+  );
+  const previewBox = document.getElementById('create-points-preview');
+  if (previewBox) {
+    previewBox.innerHTML = preview.html;
+  }
+  const submitBtn = document.getElementById('submit-create-customer') as HTMLButtonElement | null;
+  if (submitBtn) {
+    submitBtn.disabled = state.creating || !preview.canSubmit;
+    submitBtn.textContent = state.creating ? 'Generating key…' : preview.submitLabel;
+  }
+  const currentDays = Number(state.createForm.days);
+  document.querySelectorAll<HTMLButtonElement>('[data-duration-preset]').forEach((btn) => {
+    const presetDays = Number(btn.dataset.durationPreset);
+    const active = state.createForm.days.trim() !== '' && currentDays === presetDays;
+    btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    btn.className = `min-h-[36px] inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
+      active
+        ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-200'
+        : 'border-white/10 bg-[#0D1018] text-[#B8C1D6] hover:border-white/20 hover:text-white'
+    }`;
+    const ptsSpan = btn.querySelector<HTMLElement>('[data-preset-pts]');
+    if (ptsSpan) {
+      ptsSpan.className = `font-mono text-[11px] ${active ? 'text-emerald-300' : 'text-[#7F89A1]'}`;
+    }
+  });
 }
 
 async function refreshDashboard(silent = false): Promise<void> {
@@ -307,7 +344,7 @@ function bindDashboardEvents(): void {
   document.getElementById('reseller-signout-btn')?.addEventListener('click', signOut);
   document.getElementById('exit-demo-to-login')?.addEventListener('click', signOut);
 
-  // Create customer key form
+  // Create customer key form + live points calculator
   const createLabel = document.getElementById('create-label') as HTMLInputElement | null;
   const createDays = document.getElementById('create-days') as HTMLInputElement | null;
   const createDevices = document.getElementById('create-devices') as HTMLInputElement | null;
@@ -316,9 +353,23 @@ function bindDashboardEvents(): void {
   });
   createDays?.addEventListener('input', () => {
     state.createForm.days = createDays.value;
+    syncCreatePointsPreviewDom();
   });
   createDevices?.addEventListener('input', () => {
     state.createForm.maxDevices = createDevices.value;
+    syncCreatePointsPreviewDom();
+  });
+
+  document.querySelectorAll<HTMLButtonElement>('[data-duration-preset]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const preset = btn.dataset.durationPreset;
+      if (preset === undefined) return;
+      state.createForm.days = preset;
+      if (createDays) {
+        createDays.value = preset;
+      }
+      syncCreatePointsPreviewDom();
+    });
   });
 
   const createForm = document.getElementById('create-customer-form') as HTMLFormElement | null;
@@ -331,7 +382,10 @@ function bindDashboardEvents(): void {
       days: Number(state.createForm.days),
       maxDevices: Number(state.createForm.maxDevices),
     };
-    const check = validateCustomerLicenseInput(draft, state.data.reseller, { mode: 'create' });
+    const check = validateCustomerLicenseInput(draft, state.data.reseller, {
+      mode: 'create',
+      pointsConfig: state.data.pointsConfig,
+    });
     if (!check.ok) {
       state.createError = check.error || 'Check customer license fields.';
       render();
@@ -349,11 +403,12 @@ function bindDashboardEvents(): void {
         label: draft.label,
         days: draft.days,
         maxDevices: draft.maxDevices,
+        pointsCharged: created.pointsCharged,
       };
       state.createOpen = false;
       state.createForm.label = '';
       state.data = await fetchResellerDashboard();
-      showToast(`Generated customer key for ${draft.label}.`);
+      showToast(`Generated key for ${draft.label} · Deducted ${formatPoints(created.pointsCharged)}.`);
     } catch (err) {
       if (err instanceof SessionExpiredError) {
         handleSessionReset(err.message);
@@ -430,13 +485,41 @@ function bindDashboardEvents(): void {
     });
   });
 
-  // Inline edit customer license
+  // Inline edit customer license + live upgrade delta preview
   document.querySelectorAll<HTMLFormElement>('[data-edit-license-form]').forEach((form) => {
+    const id = form.dataset.editLicenseForm;
+    if (!id) return;
+
+    const syncUpgradePreview = () => {
+      if (!state.data) return;
+      const lic = state.data.licenses.find((item) => item.id === id);
+      if (!lic) return;
+      const daysInput = form.querySelector<HTMLInputElement>('input[name="days"]');
+      const devInput = form.querySelector<HTMLInputElement>('input[name="maxDevices"]');
+      const preview = buildEditUpgradePreview(
+        lic,
+        daysInput?.value ?? String(lic.days),
+        devInput?.value ?? String(lic.max_devices),
+        state.data.reseller,
+        state.data.pointsConfig
+      );
+      const previewEl = document.getElementById(`edit-upgrade-preview-${id}`);
+      if (previewEl) {
+        previewEl.innerHTML = preview.html;
+      }
+      const submitBtn = form.querySelector<HTMLButtonElement>(`[data-edit-submit="${id}"]`);
+      if (submitBtn) {
+        submitBtn.disabled = state.savingLicenseId === id || !preview.canSubmit;
+        submitBtn.textContent = state.savingLicenseId === id ? 'Saving…' : preview.submitLabel;
+      }
+    };
+
+    form.querySelector<HTMLInputElement>('input[name="days"]')?.addEventListener('input', syncUpgradePreview);
+    form.querySelector<HTMLInputElement>('input[name="maxDevices"]')?.addEventListener('input', syncUpgradePreview);
+
     form.addEventListener('submit', async (event) => {
       event.preventDefault();
       if (!state.data) return;
-      const id = form.dataset.editLicenseForm;
-      if (!id) return;
       const lic = state.data.licenses.find((item) => item.id === id);
       if (!lic) return;
 
@@ -450,7 +533,12 @@ function bindDashboardEvents(): void {
       const check = validateCustomerLicenseInput(
         { label: lic.label, maxDevices, days },
         state.data.reseller,
-        { mode: 'edit', activeDeviceCount: activeCount }
+        {
+          mode: 'edit',
+          activeDeviceCount: activeCount,
+          pointsConfig: state.data.pointsConfig,
+          existingLicense: lic,
+        }
       );
       if (!check.ok) {
         showToast(check.error || 'Invalid license settings.', true);
@@ -460,9 +548,13 @@ function bindDashboardEvents(): void {
       state.savingLicenseId = id;
       render();
       try {
-        await editCustomerLicense({ id, enabled, maxDevices, days, message });
+        const res = await editCustomerLicense({ id, enabled, maxDevices, days, message });
         state.data = await fetchResellerDashboard();
-        showToast(`Updated ${lic.label || 'customer license'}.`);
+        showToast(
+          res.pointsCharged > 0
+            ? `Updated ${lic.label || 'license'} · Charged +${formatPoints(res.pointsCharged)} for upgrade.`
+            : `Updated ${lic.label || 'customer license'}.`
+        );
       } catch (err) {
         if (err instanceof SessionExpiredError) {
           handleSessionReset(err.message);

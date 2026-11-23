@@ -1,15 +1,23 @@
 import {
+  calculateLicensePoints,
+  calculateUpgradeDelta,
   computeDashboardMetrics,
   escapeHtml,
   filterLicenses,
   formatDateShort,
   formatDateTimeShort,
   formatDurationDays,
+  formatPoints,
+  getLicensePaidPoints,
   getLicenseStatus,
+  getResellerPoints,
+  normalizePointsConfig,
   sanitizeExternalUrl,
   type CustomerLicense,
   type LicenseFilter,
+  type PointsConfig,
   type ResellerDashboardData,
+  type ResellerProfile,
 } from '../resellerLogic';
 import { renderBrandGlyph } from './SignInView';
 
@@ -21,6 +29,7 @@ export interface NewlyIssuedKey {
   label: string;
   days: number;
   maxDevices: number;
+  pointsCharged: number;
 }
 
 export interface DashboardViewProps {
@@ -52,6 +61,167 @@ const TAB_LABELS: Record<ResellerTab, string> = {
   license: 'Partner License',
 };
 
+export interface CreatePointsPreviewState {
+  html: string;
+  submitLabel: string;
+  canSubmit: boolean;
+  totalPoints: number;
+}
+
+export function buildCreatePointsPreview(
+  daysRaw: string,
+  devicesRaw: string,
+  profile: ResellerProfile,
+  rawConfig?: Partial<PointsConfig> | null
+): CreatePointsPreviewState {
+  const cfg = normalizePointsConfig(rawConfig);
+  const pts = getResellerPoints(profile);
+  const days = Number(daysRaw);
+  const maxDevices = Number(devicesRaw);
+
+  const validDays =
+    daysRaw.trim() !== '' &&
+    Number.isInteger(days) &&
+    days >= 0 &&
+    (days > 0 || profile.allowLifetime) &&
+    days <= profile.maxDaysPerKey;
+  const validDevices =
+    devicesRaw.trim() !== '' && Number.isInteger(maxDevices) && maxDevices >= 1 && maxDevices <= profile.maxDevicesPerKey;
+
+  if (!validDays || !validDevices) {
+    return {
+      html: `
+        <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-[#9DA6BC]">
+          <span>Enter a valid duration (${profile.allowLifetime ? '0 or ' : ''}1–${profile.maxDaysPerKey} days) and device limit (1–${profile.maxDevicesPerKey}) to calculate points.</span>
+          <span class="font-mono text-[#CBD2E4] tabular-nums">Available: ${formatPoints(pts.remaining)}</span>
+        </div>
+      `,
+      submitLabel: 'Generate CD- key',
+      canSubmit: false,
+      totalPoints: 0,
+    };
+  }
+
+  const breakdown = calculateLicensePoints(days, maxDevices, cfg);
+  const projected = pts.remaining - breakdown.totalPoints;
+  const insufficient = projected < 0;
+  const shortfall = Math.abs(projected);
+
+  const extraDetail =
+    breakdown.extraDevices > 0
+      ? ` + ${breakdown.extraDevices} extra ${breakdown.extraDevices === 1 ? 'PC' : 'PCs'} (${cfg.extraDevicePercent}%): <strong class="font-mono text-white">+${formatPoints(breakdown.extraDevicePoints)}</strong>`
+      : '';
+
+  const html = `
+    <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between tabular-nums">
+      <div class="text-xs text-[#A7B1C7]">
+        <span class="font-medium text-[#DCE2F0]">Points breakdown:</span>
+        Base (${escapeHtml(breakdown.tierLabel)}): <strong class="font-mono text-white">${formatPoints(breakdown.basePoints)}</strong>${extraDetail}
+      </div>
+      <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+        <span class="font-mono font-semibold ${insufficient ? 'text-rose-300' : 'text-emerald-300'}">
+          Total: ${formatPoints(breakdown.totalPoints)}
+        </span>
+        <span class="text-[#59627A]" aria-hidden="true">·</span>
+        ${
+          insufficient
+            ? `<span class="font-mono text-rose-300">Insufficient (${formatPoints(pts.remaining)} left · need ${formatPoints(shortfall)} more)</span>`
+            : `<span class="font-mono text-[#CBD2E4]">Balance: ${pts.remaining} → <strong class="text-white">${projected} pts</strong></span>`
+        }
+      </div>
+    </div>
+  `;
+
+  return {
+    html,
+    submitLabel: insufficient
+      ? `Insufficient points (${formatPoints(breakdown.totalPoints)})`
+      : `Generate CD- key · ${formatPoints(breakdown.totalPoints)}`,
+    canSubmit: !insufficient,
+    totalPoints: breakdown.totalPoints,
+  };
+}
+
+export interface EditUpgradePreviewState {
+  html: string;
+  submitLabel: string;
+  canSubmit: boolean;
+}
+
+export function buildEditUpgradePreview(
+  lic: CustomerLicense,
+  nextDaysRaw: string,
+  nextDevicesRaw: string,
+  profile: ResellerProfile,
+  rawConfig?: Partial<PointsConfig> | null
+): EditUpgradePreviewState {
+  const cfg = normalizePointsConfig(rawConfig);
+  const pts = getResellerPoints(profile);
+  const nextDays = Number(nextDaysRaw);
+  const nextDevices = Number(nextDevicesRaw);
+
+  const validDays =
+    nextDaysRaw.trim() !== '' &&
+    Number.isInteger(nextDays) &&
+    nextDays >= 0 &&
+    (nextDays > 0 || profile.allowLifetime) &&
+    nextDays <= profile.maxDaysPerKey;
+  const validDevices =
+    nextDevicesRaw.trim() !== '' &&
+    Number.isInteger(nextDevices) &&
+    nextDevices >= 1 &&
+    nextDevices <= profile.maxDevicesPerKey;
+
+  if (!validDays || !validDevices) {
+    return {
+      html: `<span class="text-xs text-[#8E98B0]">Enter valid duration and device values within your partner limits.</span>`,
+      submitLabel: 'Save changes',
+      canSubmit: true,
+    };
+  }
+
+  const { prevPaid, nextCost, upgradeDelta } = calculateUpgradeDelta(lic, nextDays, nextDevices, cfg);
+  if (upgradeDelta <= 0) {
+    return {
+      html: `
+        <span class="text-xs text-[#9DA6BC] tabular-nums">
+          License paid value: <strong class="font-mono text-[#DCE2F0]">${formatPoints(prevPaid)}</strong> ·
+          <span class="text-emerald-300">No extra points charged</span>
+        </span>
+      `,
+      submitLabel: 'Save changes',
+      canSubmit: true,
+    };
+  }
+
+  const projected = pts.remaining - upgradeDelta;
+  const insufficient = projected < 0;
+
+  if (insufficient) {
+    return {
+      html: `
+        <span class="text-xs text-rose-300 tabular-nums">
+          Upgrade cost: <strong class="font-mono">+${formatPoints(upgradeDelta)}</strong> (${prevPaid} → ${nextCost} pts) ·
+          Insufficient balance (${formatPoints(pts.remaining)} remaining)
+        </span>
+      `,
+      submitLabel: `Need +${formatPoints(upgradeDelta)}`,
+      canSubmit: false,
+    };
+  }
+
+  return {
+    html: `
+      <span class="text-xs text-amber-200 tabular-nums">
+        Upgrade cost: <strong class="font-mono">+${formatPoints(upgradeDelta)}</strong> (${prevPaid} → ${nextCost} pts) ·
+        Balance: <span class="font-mono">${pts.remaining} → ${projected} pts</span>
+      </span>
+    `,
+    submitLabel: `Save & charge +${formatPoints(upgradeDelta)}`,
+    canSubmit: true,
+  };
+}
+
 function renderStatusDot(status: 'active' | 'disabled' | 'expired' | 'pending' | 'approved' | 'declined'): string {
   const styles: Record<string, { dot: string; text: string; label: string }> = {
     active: { dot: 'bg-emerald-400', text: 'text-emerald-300', label: 'Active' },
@@ -71,10 +241,13 @@ function renderStatusDot(status: 'active' | 'disabled' | 'expired' | 'pending' |
 }
 
 function renderSidebarNav(props: DashboardViewProps, pendingResets: number, totalKeys: number): string {
+  const pts = getResellerPoints(props.data.reseller);
+  const pct = pts.total > 0 ? Math.min(100, Math.round((pts.used / pts.total) * 100)) : 0;
+
   const navItems: Array<{ id: ResellerTab; label: string; meta: string }> = [
     { id: 'keys', label: 'Customer Keys', meta: String(totalKeys) },
     { id: 'resets', label: 'Reset Requests', meta: pendingResets > 0 ? `${pendingResets} pending` : '0' },
-    { id: 'license', label: 'Partner License', meta: `${props.data.reseller.creditsRemaining} left` },
+    { id: 'license', label: 'Partner License', meta: `${pts.remaining} pts` },
   ];
 
   return `
@@ -114,18 +287,11 @@ function renderSidebarNav(props: DashboardViewProps, pendingResets: number, tota
       </div>
       <div class="mt-3">
         <div class="flex items-center justify-between text-[11px] text-[#9DA6BC] tabular-nums">
-          <span>Credit quota</span>
-          <span class="font-mono text-[#E2E8F0]">${props.data.reseller.creditsUsed}/${props.data.reseller.creditsTotal}</span>
+          <span>Points spent</span>
+          <span class="font-mono text-[#E2E8F0]">${pts.used}/${pts.total} pts</span>
         </div>
         <div class="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-white/8">
-          <div
-            class="h-full rounded-full bg-emerald-400"
-            style="width: ${
-              props.data.reseller.creditsTotal > 0
-                ? Math.min(100, Math.round((props.data.reseller.creditsUsed / props.data.reseller.creditsTotal) * 100))
-                : 0
-            }%"
-          ></div>
+          <div class="h-full rounded-full bg-emerald-400" style="width: ${pct}%"></div>
         </div>
       </div>
     </div>
@@ -145,8 +311,8 @@ function renderNewlyIssuedBanner(issued: NewlyIssuedKey): string {
             <h2 id="newly-issued-title" class="text-sm font-semibold text-white">
               New customer license key generated
             </h2>
-            <span class="text-xs text-emerald-300 font-mono">
-              ${escapeHtml(issued.label)} · ${escapeHtml(formatDurationDays(issued.days))} · ${issued.maxDevices} ${issued.maxDevices === 1 ? 'device' : 'devices'}
+            <span class="text-xs text-emerald-300 font-mono tabular-nums">
+              ${escapeHtml(issued.label)} · ${escapeHtml(formatDurationDays(issued.days))} · ${issued.maxDevices} ${issued.maxDevices === 1 ? 'device' : 'devices'} · ${formatPoints(issued.pointsCharged)} deducted
             </span>
           </div>
           <p class="mt-1 text-xs text-[#B7D7CB]">
@@ -187,7 +353,23 @@ function renderNewlyIssuedBanner(issued: NewlyIssuedKey): string {
 
 function renderCreatePanel(props: DashboardViewProps): string {
   const { reseller } = props.data;
-  const noCredits = reseller.creditsRemaining <= 0;
+  const cfg = normalizePointsConfig(props.data.pointsConfig);
+  const pts = getResellerPoints(reseller);
+  const preview = buildCreatePointsPreview(props.createForm.days, props.createForm.maxDevices, reseller, cfg);
+
+  const presetCandidates: Array<{ days: number; label: string; basePts: number }> = [
+    { days: 7, label: '7d', basePts: cfg.tier7Days },
+    { days: 30, label: '30d', basePts: cfg.tier30Days },
+    { days: 90, label: '90d', basePts: cfg.tier90Days },
+    { days: 180, label: '180d', basePts: cfg.tier180Days },
+    { days: 365, label: '365d', basePts: cfg.tier365Days },
+  ].filter((item) => item.days <= reseller.maxDaysPerKey);
+
+  if (reseller.allowLifetime) {
+    presetCandidates.push({ days: 0, label: 'Lifetime', basePts: cfg.lifetimePoints });
+  }
+
+  const currentDaysNum = Number(props.createForm.days);
 
   return `
     <section
@@ -201,7 +383,7 @@ function renderCreatePanel(props: DashboardViewProps): string {
             Generate customer license key
           </h2>
           <p class="mt-1 text-xs text-[#9DA6BC]">
-            Issues 1 desktop app key (<span class="font-mono text-[#D5DCEB]">CD-</span>) and deducts 1 credit from your partner quota.
+            Points adjust automatically based on duration tier and device count. Extra PCs add <span class="font-mono text-[#D5DCEB]">+${cfg.extraDevicePercent}%</span> of the base tier each.
           </p>
         </div>
         <button
@@ -214,6 +396,38 @@ function renderCreatePanel(props: DashboardViewProps): string {
       </div>
 
       <form id="create-customer-form" class="mt-5 space-y-4" novalidate>
+        ${
+          presetCandidates.length > 0
+            ? `
+              <div>
+                <div class="text-[11px] font-medium text-[#8C96AD] mb-2">Quick duration presets (base 1-PC rate)</div>
+                <div class="flex flex-wrap gap-2" role="group" aria-label="Duration presets">
+                  ${presetCandidates
+                    .map((preset) => {
+                      const active = props.createForm.days.trim() !== '' && currentDaysNum === preset.days;
+                      return `
+                        <button
+                          type="button"
+                          data-duration-preset="${preset.days}"
+                          aria-pressed="${active ? 'true' : 'false'}"
+                          class="min-h-[36px] inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
+                            active
+                              ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-200'
+                              : 'border-white/10 bg-[#0D1018] text-[#B8C1D6] hover:border-white/20 hover:text-white'
+                          }"
+                        >
+                          <span>${escapeHtml(preset.label)}</span>
+                          <span data-preset-pts class="font-mono text-[11px] ${active ? 'text-emerald-300' : 'text-[#7F89A1]'}">${formatPoints(preset.basePts)}</span>
+                        </button>
+                      `;
+                    })
+                    .join('')}
+                </div>
+              </div>
+            `
+            : ''
+        }
+
         <div class="grid gap-4 sm:grid-cols-12">
           <div class="sm:col-span-6">
             <label for="create-label" class="block text-xs font-semibold text-[#CBD2E4]">
@@ -262,17 +476,25 @@ function renderCreatePanel(props: DashboardViewProps): string {
           </div>
         </div>
 
+        <div
+          id="create-points-preview"
+          aria-live="polite"
+          class="rounded-lg border border-white/10 bg-[#0D1018] px-3.5 py-3"
+        >
+          ${preview.html}
+        </div>
+
         <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <p class="text-xs text-[#8C96AD] tabular-nums">
-            Partner caps: max ${reseller.maxDaysPerKey} days · max ${reseller.maxDevicesPerKey} ${reseller.maxDevicesPerKey === 1 ? 'device' : 'devices'} · ${reseller.allowLifetime ? '0 = Lifetime enabled' : 'Lifetime disabled'} · ${reseller.creditsRemaining} credits left
+            Partner caps: max ${reseller.maxDaysPerKey} days · max ${reseller.maxDevicesPerKey} ${reseller.maxDevicesPerKey === 1 ? 'device' : 'devices'} · ${reseller.allowLifetime ? '0 = Lifetime enabled' : 'Lifetime disabled'} · ${formatPoints(pts.remaining)} available
           </p>
           <button
             id="submit-create-customer"
             type="submit"
-            ${props.creating || noCredits ? 'disabled' : ''}
-            class="min-h-[42px] inline-flex items-center justify-center rounded-lg bg-emerald-500 px-4 py-2 text-sm font-semibold text-[#06120D] hover:bg-emerald-400 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+            ${props.creating || !preview.canSubmit ? 'disabled' : ''}
+            class="min-h-[42px] inline-flex items-center justify-center rounded-lg bg-emerald-500 px-4 py-2 text-sm font-semibold text-[#06120D] hover:bg-emerald-400 disabled:opacity-50 cursor-pointer whitespace-nowrap tabular-nums"
           >
-            ${props.creating ? 'Generating key…' : 'Generate CD- key'}
+            ${props.creating ? 'Generating key…' : escapeHtml(preview.submitLabel)}
           </button>
         </div>
 
@@ -291,7 +513,12 @@ function renderLicenseRow(props: DashboardViewProps, lic: CustomerLicense): stri
   const licDevices = props.data.devices.filter((d) => d.license_id === lic.id);
   const expanded = props.expandedLicenseIds.has(lic.id);
   const { reseller } = props.data;
+  const cfg = normalizePointsConfig(props.data.pointsConfig);
   const isSaving = props.savingLicenseId === lic.id;
+  const paidPts = getLicensePaidPoints(lic, cfg);
+  const editPreview = expanded
+    ? buildEditUpgradePreview(lic, String(lic.days), String(lic.max_devices), reseller, cfg)
+    : null;
 
   return `
     <article class="border-b border-white/7 last:border-b-0" data-license-id="${escapeHtml(lic.id)}">
@@ -307,6 +534,8 @@ function renderLicenseRow(props: DashboardViewProps, lic: CustomerLicense): stri
             <span>Duration: <strong class="font-medium text-[#DCE2F0]">${escapeHtml(formatDurationDays(lic.days))}</strong></span>
             <span aria-hidden="true">·</span>
             <span>Devices: <strong class="font-medium text-[#DCE2F0]">${licDevices.length} / ${lic.max_devices}</strong></span>
+            <span aria-hidden="true">·</span>
+            <span>Cost: <strong class="font-mono font-medium text-emerald-300">${formatPoints(paidPts)}</strong></span>
             <span aria-hidden="true">·</span>
             <span>${
               lic.activated_at
@@ -332,7 +561,7 @@ function renderLicenseRow(props: DashboardViewProps, lic: CustomerLicense): stri
       </div>
 
       ${
-        expanded
+        expanded && editPreview
           ? `
             <div class="border-t border-white/7 bg-[#0E111A] px-4 py-4 sm:px-5 sm:py-5 space-y-5">
               <form data-edit-license-form="${escapeHtml(lic.id)}" class="space-y-4">
@@ -383,6 +612,14 @@ function renderLicenseRow(props: DashboardViewProps, lic: CustomerLicense): stri
                   </div>
                 </div>
 
+                <div
+                  id="edit-upgrade-preview-${escapeHtml(lic.id)}"
+                  aria-live="polite"
+                  class="rounded-lg border border-white/8 bg-[#121623] px-3 py-2"
+                >
+                  ${editPreview.html}
+                </div>
+
                 <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                   <label class="inline-flex items-center gap-2.5 text-xs font-medium text-[#D5DCEB] cursor-pointer">
                     <input
@@ -395,10 +632,11 @@ function renderLicenseRow(props: DashboardViewProps, lic: CustomerLicense): stri
                   </label>
                   <button
                     type="submit"
-                    ${isSaving ? 'disabled' : ''}
-                    class="min-h-[38px] inline-flex items-center justify-center rounded-lg bg-emerald-500 px-3.5 py-1.5 text-xs font-semibold text-[#06120D] hover:bg-emerald-400 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                    data-edit-submit="${escapeHtml(lic.id)}"
+                    ${isSaving || !editPreview.canSubmit ? 'disabled' : ''}
+                    class="min-h-[38px] inline-flex items-center justify-center rounded-lg bg-emerald-500 px-3.5 py-1.5 text-xs font-semibold text-[#06120D] hover:bg-emerald-400 disabled:opacity-50 cursor-pointer whitespace-nowrap tabular-nums"
                   >
-                    ${isSaving ? 'Saving…' : 'Save changes'}
+                    ${isSaving ? 'Saving…' : escapeHtml(editPreview.submitLabel)}
                   </button>
                 </div>
               </form>
@@ -633,111 +871,175 @@ function renderResetsView(props: DashboardViewProps): string {
 
 function renderPartnerLicenseView(props: DashboardViewProps): string {
   const { reseller, site } = props.data;
+  const cfg = normalizePointsConfig(props.data.pointsConfig);
+  const pts = getResellerPoints(reseller);
   const safeDownload = sanitizeExternalUrl(site.downloadUrl, '#');
-  const pct =
-    reseller.creditsTotal > 0 ? Math.min(100, Math.round((reseller.creditsUsed / reseller.creditsTotal) * 100)) : 0;
+  const pct = pts.total > 0 ? Math.min(100, Math.round((pts.used / pts.total) * 100)) : 0;
+
+  const rateRows: Array<{ tier: string; sampleDays: number; available: boolean }> = [
+    { tier: '1 – 7 days', sampleDays: 7, available: reseller.maxDaysPerKey >= 1 },
+    { tier: '8 – 30 days', sampleDays: 30, available: reseller.maxDaysPerKey >= 8 },
+    { tier: '31 – 90 days', sampleDays: 90, available: reseller.maxDaysPerKey >= 31 },
+    { tier: '91 – 180 days', sampleDays: 180, available: reseller.maxDaysPerKey >= 91 },
+    { tier: '181 – 365 days', sampleDays: 365, available: reseller.maxDaysPerKey >= 181 },
+    { tier: 'Lifetime (0 days)', sampleDays: 0, available: reseller.allowLifetime },
+  ];
 
   return `
-    <div class="grid gap-5 lg:grid-cols-12">
-      <section class="surface-panel rounded-xl p-5 sm:p-6 lg:col-span-7 space-y-5" aria-labelledby="partner-license-heading">
-        <div>
-          <h2 id="partner-license-heading" class="text-base font-semibold text-white">
-            Separate reseller license details
-          </h2>
-          <p class="mt-1 text-xs text-[#8E98B0]">
-            Your <span class="font-mono text-[#D5DCEB]">RS-</span> partner license governs how many customer keys you can generate and the limits allowed on each key.
+    <div class="space-y-5">
+      <div class="grid gap-5 lg:grid-cols-12">
+        <section class="surface-panel rounded-xl p-5 sm:p-6 lg:col-span-7 space-y-5" aria-labelledby="partner-license-heading">
+          <div>
+            <h2 id="partner-license-heading" class="text-base font-semibold text-white">
+              Separate reseller license details
+            </h2>
+            <p class="mt-1 text-xs text-[#8E98B0]">
+              Your <span class="font-mono text-[#D5DCEB]">RS-</span> partner license governs your points pool and the maximum duration and device caps allowed on customer keys.
+            </p>
+          </div>
+
+          <dl class="grid gap-4 sm:grid-cols-2 border-t border-white/8 pt-4 text-sm tabular-nums">
+            <div>
+              <dt class="text-xs text-[#848EA6]">Partner account</dt>
+              <dd class="mt-1 font-semibold text-white">${escapeHtml(reseller.name)}</dd>
+            </div>
+            <div>
+              <dt class="text-xs text-[#848EA6]">Reseller ID</dt>
+              <dd class="mt-1 font-mono text-xs text-[#CBD2E4] break-all">${escapeHtml(reseller.id)}</dd>
+            </div>
+            <div>
+              <dt class="text-xs text-[#848EA6]">Reseller license validity</dt>
+              <dd class="mt-1 font-medium text-white">
+                ${reseller.expiresAt ? `Expires ${escapeHtml(formatDateShort(reseller.expiresAt))}` : 'No expiration'}
+              </dd>
+            </div>
+            <div>
+              <dt class="text-xs text-[#848EA6]">Key rotation version</dt>
+              <dd class="mt-1 font-mono text-[#CBD2E4]">v${reseller.keyVersion}</dd>
+            </div>
+            <div>
+              <dt class="text-xs text-[#848EA6]">Max duration per customer key</dt>
+              <dd class="mt-1 font-medium text-white">${reseller.maxDaysPerKey} days</dd>
+            </div>
+            <div>
+              <dt class="text-xs text-[#848EA6]">Max devices per customer key</dt>
+              <dd class="mt-1 font-medium text-white">${reseller.maxDevicesPerKey} ${reseller.maxDevicesPerKey === 1 ? 'device' : 'devices'}</dd>
+            </div>
+            <div>
+              <dt class="text-xs text-[#848EA6]">Lifetime (0-day) keys</dt>
+              <dd class="mt-1 font-medium ${reseller.allowLifetime ? 'text-emerald-300' : 'text-[#9DA6BC]'}">
+                ${reseller.allowLifetime ? 'Allowed' : 'Disabled by administrator'}
+              </dd>
+            </div>
+            <div>
+              <dt class="text-xs text-[#848EA6]">Partner contact</dt>
+              <dd class="mt-1 text-[#CBD2E4] break-all">${escapeHtml(reseller.contact || 'Not set')}</dd>
+            </div>
+          </dl>
+
+          <div class="border-t border-white/8 pt-4">
+            <div class="flex flex-wrap items-center justify-between gap-2 text-xs tabular-nums">
+              <span class="text-[#9DA6BC]">Partner points usage</span>
+              <span class="font-mono text-white">${pts.used} spent · ${pts.remaining} remaining (of ${pts.total} pts)</span>
+            </div>
+            <div class="mt-2 h-2 w-full overflow-hidden rounded-full bg-white/8">
+              <div class="h-full rounded-full bg-emerald-400" style="width: ${pct}%"></div>
+            </div>
+          </div>
+        </section>
+
+        <section class="surface-panel rounded-xl p-5 sm:p-6 lg:col-span-5 space-y-4" aria-labelledby="installer-delivery-heading">
+          <div>
+            <h2 id="installer-delivery-heading" class="text-base font-semibold text-white">
+              Customer installer delivery
+            </h2>
+            <p class="mt-1 text-xs text-[#8E98B0]">
+              Share this official Windows installer link alongside each generated <span class="font-mono text-[#D5DCEB]">CD-</span> key.
+            </p>
+          </div>
+
+          <div class="surface-subtle rounded-lg p-3.5 space-y-2">
+            <div class="flex items-center justify-between text-xs text-[#9DA6BC]">
+              <span>${escapeHtml(site.brandName)}</span>
+              <span class="font-mono text-emerald-300">${escapeHtml(site.releaseVersion)}</span>
+            </div>
+            <code class="block font-mono text-xs text-[#DCE2F0] break-all">${escapeHtml(safeDownload)}</code>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-2">
+            <button
+              id="copy-installer-url"
+              type="button"
+              class="min-h-[40px] inline-flex items-center justify-center rounded-lg bg-emerald-500 px-3.5 py-2 text-xs font-semibold text-[#06120D] hover:bg-emerald-400 cursor-pointer whitespace-nowrap"
+            >
+              Copy installer URL
+            </button>
+            <a
+              href="${escapeHtml(safeDownload)}"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="min-h-[40px] inline-flex items-center justify-center rounded-lg border border-white/12 bg-white/[0.03] px-3.5 py-2 text-xs font-semibold text-[#E2E8F0] hover:bg-white/[0.07] whitespace-nowrap"
+            >
+              Download installer
+            </a>
+          </div>
+
+          <p class="text-xs leading-relaxed text-[#7E879E] pt-2 border-t border-white/8">
+            Need a points top-up or a rotated <span class="font-mono">RS-</span> reseller key? Ask the Clip Downloader administrator to update your reseller account.
           </p>
+        </section>
+      </div>
+
+      <section class="surface-panel rounded-xl overflow-hidden" aria-labelledby="points-schedule-heading">
+        <div class="border-b border-white/8 px-5 py-4 flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <h2 id="points-schedule-heading" class="text-base font-semibold text-white">
+              Points pricing schedule
+            </h2>
+            <p class="mt-0.5 text-xs text-[#8E98B0]">
+              Point deductions scale automatically by duration tier and device slots. Upgrading an existing key only charges the point difference.
+            </p>
+          </div>
+          <div class="text-xs font-mono text-emerald-300 tabular-nums whitespace-nowrap">
+            Extra PC surcharge: +${cfg.extraDevicePercent}% / PC
+          </div>
         </div>
 
-        <dl class="grid gap-4 sm:grid-cols-2 border-t border-white/8 pt-4 text-sm tabular-nums">
-          <div>
-            <dt class="text-xs text-[#848EA6]">Partner account</dt>
-            <dd class="mt-1 font-semibold text-white">${escapeHtml(reseller.name)}</dd>
-          </div>
-          <div>
-            <dt class="text-xs text-[#848EA6]">Reseller ID</dt>
-            <dd class="mt-1 font-mono text-xs text-[#CBD2E4] break-all">${escapeHtml(reseller.id)}</dd>
-          </div>
-          <div>
-            <dt class="text-xs text-[#848EA6]">Reseller license validity</dt>
-            <dd class="mt-1 font-medium text-white">
-              ${reseller.expiresAt ? `Expires ${escapeHtml(formatDateShort(reseller.expiresAt))}` : 'No expiration'}
-            </dd>
-          </div>
-          <div>
-            <dt class="text-xs text-[#848EA6]">Key rotation version</dt>
-            <dd class="mt-1 font-mono text-[#CBD2E4]">v${reseller.keyVersion}</dd>
-          </div>
-          <div>
-            <dt class="text-xs text-[#848EA6]">Max duration per customer key</dt>
-            <dd class="mt-1 font-medium text-white">${reseller.maxDaysPerKey} days</dd>
-          </div>
-          <div>
-            <dt class="text-xs text-[#848EA6]">Max devices per customer key</dt>
-            <dd class="mt-1 font-medium text-white">${reseller.maxDevicesPerKey} ${reseller.maxDevicesPerKey === 1 ? 'device' : 'devices'}</dd>
-          </div>
-          <div>
-            <dt class="text-xs text-[#848EA6]">Lifetime (0-day) keys</dt>
-            <dd class="mt-1 font-medium ${reseller.allowLifetime ? 'text-emerald-300' : 'text-[#9DA6BC]'}">
-              ${reseller.allowLifetime ? 'Allowed' : 'Disabled by administrator'}
-            </dd>
-          </div>
-          <div>
-            <dt class="text-xs text-[#848EA6]">Partner contact</dt>
-            <dd class="mt-1 text-[#CBD2E4] break-all">${escapeHtml(reseller.contact || 'Not set')}</dd>
-          </div>
-        </dl>
-
-        <div class="border-t border-white/8 pt-4">
-          <div class="flex items-center justify-between text-xs tabular-nums">
-            <span class="text-[#9DA6BC]">Customer key credit usage</span>
-            <span class="font-mono text-white">${reseller.creditsUsed} used · ${reseller.creditsRemaining} remaining (of ${reseller.creditsTotal})</span>
-          </div>
-          <div class="mt-2 h-2 w-full overflow-hidden rounded-full bg-white/8">
-            <div class="h-full rounded-full bg-emerald-400" style="width: ${pct}%"></div>
-          </div>
+        <div class="overflow-x-auto">
+          <table class="w-full text-left border-collapse text-xs tabular-nums">
+            <thead>
+              <tr class="border-b border-white/8 text-[11px] uppercase tracking-wider text-[#7F89A1]">
+                <th class="px-5 py-3 font-medium">Duration tier</th>
+                <th class="px-5 py-3 font-medium">1 PC (Base)</th>
+                <th class="px-5 py-3 font-medium">2 PCs</th>
+                <th class="px-5 py-3 font-medium">3 PCs</th>
+                <th class="px-5 py-3 font-medium text-right">Status on your RS- key</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-white/6">
+              ${rateRows
+                .map((row) => {
+                  const p1 = calculateLicensePoints(row.sampleDays, 1, cfg).totalPoints;
+                  const p2 = calculateLicensePoints(row.sampleDays, 2, cfg).totalPoints;
+                  const p3 = calculateLicensePoints(row.sampleDays, 3, cfg).totalPoints;
+                  return `
+                    <tr class="${row.available ? 'text-[#E2E8F0]' : 'text-[#6D768E]'}">
+                      <td class="px-5 py-3 font-medium">${escapeHtml(row.tier)}</td>
+                      <td class="px-5 py-3 font-mono">${formatPoints(p1)}</td>
+                      <td class="px-5 py-3 font-mono">${reseller.maxDevicesPerKey >= 2 ? formatPoints(p2) : '—'}</td>
+                      <td class="px-5 py-3 font-mono">${reseller.maxDevicesPerKey >= 3 ? formatPoints(p3) : '—'}</td>
+                      <td class="px-5 py-3 text-right">
+                        <span class="${row.available ? 'text-emerald-300' : 'text-[#7A849E]'}">
+                          ${row.available ? 'Available' : 'Not enabled'}
+                        </span>
+                      </td>
+                    </tr>
+                  `;
+                })
+                .join('')}
+            </tbody>
+          </table>
         </div>
-      </section>
-
-      <section class="surface-panel rounded-xl p-5 sm:p-6 lg:col-span-5 space-y-4" aria-labelledby="installer-delivery-heading">
-        <div>
-          <h2 id="installer-delivery-heading" class="text-base font-semibold text-white">
-            Customer installer delivery
-          </h2>
-          <p class="mt-1 text-xs text-[#8E98B0]">
-            Share this official Windows installer link alongside each generated <span class="font-mono text-[#D5DCEB]">CD-</span> key.
-          </p>
-        </div>
-
-        <div class="surface-subtle rounded-lg p-3.5 space-y-2">
-          <div class="flex items-center justify-between text-xs text-[#9DA6BC]">
-            <span>${escapeHtml(site.brandName)}</span>
-            <span class="font-mono text-emerald-300">${escapeHtml(site.releaseVersion)}</span>
-          </div>
-          <code class="block font-mono text-xs text-[#DCE2F0] break-all">${escapeHtml(safeDownload)}</code>
-        </div>
-
-        <div class="flex flex-wrap items-center gap-2">
-          <button
-            id="copy-installer-url"
-            type="button"
-            class="min-h-[40px] inline-flex items-center justify-center rounded-lg bg-emerald-500 px-3.5 py-2 text-xs font-semibold text-[#06120D] hover:bg-emerald-400 cursor-pointer whitespace-nowrap"
-          >
-            Copy installer URL
-          </button>
-          <a
-            href="${escapeHtml(safeDownload)}"
-            target="_blank"
-            rel="noopener noreferrer"
-            class="min-h-[40px] inline-flex items-center justify-center rounded-lg border border-white/12 bg-white/[0.03] px-3.5 py-2 text-xs font-semibold text-[#E2E8F0] hover:bg-white/[0.07] whitespace-nowrap"
-          >
-            Download installer
-          </a>
-        </div>
-
-        <p class="text-xs leading-relaxed text-[#7E879E] pt-2 border-t border-white/8">
-          Need more customer key credits or a rotated <span class="font-mono">RS-</span> reseller key? Ask the Clip Downloader administrator to update your reseller account.
-        </p>
       </section>
     </div>
   `;
@@ -871,15 +1173,15 @@ export function renderDashboardView(props: DashboardViewProps): string {
             class="surface-panel rounded-xl grid grid-cols-2 lg:grid-cols-4 overflow-hidden"
           >
             <div class="p-4 sm:p-5 border-r border-b border-white/8 lg:border-b-0">
-              <div class="text-xs text-[#8E98B0]">Remaining credits</div>
+              <div class="text-xs text-[#8E98B0]">Remaining points</div>
               <div
-                data-testid="metric-credits-remaining"
+                data-testid="metric-points-remaining"
                 class="mt-1.5 text-2xl font-semibold tracking-tight text-emerald-300 font-mono tabular-nums"
               >
-                ${metrics.creditsRemaining}
+                ${metrics.pointsRemaining}
               </div>
               <div class="mt-1 text-[11px] text-[#77819A] tabular-nums">
-                of ${metrics.creditsTotal} allocated
+                of ${metrics.pointsTotal} allocated (${metrics.pointsUsed} spent)
               </div>
             </div>
 

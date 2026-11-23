@@ -1,7 +1,39 @@
+export interface PointsConfig {
+  tier7Days: number;
+  tier30Days: number;
+  tier90Days: number;
+  tier180Days: number;
+  tier365Days: number;
+  lifetimePoints: number;
+  extraDevicePercent: number;
+}
+
+export const DEFAULT_POINTS_CONFIG: PointsConfig = {
+  tier7Days: 3,
+  tier30Days: 10,
+  tier90Days: 25,
+  tier180Days: 45,
+  tier365Days: 80,
+  lifetimePoints: 150,
+  extraDevicePercent: 50,
+};
+
+export interface PointsBreakdown {
+  basePoints: number;
+  extraDevices: number;
+  extraDeviceCostEach: number;
+  extraDevicePoints: number;
+  totalPoints: number;
+  tierLabel: string;
+}
+
 export interface ResellerProfile {
   id: string;
   name: string;
   contact: string;
+  pointsTotal?: number;
+  pointsUsed?: number;
+  pointsRemaining?: number;
   creditsTotal: number;
   creditsUsed: number;
   creditsRemaining: number;
@@ -21,6 +53,7 @@ export interface CustomerLicense {
   label: string;
   max_devices: number;
   days: number;
+  points_cost?: number;
   created_at: string;
   activated_at: string | null;
   expires_at: string | null;
@@ -56,6 +89,7 @@ export interface SiteMeta {
 
 export interface ResellerDashboardData {
   reseller: ResellerProfile;
+  pointsConfig?: PointsConfig;
   licenses: CustomerLicense[];
   devices: CustomerDevice[];
   resetRequests: ResetRequestRecord[];
@@ -72,6 +106,108 @@ export interface ValidationResult {
 
 const RESELLER_KEY_PATTERN = /^RS-[A-Za-z0-9_-]{32}$/;
 const CUSTOMER_KEY_PATTERN = /^CD-[A-Za-z0-9_-]{32}$/;
+
+export function normalizePointsConfig(raw?: Partial<PointsConfig> | null): PointsConfig {
+  const src = raw || {};
+  const pick = (value: unknown, fallback: number, min: number, max: number): number =>
+    typeof value === 'number' && Number.isInteger(value) && value >= min && value <= max ? value : fallback;
+  return {
+    tier7Days: pick(src.tier7Days, DEFAULT_POINTS_CONFIG.tier7Days, 1, 100000),
+    tier30Days: pick(src.tier30Days, DEFAULT_POINTS_CONFIG.tier30Days, 1, 100000),
+    tier90Days: pick(src.tier90Days, DEFAULT_POINTS_CONFIG.tier90Days, 1, 100000),
+    tier180Days: pick(src.tier180Days, DEFAULT_POINTS_CONFIG.tier180Days, 1, 100000),
+    tier365Days: pick(src.tier365Days, DEFAULT_POINTS_CONFIG.tier365Days, 1, 100000),
+    lifetimePoints: pick(src.lifetimePoints, DEFAULT_POINTS_CONFIG.lifetimePoints, 1, 100000),
+    extraDevicePercent: pick(src.extraDevicePercent, DEFAULT_POINTS_CONFIG.extraDevicePercent, 0, 200),
+  };
+}
+
+export function getResellerPoints(profile: ResellerProfile): {
+  total: number;
+  used: number;
+  remaining: number;
+} {
+  const total = Math.max(0, profile.pointsTotal ?? profile.creditsTotal ?? 0);
+  const used = Math.max(0, profile.pointsUsed ?? profile.creditsUsed ?? 0);
+  const remaining = Math.max(0, profile.pointsRemaining ?? profile.creditsRemaining ?? Math.max(0, total - used));
+  return { total, used, remaining };
+}
+
+export function calculateLicensePoints(
+  days: number,
+  maxDevices: number,
+  rawConfig?: Partial<PointsConfig> | null
+): PointsBreakdown {
+  const cfg = normalizePointsConfig(rawConfig);
+  const safeDays = Number.isFinite(days) ? Math.max(0, Math.floor(days)) : 0;
+  const safeDevices = Number.isFinite(maxDevices) ? Math.max(1, Math.floor(maxDevices)) : 1;
+
+  let basePoints = cfg.tier30Days;
+  let tierLabel = '8–30 days';
+  if (safeDays === 0) {
+    basePoints = cfg.lifetimePoints;
+    tierLabel = 'Lifetime';
+  } else if (safeDays <= 7) {
+    basePoints = cfg.tier7Days;
+    tierLabel = '1–7 days';
+  } else if (safeDays <= 30) {
+    basePoints = cfg.tier30Days;
+    tierLabel = '8–30 days';
+  } else if (safeDays <= 90) {
+    basePoints = cfg.tier90Days;
+    tierLabel = '31–90 days';
+  } else if (safeDays <= 180) {
+    basePoints = cfg.tier180Days;
+    tierLabel = '91–180 days';
+  } else if (safeDays <= 365) {
+    basePoints = cfg.tier365Days;
+    tierLabel = '181–365 days';
+  } else {
+    const years = Math.ceil(safeDays / 365);
+    basePoints = years * cfg.tier365Days;
+    tierLabel = `${years} yr multi-year`;
+  }
+
+  const extraDevices = Math.max(0, safeDevices - 1);
+  const extraDeviceCostEach =
+    cfg.extraDevicePercent > 0 ? Math.max(1, Math.ceil((basePoints * cfg.extraDevicePercent) / 100)) : 0;
+  const extraDevicePoints = extraDevices * extraDeviceCostEach;
+
+  return {
+    basePoints,
+    extraDevices,
+    extraDeviceCostEach,
+    extraDevicePoints,
+    totalPoints: basePoints + extraDevicePoints,
+    tierLabel,
+  };
+}
+
+export function getLicensePaidPoints(
+  license: Pick<CustomerLicense, 'days' | 'max_devices' | 'points_cost'>,
+  rawConfig?: Partial<PointsConfig> | null
+): number {
+  const recorded = typeof license.points_cost === 'number' && license.points_cost > 0 ? license.points_cost : 0;
+  const currentEquivalent = calculateLicensePoints(license.days, license.max_devices, rawConfig).totalPoints;
+  return Math.max(recorded, currentEquivalent);
+}
+
+export function calculateUpgradeDelta(
+  existing: Pick<CustomerLicense, 'days' | 'max_devices' | 'points_cost'>,
+  nextDays: number,
+  nextMaxDevices: number,
+  rawConfig?: Partial<PointsConfig> | null
+): { prevPaid: number; nextCost: number; upgradeDelta: number; nextBreakdown: PointsBreakdown } {
+  const prevPaid = getLicensePaidPoints(existing, rawConfig);
+  const nextBreakdown = calculateLicensePoints(nextDays, nextMaxDevices, rawConfig);
+  const nextCost = nextBreakdown.totalPoints;
+  const upgradeDelta = Math.max(0, nextCost - prevPaid);
+  return { prevPaid, nextCost, upgradeDelta, nextBreakdown };
+}
+
+export function formatPoints(value: number): string {
+  return value === 1 ? '1 pt' : `${value} pts`;
+}
 
 export function validateResellerKeyFormat(raw: string): ValidationResult {
   const value = raw.trim();
@@ -103,16 +239,15 @@ export interface CustomerKeyDraft {
 export function validateCustomerLicenseInput(
   input: CustomerKeyDraft,
   profile: ResellerProfile,
-  options: { mode: 'create' | 'edit'; activeDeviceCount?: number }
+  options: {
+    mode: 'create' | 'edit';
+    activeDeviceCount?: number;
+    pointsConfig?: Partial<PointsConfig> | null;
+    existingLicense?: Pick<CustomerLicense, 'days' | 'max_devices' | 'points_cost'>;
+  }
 ): ValidationResult {
   const label = input.label.trim();
   if (options.mode === 'create') {
-    if (profile.creditsRemaining <= 0) {
-      return {
-        ok: false,
-        error: 'You have 0 customer key credits remaining. Contact your administrator to top up your quota.',
-      };
-    }
     if (!label || label.length > 120) {
       return { ok: false, error: 'Enter a customer name or order label (1–120 characters).' };
     }
@@ -154,6 +289,30 @@ export function validateCustomerLicenseInput(
     };
   }
 
+  const pts = getResellerPoints(profile);
+  if (options.mode === 'create') {
+    const breakdown = calculateLicensePoints(input.days, input.maxDevices, options.pointsConfig);
+    if (breakdown.totalPoints > pts.remaining) {
+      return {
+        ok: false,
+        error: `Insufficient points. This license requires ${formatPoints(breakdown.totalPoints)}, and you have ${formatPoints(pts.remaining)} remaining.`,
+      };
+    }
+  } else if (options.existingLicense) {
+    const { upgradeDelta } = calculateUpgradeDelta(
+      options.existingLicense,
+      input.days,
+      input.maxDevices,
+      options.pointsConfig
+    );
+    if (upgradeDelta > pts.remaining) {
+      return {
+        ok: false,
+        error: `Insufficient points for this upgrade. It requires +${formatPoints(upgradeDelta)}, and you have ${formatPoints(pts.remaining)} remaining.`,
+      };
+    }
+  }
+
   return { ok: true };
 }
 
@@ -179,6 +338,10 @@ export function filterLicenses(
 }
 
 export interface DashboardMetrics {
+  pointsRemaining: number;
+  pointsTotal: number;
+  pointsUsed: number;
+  pointsUtilizationPct: number;
   creditsRemaining: number;
   creditsTotal: number;
   creditsUsed: number;
@@ -190,19 +353,20 @@ export interface DashboardMetrics {
 }
 
 export function computeDashboardMetrics(data: ResellerDashboardData, nowMs = Date.now()): DashboardMetrics {
-  const creditsTotal = Math.max(0, data.reseller.creditsTotal);
-  const creditsUsed = Math.max(0, data.reseller.creditsUsed);
-  const creditsRemaining = Math.max(0, data.reseller.creditsRemaining);
-  const creditUtilizationPct =
-    creditsTotal > 0 ? Math.min(100, Math.round((creditsUsed / creditsTotal) * 100)) : 0;
+  const pts = getResellerPoints(data.reseller);
+  const pointsUtilizationPct = pts.total > 0 ? Math.min(100, Math.round((pts.used / pts.total) * 100)) : 0;
   const activeLicenses = data.licenses.filter((lic) => getLicenseStatus(lic, nowMs) === 'active').length;
   const pendingResets = data.resetRequests.filter((req) => req.status === 'pending').length;
 
   return {
-    creditsRemaining,
-    creditsTotal,
-    creditsUsed,
-    creditUtilizationPct,
+    pointsRemaining: pts.remaining,
+    pointsTotal: pts.total,
+    pointsUsed: pts.used,
+    pointsUtilizationPct,
+    creditsRemaining: pts.remaining,
+    creditsTotal: pts.total,
+    creditsUsed: pts.used,
+    creditUtilizationPct: pointsUtilizationPct,
     totalIssued: data.licenses.length,
     activeLicenses,
     activeDevices: data.devices.length,
@@ -271,8 +435,18 @@ function generateDemoCustomerKey(seq: number): string {
 
 export interface DemoStore {
   getDashboard(): ResellerDashboardData;
-  createLicense(input: CustomerKeyDraft): { id: string; key: string; createdAt: string; reseller: ResellerProfile };
-  editLicense(input: { id: string; enabled: boolean; maxDevices: number; days: number; message: string }): void;
+  createLicense(input: CustomerKeyDraft): {
+    id: string;
+    key: string;
+    createdAt: string;
+    pointsCharged: number;
+    reseller: ResellerProfile;
+  };
+  editLicense(input: { id: string; enabled: boolean; maxDevices: number; days: number; message: string }): {
+    pointsCharged: number;
+    pointsCost: number;
+    reseller: ResellerProfile;
+  };
   removeDevice(id: string, deviceId: string): void;
   resolveReset(requestId: string, decision: 'approved' | 'declined', note: string): void;
 }
@@ -281,14 +455,105 @@ export function createDemoStore(nowMs = Date.now()): DemoStore {
   const isoOffset = (daysAgo: number): string => new Date(nowMs - daysAgo * 86400000).toISOString();
   const isoFuture = (daysAhead: number): string => new Date(nowMs + daysAhead * 86400000).toISOString();
 
+  const pointsConfig: PointsConfig = { ...DEFAULT_POINTS_CONFIG };
   let seq = 1;
+
+  const resellerId = 'RSL-8f12c9a0-4a1d-4c8b-9f12-77b6120a4411';
+  const licenses: CustomerLicense[] = [
+    {
+      id: 'L-1001a2b3-4c5d-4e6f-8a9b-010203040501',
+      label: 'Marcus Rivera · Pro 90d',
+      max_devices: 2,
+      days: 90,
+      points_cost: calculateLicensePoints(90, 2, pointsConfig).totalPoints,
+      created_at: isoOffset(12),
+      activated_at: isoOffset(11),
+      expires_at: isoFuture(79),
+      enabled: 1,
+      message: '',
+      reseller_id: resellerId,
+    },
+    {
+      id: 'L-1002a2b3-4c5d-4e6f-8a9b-010203040502',
+      label: 'Kira Tanaka · Annual Studio',
+      max_devices: 3,
+      days: 365,
+      points_cost: calculateLicensePoints(365, 3, pointsConfig).totalPoints,
+      created_at: isoOffset(20),
+      activated_at: isoOffset(19),
+      expires_at: isoFuture(346),
+      enabled: 1,
+      message: '',
+      reseller_id: resellerId,
+    },
+    {
+      id: 'L-1003a2b3-4c5d-4e6f-8a9b-010203040503',
+      label: 'Order #4821 · David Chen',
+      max_devices: 1,
+      days: 30,
+      points_cost: calculateLicensePoints(30, 1, pointsConfig).totalPoints,
+      created_at: isoOffset(3),
+      activated_at: null,
+      expires_at: null,
+      enabled: 1,
+      message: '',
+      reseller_id: resellerId,
+    },
+    {
+      id: 'L-1004a2b3-4c5d-4e6f-8a9b-010203040504',
+      label: 'Pulse Media Clips · Team',
+      max_devices: 3,
+      days: 180,
+      points_cost: calculateLicensePoints(180, 3, pointsConfig).totalPoints,
+      created_at: isoOffset(28),
+      activated_at: isoOffset(27),
+      expires_at: isoFuture(153),
+      enabled: 1,
+      message: '',
+      reseller_id: resellerId,
+    },
+    {
+      id: 'L-1005a2b3-4c5d-4e6f-8a9b-010203040505',
+      label: 'Order #4610 · Chargeback Hold',
+      max_devices: 1,
+      days: 30,
+      points_cost: calculateLicensePoints(30, 1, pointsConfig).totalPoints,
+      created_at: isoOffset(34),
+      activated_at: isoOffset(33),
+      expires_at: isoOffset(3),
+      enabled: 0,
+      message: 'Paused pending payment confirmation.',
+      reseller_id: resellerId,
+    },
+    {
+      id: 'L-1006a2b3-4c5d-4e6f-8a9b-010203040506',
+      label: 'Nadia Santos · Trial 7d',
+      max_devices: 1,
+      days: 7,
+      points_cost: calculateLicensePoints(7, 1, pointsConfig).totalPoints,
+      created_at: isoOffset(18),
+      activated_at: isoOffset(17),
+      expires_at: isoOffset(10),
+      enabled: 1,
+      message: '',
+      reseller_id: resellerId,
+    },
+  ];
+
+  const initialUsed = licenses.reduce((sum, item) => sum + (item.points_cost || 0), 0);
+  const initialTotal = 500;
+  const initialRemaining = Math.max(0, initialTotal - initialUsed);
+
   const reseller: ResellerProfile = {
-    id: 'RSL-8f12c9a0-4a1d-4c8b-9f12-77b6120a4411',
+    id: resellerId,
     name: 'Northstar Creator Store',
     contact: 'ops@northstarclips.example',
-    creditsTotal: 25,
-    creditsUsed: 6,
-    creditsRemaining: 19,
+    pointsTotal: initialTotal,
+    pointsUsed: initialUsed,
+    pointsRemaining: initialRemaining,
+    creditsTotal: initialTotal,
+    creditsUsed: initialUsed,
+    creditsRemaining: initialRemaining,
     maxDaysPerKey: 365,
     allowLifetime: false,
     maxDevicesPerKey: 3,
@@ -299,81 +564,6 @@ export function createDemoStore(nowMs = Date.now()): DemoStore {
     keyVersion: 2,
     message: '',
   };
-
-  const licenses: CustomerLicense[] = [
-    {
-      id: 'L-1001a2b3-4c5d-4e6f-8a9b-010203040501',
-      label: 'Marcus Rivera · Pro 90d',
-      max_devices: 2,
-      days: 90,
-      created_at: isoOffset(12),
-      activated_at: isoOffset(11),
-      expires_at: isoFuture(79),
-      enabled: 1,
-      message: '',
-      reseller_id: reseller.id,
-    },
-    {
-      id: 'L-1002a2b3-4c5d-4e6f-8a9b-010203040502',
-      label: 'Kira Tanaka · Annual Studio',
-      max_devices: 3,
-      days: 365,
-      created_at: isoOffset(20),
-      activated_at: isoOffset(19),
-      expires_at: isoFuture(346),
-      enabled: 1,
-      message: '',
-      reseller_id: reseller.id,
-    },
-    {
-      id: 'L-1003a2b3-4c5d-4e6f-8a9b-010203040503',
-      label: 'Order #4821 · David Chen',
-      max_devices: 1,
-      days: 30,
-      created_at: isoOffset(3),
-      activated_at: null,
-      expires_at: null,
-      enabled: 1,
-      message: '',
-      reseller_id: reseller.id,
-    },
-    {
-      id: 'L-1004a2b3-4c5d-4e6f-8a9b-010203040504',
-      label: 'Pulse Media Clips · Team',
-      max_devices: 3,
-      days: 180,
-      created_at: isoOffset(28),
-      activated_at: isoOffset(27),
-      expires_at: isoFuture(153),
-      enabled: 1,
-      message: '',
-      reseller_id: reseller.id,
-    },
-    {
-      id: 'L-1005a2b3-4c5d-4e6f-8a9b-010203040505',
-      label: 'Order #4610 · Chargeback Hold',
-      max_devices: 1,
-      days: 30,
-      created_at: isoOffset(34),
-      activated_at: isoOffset(33),
-      expires_at: isoOffset(3),
-      enabled: 0,
-      message: 'Paused pending payment confirmation.',
-      reseller_id: reseller.id,
-    },
-    {
-      id: 'L-1006a2b3-4c5d-4e6f-8a9b-010203040506',
-      label: 'Nadia Santos · Trial 7d',
-      max_devices: 1,
-      days: 7,
-      created_at: isoOffset(18),
-      activated_at: isoOffset(17),
-      expires_at: isoOffset(10),
-      enabled: 1,
-      message: '',
-      reseller_id: reseller.id,
-    },
-  ];
 
   let devices: CustomerDevice[] = [
     {
@@ -445,8 +635,18 @@ export function createDemoStore(nowMs = Date.now()): DemoStore {
     downloadUrl: 'https://autodownloader-r2.digital-world-9896a4.workers.dev/Clip-Downloader-Setup.exe',
   };
 
+  const syncBalance = (delta: number): void => {
+    const nextUsed = (reseller.pointsUsed ?? reseller.creditsUsed) + delta;
+    const nextRem = Math.max(0, (reseller.pointsTotal ?? reseller.creditsTotal) - nextUsed);
+    reseller.pointsUsed = nextUsed;
+    reseller.pointsRemaining = nextRem;
+    reseller.creditsUsed = nextUsed;
+    reseller.creditsRemaining = nextRem;
+  };
+
   const cloneState = (): ResellerDashboardData => ({
     reseller: { ...reseller },
+    pointsConfig: { ...pointsConfig },
     licenses: licenses.map((item) => ({ ...item })),
     devices: devices.map((item) => ({ ...item })),
     resetRequests: resetRequests.map((item) => ({ ...item })),
@@ -456,8 +656,9 @@ export function createDemoStore(nowMs = Date.now()): DemoStore {
   return {
     getDashboard: () => cloneState(),
     createLicense(input) {
-      const check = validateCustomerLicenseInput(input, reseller, { mode: 'create' });
+      const check = validateCustomerLicenseInput(input, reseller, { mode: 'create', pointsConfig });
       if (!check.ok) throw new Error(check.error || 'Invalid license settings.');
+      const pointsCharged = calculateLicensePoints(input.days, input.maxDevices, pointsConfig).totalPoints;
       const nowIso = new Date().toISOString();
       const id = `L-demo${String(seq).padStart(4, '0')}-4c5d-4e6f-8a9b-0102030405${String(seq).padStart(2, '0')}`;
       const key = generateDemoCustomerKey(seq++);
@@ -466,6 +667,7 @@ export function createDemoStore(nowMs = Date.now()): DemoStore {
         label: input.label.trim(),
         max_devices: input.maxDevices,
         days: input.days,
+        points_cost: pointsCharged,
         created_at: nowIso,
         activated_at: null,
         expires_at: null,
@@ -473,9 +675,8 @@ export function createDemoStore(nowMs = Date.now()): DemoStore {
         message: '',
         reseller_id: reseller.id,
       });
-      reseller.creditsUsed += 1;
-      reseller.creditsRemaining = Math.max(0, reseller.creditsTotal - reseller.creditsUsed);
-      return { id, key, createdAt: nowIso, reseller: { ...reseller } };
+      syncBalance(pointsCharged);
+      return { id, key, createdAt: nowIso, pointsCharged, reseller: { ...reseller } };
     },
     editLicense(input) {
       const lic = licenses.find((item) => item.id === input.id);
@@ -484,17 +685,24 @@ export function createDemoStore(nowMs = Date.now()): DemoStore {
       const check = validateCustomerLicenseInput(
         { label: lic.label, maxDevices: input.maxDevices, days: input.days },
         reseller,
-        { mode: 'edit', activeDeviceCount: activeCount }
+        { mode: 'edit', activeDeviceCount: activeCount, pointsConfig, existingLicense: lic }
       );
       if (!check.ok) throw new Error(check.error || 'Invalid license settings.');
+      const { prevPaid, upgradeDelta } = calculateUpgradeDelta(lic, input.days, input.maxDevices, pointsConfig);
+      const nextPointsCost = prevPaid + upgradeDelta;
       lic.enabled = input.enabled ? 1 : 0;
       lic.max_devices = input.maxDevices;
       lic.days = input.days;
+      lic.points_cost = nextPointsCost;
       lic.message = input.message.trim();
       lic.expires_at =
         lic.activated_at && input.days > 0
           ? new Date(Date.parse(lic.activated_at) + input.days * 86400000).toISOString()
           : null;
+      if (upgradeDelta > 0) {
+        syncBalance(upgradeDelta);
+      }
+      return { pointsCharged: upgradeDelta, pointsCost: nextPointsCost, reseller: { ...reseller } };
     },
     removeDevice(id, deviceId) {
       devices = devices.filter((d) => !(d.license_id === id && d.device_id === deviceId));

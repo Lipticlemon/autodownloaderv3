@@ -1,8 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  calculateLicensePoints,
+  calculateUpgradeDelta,
   computeDashboardMetrics,
   createDemoStore,
+  DEFAULT_POINTS_CONFIG,
   escapeHtml,
   filterLicenses,
   getLicenseStatus,
@@ -16,9 +19,12 @@ const sampleProfile: ResellerProfile = {
   id: 'RSL-00000000-0000-4000-8000-000000000001',
   name: 'Partner Hub',
   contact: 'partner@example.com',
-  creditsTotal: 10,
-  creditsUsed: 8,
-  creditsRemaining: 2,
+  pointsTotal: 100,
+  pointsUsed: 60,
+  pointsRemaining: 40,
+  creditsTotal: 100,
+  creditsUsed: 60,
+  creditsRemaining: 40,
   maxDaysPerKey: 90,
   allowLifetime: false,
   maxDevicesPerKey: 2,
@@ -45,10 +51,41 @@ test('validateResellerKeyFormat accepts valid RS- keys and rejects CD- customer 
   assert.equal(validateResellerKeyFormat('RS-too-short').ok, false);
 });
 
-test('validateCustomerLicenseInput enforces credit quota, max days, max devices, and lifetime policy', () => {
+test('calculateLicensePoints scales dynamically across duration tiers, multi-year plans, and extra devices', () => {
+  assert.equal(calculateLicensePoints(7, 1, DEFAULT_POINTS_CONFIG).totalPoints, 3);
+  assert.equal(calculateLicensePoints(30, 1, DEFAULT_POINTS_CONFIG).totalPoints, 10);
+  assert.equal(calculateLicensePoints(30, 2, DEFAULT_POINTS_CONFIG).totalPoints, 15);
+  assert.equal(calculateLicensePoints(90, 1, DEFAULT_POINTS_CONFIG).totalPoints, 25);
+  assert.equal(calculateLicensePoints(90, 2, DEFAULT_POINTS_CONFIG).totalPoints, 38);
+  assert.equal(calculateLicensePoints(180, 3, DEFAULT_POINTS_CONFIG).totalPoints, 91);
+  assert.equal(calculateLicensePoints(365, 3, DEFAULT_POINTS_CONFIG).totalPoints, 160);
+  assert.equal(calculateLicensePoints(0, 1, DEFAULT_POINTS_CONFIG).totalPoints, 150);
+  assert.equal(calculateLicensePoints(730, 1, DEFAULT_POINTS_CONFIG).totalPoints, 160);
+
+  // Zero extra-device surcharge leaves multi-PC licenses at base cost
+  assert.equal(
+    calculateLicensePoints(30, 4, { ...DEFAULT_POINTS_CONFIG, extraDevicePercent: 0 }).totalPoints,
+    10
+  );
+});
+
+test('calculateUpgradeDelta charges only positive upgrades and never charges downgrades', () => {
+  const existing = { days: 30, max_devices: 1, points_cost: 10 };
+  const upgrade = calculateUpgradeDelta(existing, 90, 1, DEFAULT_POINTS_CONFIG);
+  assert.equal(upgrade.prevPaid, 10);
+  assert.equal(upgrade.nextCost, 25);
+  assert.equal(upgrade.upgradeDelta, 15);
+
+  const downgrade = calculateUpgradeDelta(existing, 7, 1, DEFAULT_POINTS_CONFIG);
+  assert.equal(downgrade.upgradeDelta, 0);
+});
+
+test('validateCustomerLicenseInput enforces points balance, upgrade delta, max days, max devices, and lifetime policy', () => {
+  // 90d / 2PC costs 38 pts <= 40 remaining
   assert.equal(
     validateCustomerLicenseInput({ label: 'Client A', maxDevices: 2, days: 90 }, sampleProfile, {
       mode: 'create',
+      pointsConfig: DEFAULT_POINTS_CONFIG,
     }).ok,
     true
   );
@@ -56,6 +93,7 @@ test('validateCustomerLicenseInput enforces credit quota, max days, max devices,
   // Exceeds maxDaysPerKey
   const overDays = validateCustomerLicenseInput({ label: 'Client A', maxDevices: 1, days: 365 }, sampleProfile, {
     mode: 'create',
+    pointsConfig: DEFAULT_POINTS_CONFIG,
   });
   assert.equal(overDays.ok, false);
   assert.match(overDays.error || '', /90 days/);
@@ -63,6 +101,7 @@ test('validateCustomerLicenseInput enforces credit quota, max days, max devices,
   // Lifetime disallowed
   const noLife = validateCustomerLicenseInput({ label: 'Client A', maxDevices: 1, days: 0 }, sampleProfile, {
     mode: 'create',
+    pointsConfig: DEFAULT_POINTS_CONFIG,
   });
   assert.equal(noLife.ok, false);
   assert.match(noLife.error || '', /Lifetime/i);
@@ -70,27 +109,42 @@ test('validateCustomerLicenseInput enforces credit quota, max days, max devices,
   // Exceeds maxDevicesPerKey
   const overDev = validateCustomerLicenseInput({ label: 'Client A', maxDevices: 4, days: 30 }, sampleProfile, {
     mode: 'create',
+    pointsConfig: DEFAULT_POINTS_CONFIG,
   });
   assert.equal(overDev.ok, false);
 
-  // Exhausted credits
-  const emptyCredits = validateCustomerLicenseInput(
-    { label: 'Client A', maxDevices: 1, days: 30 },
-    { ...sampleProfile, creditsUsed: 10, creditsRemaining: 0 },
-    { mode: 'create' }
+  // Insufficient points on create (90d/2PC = 38 pts > 20 remaining)
+  const lowPoints = validateCustomerLicenseInput(
+    { label: 'Client A', maxDevices: 2, days: 90 },
+    { ...sampleProfile, pointsUsed: 80, pointsRemaining: 20, creditsUsed: 80, creditsRemaining: 20 },
+    { mode: 'create', pointsConfig: DEFAULT_POINTS_CONFIG }
   );
-  assert.equal(emptyCredits.ok, false);
-  assert.match(emptyCredits.error || '', /0 customer key credits/);
+  assert.equal(lowPoints.ok, false);
+  assert.match(lowPoints.error || '', /Insufficient points/i);
+
+  // Insufficient points on upgrade (30d/1PC -> 90d/2PC requires +28 pts > 10 remaining)
+  const lowUpgrade = validateCustomerLicenseInput(
+    { label: 'Client A', maxDevices: 2, days: 90 },
+    { ...sampleProfile, pointsUsed: 90, pointsRemaining: 10, creditsUsed: 90, creditsRemaining: 10 },
+    {
+      mode: 'edit',
+      pointsConfig: DEFAULT_POINTS_CONFIG,
+      existingLicense: { days: 30, max_devices: 1, points_cost: 10 },
+    }
+  );
+  assert.equal(lowUpgrade.ok, false);
+  assert.match(lowUpgrade.error || '', /Insufficient points/i);
 
   // Edit cannot lower maxDevices below active devices
   const belowActive = validateCustomerLicenseInput({ label: 'Client A', maxDevices: 1, days: 30 }, sampleProfile, {
     mode: 'edit',
     activeDeviceCount: 2,
+    pointsConfig: DEFAULT_POINTS_CONFIG,
   });
   assert.equal(belowActive.ok, false);
 });
 
-test('getLicenseStatus, filterLicenses, and computeDashboardMetrics work accurately', () => {
+test('getLicenseStatus, filterLicenses, and computeDashboardMetrics work accurately with points accounting', () => {
   const fixedNow = Date.parse('2026-06-01T12:00:00.000Z');
   const store = createDemoStore(fixedNow);
   const data = store.getDashboard();
@@ -105,23 +159,43 @@ test('getLicenseStatus, filterLicenses, and computeDashboardMetrics work accurat
   assert.equal(filterLicenses(data.licenses, 'marcus', 'all', fixedNow).length, 1);
 
   const metrics = computeDashboardMetrics(data, fixedNow);
-  assert.equal(metrics.creditsRemaining, 19);
+  // 38 + 160 + 10 + 91 + 10 + 3 = 312 pts used out of 500 -> 188 remaining
+  assert.equal(metrics.pointsTotal, 500);
+  assert.equal(metrics.pointsUsed, 312);
+  assert.equal(metrics.pointsRemaining, 188);
   assert.equal(metrics.totalIssued, 6);
   assert.equal(metrics.activeDevices, 6);
   assert.equal(metrics.pendingResets, 1);
 });
 
-test('DemoStore creates CD- keys, decrements credits, and clears devices when approving reset', () => {
+test('DemoStore deducts dynamic points on create, charges upgrade deltas on edit, and clears devices on reset', () => {
   const store = createDemoStore(Date.parse('2026-06-01T12:00:00.000Z'));
   const before = store.getDashboard();
-  const created = store.createLicense({ label: 'Client Studio Alpha', maxDevices: 2, days: 30 });
 
+  // 90d / 2 PCs = 25 + 13 = 38 pts
+  const created = store.createLicense({ label: 'Client Studio Alpha', maxDevices: 2, days: 90 });
   assert.match(created.key, /^CD-[A-Za-z0-9]{32}$/);
-  assert.equal(created.reseller.creditsRemaining, before.reseller.creditsRemaining - 1);
+  assert.equal(created.pointsCharged, 38);
+  assert.equal(created.reseller.pointsRemaining, (before.reseller.pointsRemaining ?? 0) - 38);
 
   const afterCreate = store.getDashboard();
   assert.equal(afterCreate.licenses.length, before.licenses.length + 1);
   assert.equal(afterCreate.licenses[0].label, 'Client Studio Alpha');
+  assert.equal(afterCreate.licenses[0].points_cost, 38);
+
+  // Upgrade David Chen's 30d/1PC (10 pts) to 90d/1PC (25 pts) -> +15 pts
+  const davidLic = afterCreate.licenses.find((l) => l.label.includes('David Chen'));
+  assert.ok(davidLic);
+  const editRes = store.editLicense({
+    id: davidLic.id,
+    enabled: true,
+    maxDevices: 1,
+    days: 90,
+    message: '',
+  });
+  assert.equal(editRes.pointsCharged, 15);
+  assert.equal(editRes.pointsCost, 25);
+  assert.equal(editRes.reseller.pointsRemaining, (created.reseller.pointsRemaining ?? 0) - 15);
 
   const pendingReq = afterCreate.resetRequests.find((r) => r.status === 'pending');
   assert.ok(pendingReq);

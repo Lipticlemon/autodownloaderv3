@@ -4,22 +4,24 @@ import { mkdirSync } from 'node:fs';
 import { dirname,join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import worker,{LicenseStore} from './worker.mjs';
-const records=new Map(),devices=new Map(),attempts=new Map(),rates=new Map(),preferences=new Map(),resetRequests=new Map(),siteConfig=new Map(),fxCache=new Map(),referralAccounts=new Map(),referralClaims=new Map(),referralConfig=new Map(),resellers=new Map();
+const records=new Map(),devices=new Map(),attempts=new Map(),rates=new Map(),preferences=new Map(),resetRequests=new Map(),siteConfig=new Map(),fxCache=new Map(),referralAccounts=new Map(),referralClaims=new Map(),referralConfig=new Map(),resellers=new Map(),pointsConfigStore=new Map();
 class Sql {
   exec(q,...a){
     if(q.startsWith('CREATE TABLE')||q.startsWith('CREATE INDEX')||q.startsWith('ALTER TABLE'))return [];
-    if(q.startsWith('INSERT INTO licenses')){const [id,hash,label,max,days,created,reseller_id=null]=a;records.set(id,{id,key_hash:hash,label,max_devices:max,days,created_at:created,activated_at:null,expires_at:null,enabled:1,message:'',reseller_id});return [];}
+    if(q.startsWith('INSERT INTO licenses')){const [id,hash,label,max,days,created,reseller_id=null,points_cost=0]=a;records.set(id,{id,key_hash:hash,label,max_devices:max,days,created_at:created,activated_at:null,expires_at:null,enabled:1,message:'',reseller_id,points_cost});return [];}
     if(q.startsWith('SELECT * FROM licenses WHERE key_hash='))return [...records.values()].filter(x=>x.key_hash===a[0]).map(x=>({...x}));
     if(q.startsWith('SELECT revision,quality,names FROM license_preferences'))return preferences.has(a[0])?[{...preferences.get(a[0])}]:[];
     if(q.startsWith('INSERT INTO license_preferences')){preferences.set(a[0],{revision:a[1],quality:a[2],names:a[3]});return [];}
     if(q.startsWith('SELECT * FROM licenses WHERE id='))return records.has(a[0])?[{...records.get(a[0])}]:[];
     if(q.startsWith('UPDATE licenses SET expires_at=')){records.get(a[1]).expires_at=a[0];return [];}
+    if(q.startsWith('SELECT id,activated_at,reseller_id,days,max_devices,points_cost FROM licenses')){const r=records.get(a[0]);return r?[{id:r.id,activated_at:r.activated_at,reseller_id:r.reseller_id,days:r.days,max_devices:r.max_devices,points_cost:r.points_cost||0}]:[];}
     if(q.startsWith('SELECT id,activated_at,reseller_id FROM licenses'))return records.has(a[0])?[{id:a[0],activated_at:records.get(a[0]).activated_at,reseller_id:records.get(a[0]).reseller_id}]:[];
     if(q.startsWith('SELECT id,activated_at FROM licenses'))return records.has(a[0])?[{id:a[0],activated_at:records.get(a[0]).activated_at}]:[];
     if(q.startsWith('SELECT device_id FROM devices')){const x=devices.get(a[0]+'|'+a[1]);return x?[x]:[];}
     if(q.startsWith('SELECT count(*)'))return [{total:[...devices.values()].filter(x=>x.license_id===a[0]).length}];
     if(q.startsWith('UPDATE licenses SET activated_at')){Object.assign(records.get(a[2]),{activated_at:a[0],expires_at:a[1]});return [];}
     if(q.startsWith('INSERT INTO devices')){const [license_id,device_id,last_ip,last_seen]=a;devices.set(license_id+'|'+device_id,{license_id,device_id,last_ip,last_seen});return [];}
+    if(q.startsWith('UPDATE licenses SET max_devices=?,enabled=?,message=?,days=?,expires_at=?,points_cost=?')){Object.assign(records.get(a[6]),{max_devices:a[0],enabled:a[1],message:a[2],days:a[3],expires_at:a[4],points_cost:a[5]});return [];}
     if(q.startsWith('UPDATE licenses SET max_devices')){Object.assign(records.get(a[5]),{max_devices:a[0],enabled:a[1],message:a[2],days:a[3],expires_at:a[4]});return [];}
     if(q.startsWith('DELETE FROM devices WHERE license_id=? AND')){devices.delete(a[0]+'|'+a[1]);return [];}
     if(q.startsWith('DELETE FROM devices WHERE license_id=?')){for(const [k,v] of devices){if(v.license_id===a[0])devices.delete(k);}return [];}
@@ -31,7 +33,10 @@ class Sql {
     if(q.startsWith('INSERT INTO resellers')){const [id,key_hash,name,contact,credits_total,max_days_per_key,allow_lifetime,max_devices_per_key,days,created_at,expires_at]=a;resellers.set(id,{id,key_hash,name,contact,credits_total,credits_used:0,max_days_per_key,allow_lifetime,max_devices_per_key,days,created_at,expires_at,enabled:1,key_version:1,message:''});return [];}
     if(q.startsWith('UPDATE resellers SET name=?')){Object.assign(resellers.get(a[10]),{name:a[0],contact:a[1],credits_total:a[2],max_days_per_key:a[3],allow_lifetime:a[4],max_devices_per_key:a[5],days:a[6],expires_at:a[7],enabled:a[8],message:a[9]});return [];}
     if(q.startsWith('UPDATE resellers SET key_hash=?')){Object.assign(resellers.get(a[2]),{key_hash:a[0],key_version:a[1]});return [];}
+    if(q.startsWith('UPDATE resellers SET credits_used=credits_used+?')){resellers.get(a[1]).credits_used+=Number(a[0]);return [];}
     if(q.startsWith('UPDATE resellers SET credits_used=credits_used+1')){resellers.get(a[0]).credits_used+=1;return [];}
+    if(q.startsWith('SELECT payload,updated_at FROM reseller_points_config'))return pointsConfigStore.has(1)?[{...pointsConfigStore.get(1)}]:[];
+    if(q.startsWith('INSERT INTO reseller_points_config')){pointsConfigStore.set(1,{payload:a[0],updated_at:a[1]});return [];}
     if(q.startsWith('SELECT license_id,'))return [...devices.values()];
     if(q.startsWith('SELECT id,license_id,device_id,reason,status,admin_note,created_at,resolved_at,notified FROM reset_requests WHERE license_id=?'))return [...resetRequests.values()].filter(x=>x.license_id===a[0]).sort((x,y)=>String(y.created_at).localeCompare(String(x.created_at))).slice(0,1);
     if(q.startsWith('SELECT id,license_id,device_id,reason,status,admin_note,created_at,resolved_at,notified FROM reset_requests ORDER BY'))return [...resetRequests.values()].sort((x,y)=>String(y.created_at).localeCompare(String(x.created_at)));
@@ -287,15 +292,15 @@ async function resellerReq(path,data={},token='',options={}){
   const parsed=await response.json();
   return {response,parsed};
 }
-// Admin creates Reseller A (2 credits, max 90d, max 2 devices, no lifetime) & Reseller B (5 credits, lifetime allowed)
-r=await request('/api/admin/resellers-create',{name:'Partner Studio A',contact:'@studioA',creditsTotal:2,maxDaysPerKey:90,allowLifetime:false,maxDevicesPerKey:2,days:365});
+// Admin creates Reseller A (45 points, max 90d, max 2 devices, no lifetime) & Reseller B (250 points, lifetime allowed)
+r=await request('/api/admin/resellers-create',{name:'Partner Studio A',contact:'@studioA',pointsTotal:45,maxDaysPerKey:90,allowLifetime:false,maxDevicesPerKey:2,days:365});
 assert.equal(r.response.status,200);
 const rslA=r.parsed;
 assert.match(rslA.key,/^RS-[A-Za-z0-9_-]{32}$/,'Reseller key must use separate RS- prefix');
 assert.match(rslA.id,/^RSL-[0-9a-f-]{36}$/);
 assert(!JSON.stringify([...store.sql.exec('SELECT * FROM resellers WHERE id=?',rslA.id)]).includes(rslA.key),'Reseller key must be hashed at rest');
 
-r=await request('/api/admin/resellers-create',{name:'Partner Studio B',contact:'@studioB',creditsTotal:5,maxDaysPerKey:365,allowLifetime:true,maxDevicesPerKey:5,days:0});
+r=await request('/api/admin/resellers-create',{name:'Partner Studio B',contact:'@studioB',pointsTotal:250,maxDaysPerKey:365,allowLifetime:true,maxDevicesPerKey:5,days:0});
 assert.equal(r.response.status,200);
 const rslB=r.parsed;
 
@@ -312,13 +317,14 @@ r=await resellerReq('/api/reseller/login',{key:rslA.key},'',{ip:'198.51.100.71'}
 assert.equal(r.response.status,200);
 assert.equal(r.response.headers.get('access-control-allow-origin'),rslOrigin,'Scoped CORS must echo exact allowed origin');
 assert.ok(r.parsed.token,'Reseller login must return Bearer token');
+assert.equal(r.parsed.pointsConfig.tier30Days,10,'Default 30-day rate must be 10 points');
 let tokenA=r.parsed.token;
 
 r=await resellerReq('/api/reseller/login',{key:rslB.key},'',{ip:'198.51.100.72'});
 assert.equal(r.response.status,200);
 const tokenB=r.parsed.token;
 
-// Policy cap enforcement on Reseller A (max 90d, max 2 devices, allowLifetime=false, 2 credits)
+// Policy cap enforcement on Reseller A (max 90d, max 2 devices, allowLifetime=false, 45 points)
 r=await resellerReq('/api/reseller/create-license',{label:'Too Long',maxDevices:1,days:365},tokenA);
 assert.equal(r.response.status,400,'Days above reseller maxDaysPerKey must fail');
 r=await resellerReq('/api/reseller/create-license',{label:'No Lifetime',maxDevices:1,days:0},tokenA);
@@ -326,19 +332,42 @@ assert.equal(r.response.status,403,'Lifetime key when allowLifetime=false must f
 r=await resellerReq('/api/reseller/create-license',{label:'Too Many Devices',maxDevices:5,days:30},tokenA);
 assert.equal(r.response.status,400,'Devices above reseller maxDevicesPerKey must fail');
 
-// Reseller A issues 2 valid CD- customer keys -> 3rd attempt blocked by exhausted quota
+// Dynamic points deduction:
+// Client One: 30 days, 2 devices -> 10 base + 5 extra PC (50%) = 15 points (45 - 15 = 30 remaining)
 r=await resellerReq('/api/reseller/create-license',{label:'Client One',maxDevices:2,days:30},tokenA);
 assert.equal(r.response.status,200);
 assert.match(r.parsed.key,/^CD-[A-Za-z0-9_-]{32}$/);
-assert.equal(r.parsed.reseller.creditsRemaining,1);
+assert.equal(r.parsed.pointsCharged,15,'30d 2-device key must deduct 15 points');
+assert.equal(r.parsed.reseller.pointsRemaining,30);
 const rslCust1=r.parsed;
 
+// Client Two: 60 days (31-90d tier), 1 device -> 25 points (30 - 25 = 5 remaining)
 r=await resellerReq('/api/reseller/create-license',{label:'Client Two',maxDevices:1,days:60},tokenA);
 assert.equal(r.response.status,200);
-assert.equal(r.parsed.reseller.creditsRemaining,0);
+assert.equal(r.parsed.pointsCharged,25,'60d 1-device key must deduct 25 points');
+assert.equal(r.parsed.reseller.pointsRemaining,5);
 
-r=await resellerReq('/api/reseller/create-license',{label:'Client Three Over Quota',maxDevices:1,days:30},tokenA);
-assert.equal(r.response.status,403,'Exhausted reseller credits must block new customer key creation');
+// Client Three: 30 days (10 pts) rejected because only 5 points remain
+r=await resellerReq('/api/reseller/create-license',{label:'Client Three Too Expensive',maxDevices:1,days:30},tokenA);
+assert.equal(r.response.status,403,'Insufficient points must block higher-cost license');
+
+// Upgrading Client Two from 60d/1PC (25 pts) to 60d/2PC (38 pts, delta 13 pts) blocked because only 5 pts remain
+r=await resellerReq('/api/reseller/edit-license',{id:r.parsed.id||rslCust1.id,enabled:true,maxDevices:2,days:90,message:''},tokenA);
+assert.equal(r.response.status,403,'Upgrade requiring more points than remaining must be rejected');
+
+// Client Three: 7 days, 1 device (3 pts) SUCCEEDS with 5 points remaining -> leaves 2 points!
+r=await resellerReq('/api/reseller/create-license',{label:'Client Trial 7d',maxDevices:1,days:7},tokenA);
+assert.equal(r.response.status,200);
+assert.equal(r.parsed.pointsCharged,3);
+assert.equal(r.parsed.reseller.pointsRemaining,2);
+
+// Admin customizes points config -> immediately applies to reseller pricing
+r=await request('/api/admin/reseller-points-save',{config:{tier7Days:4,tier30Days:12,tier90Days:30,tier180Days:55,tier365Days:90,lifetimePoints:200,extraDevicePercent:50}});
+assert.equal(r.response.status,200);
+assert.equal(r.parsed.pointsConfig.tier30Days,12);
+// Reset back to defaults for clean verification
+r=await request('/api/admin/reseller-points-save',{config:{tier7Days:3,tier30Days:10,tier90Days:25,tier180Days:45,tier365Days:80,lifetimePoints:150,extraDevicePercent:50}});
+assert.equal(r.response.status,200);
 
 // Reseller-issued CD- key validates cleanly on customer app with Ed25519 proof
 r=await request('/api/validate',{key:rslCust1.key,deviceId:one,nonce:'11112222333344445555666677778888'},{ip:'198.51.100.73'});
@@ -366,10 +395,10 @@ assert.equal(r.response.status,404,'Reseller B must not remove device from Resel
 r=await resellerReq('/api/reseller/resolve-reset',{requestId:rslResetId,decision:'approved',note:'nope'},tokenB);
 assert.equal(r.response.status,404,'Reseller B must not resolve Reseller A reset request');
 
-// Reseller A sees their own 2 keys + 1 reset request, approves reset (clears devices)
+// Reseller A sees their own 3 keys + 1 reset request, approves reset (clears devices)
 r=await resellerReq('/api/reseller/dashboard',{},tokenA);
 assert.equal(r.response.status,200);
-assert.equal(r.parsed.licenses.length,2);
+assert.equal(r.parsed.licenses.length,3);
 assert.equal(r.parsed.resetRequests.length,1);
 r=await resellerReq('/api/reseller/resolve-reset',{requestId:rslResetId,decision:'approved',note:'Approved by Partner Studio A'},tokenA);
 assert.equal(r.response.status,200);
@@ -377,6 +406,14 @@ assert.equal(r.parsed.status,'approved');
 r=await request('/api/license-info',{key:rslCust1.key,deviceId:one},{ip:'198.51.100.73'});
 assert.equal(r.parsed.activeDevices,0,'Reseller approval must clear customer devices');
 assert.equal(r.parsed.resetRequest.adminNote,'Approved by Partner Studio A');
+
+// Admin tops up Reseller A to 100 points, then Reseller A upgrades Client One from 30d/2PC (15 pts) -> 90d/2PC (38 pts, delta = 23 pts)
+r=await request('/api/admin/resellers-edit',{id:rslA.id,name:'Partner Studio A',contact:'@studioA',pointsTotal:100,maxDaysPerKey:90,allowLifetime:false,maxDevicesPerKey:2,days:365,enabled:true,message:''});
+assert.equal(r.response.status,200);
+r=await resellerReq('/api/reseller/edit-license',{id:rslCust1.id,enabled:true,maxDevices:2,days:90,message:''},tokenA);
+assert.equal(r.response.status,200);
+assert.equal(r.parsed.pointsCharged,23,'Upgrading 30d/2PC (15 pts) to 90d/2PC (38 pts) must charge 23 delta points');
+assert.equal(r.parsed.reseller.pointsUsed,66,'Total spent: 15 + 25 + 3 + 23 = 66 points');
 
 // Admin rotates Reseller A's RS- key -> old key & old Bearer session instantly rejected (401), new key works
 r=await request('/api/admin/resellers-rotate-key',{id:rslA.id});
@@ -392,7 +429,7 @@ assert.equal(r.response.status,200);
 tokenA=r.parsed.token;
 
 // Admin disables Reseller A -> active Bearer token immediately rejected (401)
-r=await request('/api/admin/resellers-edit',{id:rslA.id,name:'Partner Studio A',contact:'@studioA',creditsTotal:2,maxDaysPerKey:90,allowLifetime:false,maxDevicesPerKey:2,days:365,enabled:false,message:'Paused for billing review'});
+r=await request('/api/admin/resellers-edit',{id:rslA.id,name:'Partner Studio A',contact:'@studioA',pointsTotal:100,maxDaysPerKey:90,allowLifetime:false,maxDevicesPerKey:2,days:365,enabled:false,message:'Paused for billing review'});
 assert.equal(r.response.status,200);
 r=await resellerReq('/api/reseller/dashboard',{},tokenA);
 assert.equal(r.response.status,401,'Disabled reseller session must be rejected immediately');
