@@ -51,6 +51,7 @@ export interface ResellerProfile {
 export interface CustomerLicense {
   id: string;
   label: string;
+  license_key?: string | null;
   max_devices: number;
   days: number;
   points_cost?: number;
@@ -333,7 +334,7 @@ export function filterLicenses(
     const status = getLicenseStatus(lic, nowMs);
     if (statusFilter !== 'all' && status !== statusFilter) return false;
     if (!needle) return true;
-    return `${lic.label} ${lic.id}`.toLowerCase().includes(needle);
+    return `${lic.label} ${lic.id} ${lic.license_key || ''}`.toLowerCase().includes(needle);
   });
 }
 
@@ -463,6 +464,7 @@ export function createDemoStore(nowMs = Date.now()): DemoStore {
     {
       id: 'L-1001a2b3-4c5d-4e6f-8a9b-010203040501',
       label: 'Marcus Rivera · Pro 90d',
+      license_key: generateDemoCustomerKey(101),
       max_devices: 2,
       days: 90,
       points_cost: calculateLicensePoints(90, 2, pointsConfig).totalPoints,
@@ -476,6 +478,7 @@ export function createDemoStore(nowMs = Date.now()): DemoStore {
     {
       id: 'L-1002a2b3-4c5d-4e6f-8a9b-010203040502',
       label: 'Kira Tanaka · Annual Studio',
+      license_key: generateDemoCustomerKey(102),
       max_devices: 3,
       days: 365,
       points_cost: calculateLicensePoints(365, 3, pointsConfig).totalPoints,
@@ -489,6 +492,7 @@ export function createDemoStore(nowMs = Date.now()): DemoStore {
     {
       id: 'L-1003a2b3-4c5d-4e6f-8a9b-010203040503',
       label: 'Order #4821 · David Chen',
+      license_key: generateDemoCustomerKey(103),
       max_devices: 1,
       days: 30,
       points_cost: calculateLicensePoints(30, 1, pointsConfig).totalPoints,
@@ -502,6 +506,7 @@ export function createDemoStore(nowMs = Date.now()): DemoStore {
     {
       id: 'L-1004a2b3-4c5d-4e6f-8a9b-010203040504',
       label: 'Pulse Media Clips · Team',
+      license_key: generateDemoCustomerKey(104),
       max_devices: 3,
       days: 180,
       points_cost: calculateLicensePoints(180, 3, pointsConfig).totalPoints,
@@ -515,6 +520,7 @@ export function createDemoStore(nowMs = Date.now()): DemoStore {
     {
       id: 'L-1005a2b3-4c5d-4e6f-8a9b-010203040505',
       label: 'Order #4610 · Chargeback Hold',
+      license_key: generateDemoCustomerKey(105),
       max_devices: 1,
       days: 30,
       points_cost: calculateLicensePoints(30, 1, pointsConfig).totalPoints,
@@ -528,6 +534,7 @@ export function createDemoStore(nowMs = Date.now()): DemoStore {
     {
       id: 'L-1006a2b3-4c5d-4e6f-8a9b-010203040506',
       label: 'Nadia Santos · Trial 7d',
+      license_key: generateDemoCustomerKey(106),
       max_devices: 1,
       days: 7,
       points_cost: calculateLicensePoints(7, 1, pointsConfig).totalPoints,
@@ -665,6 +672,7 @@ export function createDemoStore(nowMs = Date.now()): DemoStore {
       licenses.unshift({
         id,
         label: input.label.trim(),
+        license_key: key,
         max_devices: input.maxDevices,
         days: input.days,
         points_cost: pointsCharged,

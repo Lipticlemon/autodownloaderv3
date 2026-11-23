@@ -316,7 +316,7 @@ function renderNewlyIssuedBanner(issued: NewlyIssuedKey): string {
             </span>
           </div>
           <p class="mt-1 text-xs text-[#B7D7CB]">
-            Copy this key now to deliver it to your customer. For security, it cannot be displayed again after you dismiss this panel.
+            Copy this key now or anytime later from your customer license list below.
           </p>
           <code
             id="newly-issued-key-code"
@@ -343,7 +343,7 @@ function renderNewlyIssuedBanner(issued: NewlyIssuedKey): string {
             type="button"
             class="min-h-[40px] inline-flex items-center justify-center rounded-lg border border-white/12 px-3 py-2 text-xs font-medium text-[#CBD2E4] hover:bg-white/6 cursor-pointer whitespace-nowrap"
           >
-            Dismiss
+            Hide banner
           </button>
         </div>
       </div>
@@ -545,6 +545,41 @@ function renderLicenseRow(props: DashboardViewProps, lic: CustomerLicense): stri
                 : 'Not activated yet'
             }</span>
           </div>
+
+          <div class="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-white/8 bg-[#0D1018] px-3 py-2">
+            <div class="min-w-0 flex flex-wrap items-center gap-x-2 gap-y-1">
+              <span class="text-[11px] font-medium text-[#7F89A1] whitespace-nowrap">License key</span>
+              ${
+                lic.license_key
+                  ? `<code data-license-key-code="${escapeHtml(lic.id)}" class="font-mono text-xs font-semibold text-emerald-200 break-all select-all">${escapeHtml(lic.license_key)}</code>`
+                  : `<span class="text-xs text-[#7E879E]">Created before key storage (old hash cannot be recovered)</span>`
+              }
+            </div>
+            ${
+              lic.license_key
+                ? `
+                  <div class="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      data-copy-license-key="${escapeHtml(lic.id)}"
+                      aria-label="Copy license key for ${escapeHtml(lic.label || lic.id)}"
+                      class="min-h-[32px] inline-flex items-center justify-center rounded-md border border-emerald-500/30 bg-emerald-500/12 px-2.5 py-1 text-[11px] font-semibold text-emerald-200 hover:bg-emerald-500/22 cursor-pointer whitespace-nowrap"
+                    >
+                      Copy key
+                    </button>
+                    <button
+                      type="button"
+                      data-copy-license-msg="${escapeHtml(lic.id)}"
+                      aria-label="Copy customer message for ${escapeHtml(lic.label || lic.id)}"
+                      class="min-h-[32px] inline-flex items-center justify-center rounded-md border border-white/10 bg-white/[0.03] px-2.5 py-1 text-[11px] font-medium text-[#CBD2E4] hover:bg-white/[0.08] hover:text-white cursor-pointer whitespace-nowrap"
+                    >
+                      Copy message
+                    </button>
+                  </div>
+                `
+                : ''
+            }
+          </div>
         </div>
 
         <div class="flex items-center gap-2 shrink-0">
@@ -736,7 +771,7 @@ function renderKeysView(props: DashboardViewProps): string {
                 id="license-search-input"
                 type="search"
                 value="${escapeHtml(props.searchQuery)}"
-                placeholder="Search customer or ID"
+                placeholder="Search customer, key, or ID"
                 class="field-input sm:w-56"
               />
             </label>

@@ -471,6 +471,44 @@ function bindDashboardEvents(): void {
     }
   });
 
+  // Copy saved license key or delivery message from any customer row
+  document.querySelectorAll<HTMLButtonElement>('[data-copy-license-key]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      if (!state.data) return;
+      const id = btn.dataset.copyLicenseKey;
+      const lic = state.data.licenses.find((item) => item.id === id);
+      if (!lic?.license_key) return;
+      const copied = await copyTextToClipboard(lic.license_key);
+      showToast(
+        copied ? `Copied CD- key for ${lic.label || 'customer'}.` : 'Copy failed — select the key manually.',
+        !copied
+      );
+    });
+  });
+
+  document.querySelectorAll<HTMLButtonElement>('[data-copy-license-msg]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      if (!state.data) return;
+      const id = btn.dataset.copyLicenseMsg;
+      const lic = state.data.licenses.find((item) => item.id === id);
+      if (!lic?.license_key) return;
+      const downloadUrl = sanitizeExternalUrl(state.data.site.downloadUrl, '');
+      const msg = [
+        `Thank you for ordering ${state.data.site.brandName}!`,
+        `License Key: ${lic.license_key}`,
+        `Plan: ${formatDurationDays(lic.days)} · ${lic.max_devices} ${lic.max_devices === 1 ? 'device' : 'devices'}`,
+        downloadUrl ? `Windows Installer: ${downloadUrl}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n');
+      const copied = await copyTextToClipboard(msg);
+      showToast(
+        copied ? `Copied customer message for ${lic.label || 'customer'}.` : 'Copy failed — copy the key manually.',
+        !copied
+      );
+    });
+  });
+
   // Expand / collapse customer license row
   document.querySelectorAll<HTMLButtonElement>('[data-toggle-license]').forEach((btn) => {
     btn.addEventListener('click', () => {

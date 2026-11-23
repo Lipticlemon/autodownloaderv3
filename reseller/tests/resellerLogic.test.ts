@@ -181,7 +181,13 @@ test('DemoStore deducts dynamic points on create, charges upgrade deltas on edit
   const afterCreate = store.getDashboard();
   assert.equal(afterCreate.licenses.length, before.licenses.length + 1);
   assert.equal(afterCreate.licenses[0].label, 'Client Studio Alpha');
+  assert.equal(afterCreate.licenses[0].license_key, created.key);
   assert.equal(afterCreate.licenses[0].points_cost, 38);
+  assert.equal(
+    filterLicenses(afterCreate.licenses, created.key.slice(0, 12), 'all').length,
+    1,
+    'filterLicenses must match by saved CD- license_key'
+  );
 
   // Upgrade David Chen's 30d/1PC (10 pts) to 90d/1PC (25 pts) -> +15 pts
   const davidLic = afterCreate.licenses.find((l) => l.label.includes('David Chen'));

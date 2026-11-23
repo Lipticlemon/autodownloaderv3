@@ -8,4 +8,11 @@ html{color:#e9ebf2;background:#11131b;color-scheme:dark;scroll-padding-bottom:11
 .reseller-key-panel{background:#18332c;border-color:#2b6b58}
 .reseller-key-panel p{color:#c9f0e2}
 .reseller-key-panel code{color:#ecfff8}
+.saved-key-row{margin-top:12px;padding:10px 12px;border-radius:9px;background:#141722;border:1px solid #2e3345;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.saved-key-row.reseller-saved-key{background:#12221e;border-color:#265244}
+.saved-key-label{font-size:12px;font-weight:600;color:#9ea6bc;margin-right:8px}
+.saved-key-code{font:600 13px Consolas,monospace;color:#e7e2ff;overflow-wrap:anywhere;user-select:all}
+.saved-key-row.reseller-saved-key .saved-key-code{color:#a8ecc4}
+.saved-key-empty{font-size:12px;color:#8e96ad}
+.saved-key-row .button{min-height:34px;padding:6px 12px;font-size:13px;flex:none}
 @media(max-width:760px){.reseller-overview{grid-template-columns:repeat(2,1fr)}}

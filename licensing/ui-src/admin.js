@@ -3,6 +3,7 @@ const $ = id => document.getElementById(id);
 let currentLicenses=[], currentDevices=[], currentResets=[], currentResellers=[], currentPointsConfig=null, currentSite=null, currentReferral=null, currentReferralSummary=null, supportedCurrencies=['USD','EUR','GBP','PHP','JPY','INR','AUD','CAD','SGD'], activeAdminTab='licenses', newKey='', newResellerKey='', flashTimer, savingAll=false, savingSite=false, savingReferrals=false, savingPoints=false, siteDirty=false, referralDirty=false;
 const drafts = new Map(), expandedIds = new Set(), expandedResellerIds = new Set();
 function node(tag,text,cls){const x=document.createElement(tag);if(text!==undefined)x.textContent=text;if(cls)x.className=cls;return x}
+async function copyText(text,label){try{await navigator.clipboard.writeText(text);announce(label+' copied.')}catch{const a=document.createElement('textarea');a.value=text;a.setAttribute('readonly','');a.style.position='fixed';a.style.opacity='0';document.body.appendChild(a);a.select();const ok=document.execCommand('copy');a.remove();announce(ok?label+' copied.':'Select the key and copy it manually.',!ok)}}
 function announce(message,isError){const box=$('feedback');clearTimeout(flashTimer);box.textContent=message;box.classList.toggle('error',!!isError);box.hidden=false;flashTimer=setTimeout(()=>box.hidden=true,7000)}
 function clearDrafts(){drafts.clear();updateSaveBar()}
 function setSiteDirty(dirty){
@@ -119,8 +120,8 @@ function render(){
   renderResetRequests();
   $('stat-total').textContent=String(currentLicenses.length);$('stat-enabled').textContent=String(currentLicenses.filter(x=>!!x.enabled).length);$('stat-disabled').textContent=String(currentLicenses.filter(x=>!x.enabled).length);$('stat-devices').textContent=String(currentDevices.length);
   const validIds=new Set(currentLicenses.map(x=>x.id));for(const id of [...drafts.keys()]){if(!validIds.has(id))drafts.delete(id)}
-  const query=$('search').value.trim().toLowerCase();const list=$('licenses');list.replaceChildren();const matches=currentLicenses.filter(x=>(x.label+' '+x.id).toLowerCase().includes(query));
-  if(!matches.length){const empty=node('div',undefined,'empty');empty.append(node('strong',query?'No matching licenses':'No licenses yet'),node('span',query?'Try a different label or ID.':'Create your first license to give someone access.'));list.append(empty);updateSaveBar();return}
+  const query=$('search').value.trim().toLowerCase();const list=$('licenses');list.replaceChildren();const matches=currentLicenses.filter(x=>(x.label+' '+x.id+' '+(x.license_key||'')).toLowerCase().includes(query));
+  if(!matches.length){const empty=node('div',undefined,'empty');empty.append(node('strong',query?'No matching licenses':'No licenses yet'),node('span',query?'Try a different label, key, or ID.':'Create your first license to give someone access.'));list.append(empty);updateSaveBar();return}
   for(const license of matches){
     const activated=currentDevices.filter(x=>x.license_id===license.id), status=getStatus(license), savedDraft=drafts.get(license.id), isDirty=!!savedDraft;
     const article=node('article',undefined,isDirty?'license dirty':'license'), header=node('div',undefined,'license-header'), info=node('div'), heading=node('div',undefined,'license-heading');
@@ -132,6 +133,16 @@ function render(){
     info.append(heading,node('p',subParts.join(' · '),'license-subtitle'));
     const details=node('div',undefined,'license-details');const isOpen=expandedIds.has(license.id);details.hidden=!isOpen;
     const editButton=button(isOpen?'Close':'Manage','secondary',()=>{details.hidden=!details.hidden;if(details.hidden)expandedIds.delete(license.id);else expandedIds.add(license.id);editButton.textContent=details.hidden?'Manage':'Close';editButton.setAttribute('aria-expanded',String(!details.hidden))});editButton.setAttribute('aria-expanded',String(isOpen));header.append(info,editButton);article.append(header);
+    const keyRow=node('div',undefined,'saved-key-row'), keyWrap=node('div');
+    keyWrap.append(node('span','License key','saved-key-label'));
+    if(license.license_key){
+      keyWrap.append(node('code',license.license_key,'saved-key-code'));
+      keyRow.append(keyWrap,button('Copy key','secondary',()=>copyText(license.license_key,'License key')));
+    }else{
+      keyWrap.append(node('span','Created before key vault (old hash cannot be recovered)','saved-key-empty'));
+      keyRow.append(keyWrap);
+    }
+    article.append(keyRow);
     const stats=node('div',undefined,'license-stats');for(const pair of [['Devices',activated.length+' / '+license.max_devices],['Duration',license.days?license.days+' days':'Unlimited'],['Expires',date(license.expires_at,license.days?'On first activation':'Never')]]){const x=node('span');x.append(document.createTextNode(pair[0]+' '),node('strong',pair[1]));stats.append(x)}article.append(stats);
     const grid=node('div',undefined,'edit-grid');
     const max=document.createElement('input');max.type='number';max.min='1';max.max='10000';max.value=savedDraft?savedDraft.maxDevices:String(license.max_devices);max.required=true;
@@ -214,6 +225,16 @@ function renderResellers(){
     toggleBtn.setAttribute('aria-expanded',String(isOpen));
     header.append(info,toggleBtn);
     article.append(header);
+    const rslKeyRow=node('div',undefined,'saved-key-row reseller-saved-key'), rslKeyWrap=node('div');
+    rslKeyWrap.append(node('span','Reseller key','saved-key-label'));
+    if(rsl.licenseKey){
+      rslKeyWrap.append(node('code',rsl.licenseKey,'saved-key-code'));
+      rslKeyRow.append(rslKeyWrap,button('Copy RS- key','secondary',()=>copyText(rsl.licenseKey,'Reseller key')));
+    }else{
+      rslKeyWrap.append(node('span','Created before key vault — click Manage → Rotate RS- key to save a copyable key','saved-key-empty'));
+      rslKeyRow.append(rslKeyWrap);
+    }
+    article.append(rslKeyRow);
     const stats=node('div',undefined,'license-stats');
     const policyLabel=(rsl.allowLifetime?'Up to '+rsl.maxDaysPerKey+'d + Lifetime':'Up to '+rsl.maxDaysPerKey+'d')+' · '+rsl.maxDevicesPerKey+' devices max';
     for(const pair of [['Points',ptsRemaining+' pts left ('+ptsUsed+' / '+ptsTotal+' spent)'],['Key policy',policyLabel],['Expires',date(rsl.expiresAt,'Never')]]){
@@ -409,16 +430,15 @@ $('save-all').addEventListener('click',async()=>{
 $('discard-all').addEventListener('click',()=>{if(!drafts.size)return;drafts.clear();render();announce('Unsaved changes discarded.')});
 $('login').addEventListener('submit',async event=>{event.preventDefault();const submit=$('sign-in'),password=$('token').value;submit.disabled=true;submit.textContent='Signing in…';try{await call('login',{password,remember:$('remember').checked});$('token').value='';await refresh();showDashboard();announce('Signed in.')}catch(e){announce(e.message,true)}finally{submit.disabled=false;submit.textContent='Sign in'}});
 $('toggle-password').addEventListener('click',()=>{const show=$('token').type==='password';$('token').type=show?'text':'password';$('toggle-password').textContent=show?'Hide':'Show';$('toggle-password').setAttribute('aria-label',show?'Hide password':'Show password');$('toggle-password').setAttribute('aria-pressed',String(show))});
-$('logout').addEventListener('click',async()=>{if((newKey||newResellerKey)&&!confirm('You have a new key visible. Have you copied and saved it?'))return;if((drafts.size||siteDirty||referralDirty)&&!confirm('You have unsaved changes. Sign out and discard them?'))return;try{await call('logout')}catch(e){announce(e.message,true);return}newKey='';newResellerKey='';$('newkey').textContent='';$('newkey-panel').hidden=true;if($('new-reseller-key'))$('new-reseller-key').textContent='';if($('new-reseller-key-panel'))$('new-reseller-key-panel').hidden=true;showLogin();announce('Signed out.')});
+$('logout').addEventListener('click',async()=>{if((drafts.size||siteDirty||referralDirty)&&!confirm('You have unsaved changes. Sign out and discard them?'))return;try{await call('logout')}catch(e){announce(e.message,true);return}newKey='';newResellerKey='';$('newkey').textContent='';$('newkey-panel').hidden=true;if($('new-reseller-key'))$('new-reseller-key').textContent='';if($('new-reseller-key-panel'))$('new-reseller-key-panel').hidden=true;showLogin();announce('Signed out.')});
 $('new-license').addEventListener('click',()=>{$('create-panel').hidden=false;$('label').focus()});$('cancel-create').addEventListener('click',()=>{$('create-panel').hidden=true});
-$('create').addEventListener('submit',async event=>{event.preventDefault();if(newKey&&!confirm('Your previous key is still displayed. Have you copied and saved it?'))return;const submit=$('create-submit');submit.disabled=true;submit.textContent='Generating…';try{const result=await call('create',{label:$('label').value,maxDevices:Number($('max').value),days:Number($('days').value)});newKey=result.key;$('newkey').textContent=newKey;$('newkey-panel').hidden=false;$('create-panel').hidden=true;$('label').value='';try{await refresh()}catch(e){announce('Key created, but the license list could not refresh. Copy your key now.',true);return}announce('Key created. Copy it before dismissing.')}catch(e){announce(e.message,true)}finally{submit.disabled=false;submit.textContent='Generate key'}});
-$('copy-key').addEventListener('click',async()=>{if(!newKey)return;try{await navigator.clipboard.writeText(newKey);announce('License key copied.')}catch(e){const selection=window.getSelection(),range=document.createRange();range.selectNodeContents($('newkey'));selection.removeAllRanges();selection.addRange(range);announce('Select the key and copy it manually.',true)}});
-$('dismiss-key').addEventListener('click',()=>{if(!confirm('Have you copied and saved this key? It cannot be displayed again.'))return;newKey='';$('newkey').textContent='';$('newkey-panel').hidden=true});$('search').addEventListener('input',render);$('refresh').addEventListener('click',async()=>{if(drafts.size&&!confirm('Refreshing will discard your unsaved changes. Continue?'))return;const b=$('refresh');b.disabled=true;try{drafts.clear();await refresh();announce('Licenses refreshed.')}catch(e){announce(e.message,true)}finally{b.disabled=false}});
+$('create').addEventListener('submit',async event=>{event.preventDefault();const submit=$('create-submit');submit.disabled=true;submit.textContent='Generating…';try{const result=await call('create',{label:$('label').value,maxDevices:Number($('max').value),days:Number($('days').value)});newKey=result.key;$('newkey').textContent=newKey;$('newkey-panel').hidden=false;$('create-panel').hidden=true;$('label').value='';try{await refresh()}catch(e){announce('Key created, but the license list could not refresh. Copy your key now.',true);return}announce('Key created and saved on the license card below.')}catch(e){announce(e.message,true)}finally{submit.disabled=false;submit.textContent='Generate key'}});
+$('copy-key').addEventListener('click',()=>{if(newKey)copyText(newKey,'License key')});
+$('dismiss-key').addEventListener('click',()=>{newKey='';$('newkey').textContent='';$('newkey-panel').hidden=true});$('search').addEventListener('input',render);$('refresh').addEventListener('click',async()=>{if(drafts.size&&!confirm('Refreshing will discard your unsaved changes. Continue?'))return;const b=$('refresh');b.disabled=true;try{drafts.clear();await refresh();announce('Licenses refreshed.')}catch(e){announce(e.message,true)}finally{b.disabled=false}});
 if($('new-reseller'))$('new-reseller').addEventListener('click',()=>{$('create-reseller-panel').hidden=false;$('rsl-name').focus()});
 if($('cancel-create-reseller'))$('cancel-create-reseller').addEventListener('click',()=>{$('create-reseller-panel').hidden=true});
 if($('create-reseller-form'))$('create-reseller-form').addEventListener('submit',async event=>{
   event.preventDefault();
-  if(newResellerKey&&!confirm('Your previous reseller key is still displayed. Have you copied and saved it?'))return;
   const submit=$('create-reseller-submit');submit.disabled=true;submit.textContent='Generating…';
   try{
     const result=await call('resellers-create',{name:$('rsl-name').value,contact:$('rsl-contact').value,pointsTotal:Number($('rsl-credits').value),maxDaysPerKey:Number($('rsl-max-days').value),allowLifetime:$('rsl-allow-lifetime').checked,maxDevicesPerKey:Number($('rsl-max-devices').value),days:Number($('rsl-days').value)});
@@ -428,7 +448,7 @@ if($('create-reseller-form'))$('create-reseller-form').addEventListener('submit'
     $('create-reseller-panel').hidden=true;
     $('rsl-name').value='';$('rsl-contact').value='';
     await refresh();
-    announce('Reseller license created. Copy the RS- key before dismissing.');
+    announce('Reseller license created and saved on the reseller card below.');
   }catch(e){announce(e.message,true)}finally{submit.disabled=false;submit.textContent='Generate reseller key'}
 });
 if($('save-reseller-points'))$('save-reseller-points').addEventListener('click',async()=>{
@@ -450,8 +470,8 @@ if($('save-reseller-points'))$('save-reseller-points').addEventListener('click',
     announce('Reseller points pricing saved.');
   }catch(e){announce(e.message,true)}finally{savingPoints=false;btn.disabled=false;btn.textContent='Save points pricing'}
 });
-if($('copy-reseller-key'))$('copy-reseller-key').addEventListener('click',async()=>{if(!newResellerKey)return;try{await navigator.clipboard.writeText(newResellerKey);announce('Reseller key copied.')}catch{announce('Select the reseller key and copy it manually.',true)}});
-if($('dismiss-reseller-key'))$('dismiss-reseller-key').addEventListener('click',()=>{if(!confirm('Have you copied and saved this reseller key? It cannot be displayed again.'))return;newResellerKey='';$('new-reseller-key').textContent='';$('new-reseller-key-panel').hidden=true});
+if($('copy-reseller-key'))$('copy-reseller-key').addEventListener('click',()=>{if(newResellerKey)copyText(newResellerKey,'Reseller key')});
+if($('dismiss-reseller-key'))$('dismiss-reseller-key').addEventListener('click',()=>{newResellerKey='';$('new-reseller-key').textContent='';$('new-reseller-key-panel').hidden=true});
 if($('refresh-resellers'))$('refresh-resellers').addEventListener('click',async()=>{const b=$('refresh-resellers');b.disabled=true;try{await refresh();announce('Resellers refreshed.')}catch(e){announce(e.message,true)}finally{b.disabled=false}});
 if($('tab-licenses'))$('tab-licenses').addEventListener('click',()=>setAdminTab('licenses'));
 if($('tab-resellers'))$('tab-resellers').addEventListener('click',()=>setAdminTab('resellers'));

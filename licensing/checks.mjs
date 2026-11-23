@@ -8,7 +8,8 @@ const records=new Map(),devices=new Map(),attempts=new Map(),rates=new Map(),pre
 class Sql {
   exec(q,...a){
     if(q.startsWith('CREATE TABLE')||q.startsWith('CREATE INDEX')||q.startsWith('ALTER TABLE'))return [];
-    if(q.startsWith('INSERT INTO licenses')){const [id,hash,label,max,days,created,reseller_id=null,points_cost=0]=a;records.set(id,{id,key_hash:hash,label,max_devices:max,days,created_at:created,activated_at:null,expires_at:null,enabled:1,message:'',reseller_id,points_cost});return [];}
+    if(q.startsWith('INSERT INTO licenses')&&q.includes('null,0,?')){const [id,hash,label,max,days,created,key_cipher='']=a;records.set(id,{id,key_hash:hash,label,max_devices:max,days,created_at:created,activated_at:null,expires_at:null,enabled:1,message:'',reseller_id:null,points_cost:0,key_cipher});return [];}
+    if(q.startsWith('INSERT INTO licenses')){const [id,hash,label,max,days,created,reseller_id=null,points_cost=0,key_cipher='']=a;records.set(id,{id,key_hash:hash,label,max_devices:max,days,created_at:created,activated_at:null,expires_at:null,enabled:1,message:'',reseller_id,points_cost,key_cipher});return [];}
     if(q.startsWith('SELECT * FROM licenses WHERE key_hash='))return [...records.values()].filter(x=>x.key_hash===a[0]).map(x=>({...x}));
     if(q.startsWith('SELECT revision,quality,names FROM license_preferences'))return preferences.has(a[0])?[{...preferences.get(a[0])}]:[];
     if(q.startsWith('INSERT INTO license_preferences')){preferences.set(a[0],{revision:a[1],quality:a[2],names:a[3]});return [];}
@@ -30,8 +31,9 @@ class Sql {
     if(q.startsWith('SELECT * FROM resellers WHERE id='))return resellers.has(a[0])?[{...resellers.get(a[0])}]:[];
     if(q.startsWith('SELECT * FROM resellers WHERE key_hash='))return [...resellers.values()].filter(x=>x.key_hash===a[0]).map(x=>({...x}));
     if(q.startsWith('SELECT id,name,contact,credits_total'))return [...resellers.values()].map(({key_hash,...other})=>({...other}));
-    if(q.startsWith('INSERT INTO resellers')){const [id,key_hash,name,contact,credits_total,max_days_per_key,allow_lifetime,max_devices_per_key,days,created_at,expires_at]=a;resellers.set(id,{id,key_hash,name,contact,credits_total,credits_used:0,max_days_per_key,allow_lifetime,max_devices_per_key,days,created_at,expires_at,enabled:1,key_version:1,message:''});return [];}
+    if(q.startsWith('INSERT INTO resellers')){const [id,key_hash,name,contact,credits_total,max_days_per_key,allow_lifetime,max_devices_per_key,days,created_at,expires_at,key_cipher='']=a;resellers.set(id,{id,key_hash,name,contact,credits_total,credits_used:0,max_days_per_key,allow_lifetime,max_devices_per_key,days,created_at,expires_at,enabled:1,key_version:1,message:'',key_cipher});return [];}
     if(q.startsWith('UPDATE resellers SET name=?')){Object.assign(resellers.get(a[10]),{name:a[0],contact:a[1],credits_total:a[2],max_days_per_key:a[3],allow_lifetime:a[4],max_devices_per_key:a[5],days:a[6],expires_at:a[7],enabled:a[8],message:a[9]});return [];}
+    if(q.startsWith('UPDATE resellers SET key_hash=?,key_version=?,key_cipher=?')){Object.assign(resellers.get(a[3]),{key_hash:a[0],key_version:a[1],key_cipher:a[2]});return [];}
     if(q.startsWith('UPDATE resellers SET key_hash=?')){Object.assign(resellers.get(a[2]),{key_hash:a[0],key_version:a[1]});return [];}
     if(q.startsWith('UPDATE resellers SET credits_used=credits_used+?')){resellers.get(a[1]).credits_used+=Number(a[0]);return [];}
     if(q.startsWith('UPDATE resellers SET credits_used=credits_used+1')){resellers.get(a[0]).credits_used+=1;return [];}
@@ -118,7 +120,7 @@ r=await request('/api/preferences',{key,deviceId:one,action:'write',revision:0,q
 r=await request('/api/preferences',{key,deviceId:two,action:'read'});assert.equal(r.response.status,403);
 r=await request('/api/validate',{key,deviceId:one},{ip:'203.0.113.23'});assert.equal(r.parsed.expiresAt,firstExpiry);
 r=await request('/api/validate',{key,deviceId:two});assert.equal(r.parsed.status,'device_limit');
-r=await request('/api/admin/list');assert.equal(r.parsed.devices[0].last_ip,'203.0.113.23');assert(!JSON.stringify(r.parsed).includes(key));
+r=await request('/api/admin/list');assert.equal(r.parsed.devices[0].last_ip,'203.0.113.23');assert.equal(r.parsed.licenses.find(x=>x.id===id).license_key,key,'Authenticated admin list must decrypt and return saved customer license_key');assert(!JSON.stringify(r.parsed).includes('key_cipher'),'Raw key_cipher must not be leaked in JSON');
 r=await request('/api/admin/remove-device',{id,deviceId:one});assert.equal(r.response.status,200);
 r=await request('/api/validate',{key,deviceId:two});assert.equal(r.parsed.status,'active');
 r=await request('/api/admin/edit',{id,enabled:false,maxDevices:1,days:30,message:'Payment expired'});assert.equal(r.response.status,200);
@@ -395,10 +397,12 @@ assert.equal(r.response.status,404,'Reseller B must not remove device from Resel
 r=await resellerReq('/api/reseller/resolve-reset',{requestId:rslResetId,decision:'approved',note:'nope'},tokenB);
 assert.equal(r.response.status,404,'Reseller B must not resolve Reseller A reset request');
 
-// Reseller A sees their own 3 keys + 1 reset request, approves reset (clears devices)
+// Reseller A sees their own 3 keys (with decrypted license_key) + 1 reset request, approves reset (clears devices)
 r=await resellerReq('/api/reseller/dashboard',{},tokenA);
 assert.equal(r.response.status,200);
 assert.equal(r.parsed.licenses.length,3);
+assert.equal(r.parsed.licenses.find(x=>x.id===rslCust1.id).license_key,rslCust1.key,'Reseller dashboard must display saved CD- key for owned customer licenses');
+assert(!JSON.stringify(r.parsed).includes('key_cipher'),'Raw key_cipher must not be exposed to reseller dashboard');
 assert.equal(r.parsed.resetRequests.length,1);
 r=await resellerReq('/api/reseller/resolve-reset',{requestId:rslResetId,decision:'approved',note:'Approved by Partner Studio A'},tokenA);
 assert.equal(r.response.status,200);
@@ -427,6 +431,9 @@ assert.equal(r.response.status,401,'Old RS- key must stop working after rotation
 r=await resellerReq('/api/reseller/login',{key:rotatedKeyA},'',{ip:'198.51.100.74'});
 assert.equal(r.response.status,200);
 tokenA=r.parsed.token;
+// Admin list shows updated decrypted RS- key after rotation
+r=await request('/api/admin/resellers-list');
+assert.equal(r.parsed.resellers.find(x=>x.id===rslA.id).licenseKey,rotatedKeyA,'Admin resellers list must reflect rotated RS- key');
 
 // Admin disables Reseller A -> active Bearer token immediately rejected (401)
 r=await request('/api/admin/resellers-edit',{id:rslA.id,name:'Partner Studio A',contact:'@studioA',pointsTotal:100,maxDaysPerKey:90,allowLifetime:false,maxDevicesPerKey:2,days:365,enabled:false,message:'Paused for billing review'});
