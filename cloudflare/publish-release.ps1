@@ -99,7 +99,7 @@ $taskManifest = [ordered]@{ schema=1; version=$Version; url=($BaseUrl + '/packag
 $taskManifestJson = $taskManifest | ConvertTo-Json -Compress
 $taskPayload = [Text.UTF8Encoding]::new($false).GetBytes($taskManifestJson)
 if (-not $PSBoundParameters.ContainsKey('SigningKeyPath') -and -not [string]::IsNullOrWhiteSpace($env:UPDATE_SIGNING_KEY_XML)) {
-    $taskPrivateBytes = [Text.Encoding]::UTF8.GetBytes($env:UPDATE_SIGNING_KEY_XML)
+    $taskPrivateBytes = [Text.Encoding]::UTF8.GetBytes($env:UPDATE_SIGNING_KEY_XML.Trim())
 } else {
     $taskProtected = [IO.File]::ReadAllBytes($SigningKeyPath)
     $taskPrivateBytes = [Security.Cryptography.ProtectedData]::Unprotect($taskProtected, $null, [Security.Cryptography.DataProtectionScope]::CurrentUser)
@@ -125,7 +125,7 @@ $taskReplacements = @{ '__MANIFEST_JSON__'=$taskManifestJson; '__ENVELOPE_JSON__
 $taskWorker = [regex]::Replace([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'worker.template.mjs')), '__(?:MANIFEST_JSON|ENVELOPE_JSON|PACKAGE_BASE64_JSON)__', [Text.RegularExpressions.MatchEvaluator]{ param($taskMatch) $taskReplacements[$taskMatch.Value] })
 $taskWorkerPath = Join-Path $OutputDirectory 'worker.generated.mjs'
 [IO.File]::WriteAllText($taskWorkerPath, $taskWorker, $taskEncoding)
-$taskMetadata = @{main_module='worker.mjs';compatibility_date='2026-11-15'} | ConvertTo-Json -Compress
+$taskMetadata = @{main_module='worker.mjs';compatibility_date='2025-02-01'} | ConvertTo-Json -Compress
 [IO.File]::WriteAllText((Join-Path $OutputDirectory 'worker.metadata.json'),$taskMetadata,$taskEncoding)
 
 if ($Deploy) {
@@ -133,6 +133,7 @@ if ($Deploy) {
     $taskToken = $env:CLOUDFLARE_API_TOKEN
     if ([string]::IsNullOrWhiteSpace($taskToken)) { $taskToken = $env:CF_API_TOKEN }
     if ([string]::IsNullOrWhiteSpace($taskToken)) { throw 'Set a Workers Scripts Write token in CLOUDFLARE_API_TOKEN for this publisher process, or deploy the generated Worker through the connected Cloudflare tool.' }
+    $taskToken = $taskToken.Trim()
     Add-Type -AssemblyName System.Net.Http
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
     $taskClient = [Net.Http.HttpClient]::new()
@@ -144,12 +145,24 @@ if ($Deploy) {
             $taskForm.Add([Net.Http.StringContent]::new($taskMetadata, [Text.Encoding]::UTF8, 'application/json'), 'metadata')
             $taskForm.Add([Net.Http.StringContent]::new($taskWorker, [Text.Encoding]::UTF8, 'application/javascript+module'), 'worker.mjs', 'worker.mjs')
             $taskResponse = $taskClient.PutAsync(('https://api.cloudflare.com/client/v4/accounts/' + $AccountId + '/workers/scripts/' + $WorkerName), $taskForm).GetAwaiter().GetResult()
-            try { if (-not $taskResponse.IsSuccessStatusCode) { throw ('Cloudflare deployment failed with HTTP ' + [int]$taskResponse.StatusCode + '. Check token permissions; no credentials were logged.') } } finally { $taskResponse.Dispose() }
+            try {
+                if (-not $taskResponse.IsSuccessStatusCode) {
+                    $taskErrBody = $taskResponse.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+                    if ($taskErrBody.Length -gt 400) { $taskErrBody = $taskErrBody.Substring(0, 400) }
+                    throw ('Cloudflare deployment failed with HTTP ' + [int]$taskResponse.StatusCode + ': ' + $taskErrBody)
+                }
+            } finally { $taskResponse.Dispose() }
         } finally { $taskForm.Dispose() }
         $taskEnable = [Net.Http.StringContent]::new('{"enabled":true,"previews_enabled":false}', [Text.Encoding]::UTF8, 'application/json')
         try {
             $taskResponse = $taskClient.PostAsync(('https://api.cloudflare.com/client/v4/accounts/' + $AccountId + '/workers/scripts/' + $WorkerName + '/subdomain'),$taskEnable).GetAwaiter().GetResult()
-            try { if (-not $taskResponse.IsSuccessStatusCode) { throw ('Enabling the Worker URL failed with HTTP ' + [int]$taskResponse.StatusCode) } } finally { $taskResponse.Dispose() }
+            try {
+                if (-not $taskResponse.IsSuccessStatusCode) {
+                    $taskErrBody = $taskResponse.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+                    if ($taskErrBody.Length -gt 400) { $taskErrBody = $taskErrBody.Substring(0, 400) }
+                    throw ('Enabling the Worker URL failed with HTTP ' + [int]$taskResponse.StatusCode + ': ' + $taskErrBody)
+                }
+            } finally { $taskResponse.Dispose() }
         } finally { $taskEnable.Dispose() }
     } finally { $taskClient.Dispose(); $taskToken = $null }
 }

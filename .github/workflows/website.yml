@@ -33,7 +33,7 @@ jobs:
           npm run build --workspace=clip-downloader-website
 
       - name: Deploy website to Cloudflare
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.deploy }}
+        if: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.deploy) }}
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: '9896a4c0c345223437f41149b497c25e'
