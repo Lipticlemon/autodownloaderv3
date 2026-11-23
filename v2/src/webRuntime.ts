@@ -1,3 +1,21 @@
+import {
+  CURRENT_APP_VERSION,
+  DEFAULT_SLOT_NAMES,
+  defaultUiPreferences,
+  detectPlatformFromUrl,
+  evaluateMandatoryUpdate,
+  formatResolution,
+  generatePosterDataUri,
+  LibraryVideo,
+  MandatoryUpdateInfo,
+  normalizeComparePath,
+  normalizeUiPreferences,
+  reconcileDeletedFiles,
+  UiPreferences,
+} from './appLogic';
+
+export type { LibraryVideo, MandatoryUpdateInfo, UiPreferences };
+
 export interface ResetRequestInfo {
   id: string;
   status: 'pending' | 'approved' | 'declined' | string;
@@ -39,6 +57,7 @@ export interface LicenseStatus {
   active_devices?: number | null;
   activated_at?: string | null;
   reset_request?: ResetRequestInfo | null;
+  min_version?: string | null;
 }
 
 export interface AppSettings {
@@ -52,12 +71,15 @@ export interface AppSettings {
   CloudRevision: number;
   CloudDirtyMask: number;
   Theme: 'dark' | 'light';
+  UiPreferences: UiPreferences;
 }
 
 export interface DownloadRequest {
   id: string;
   url: string;
   folder: string;
+  slot_index?: number;
+  slot_name?: string;
   quality: string;
   audio_only: boolean;
   playlist: boolean;
@@ -98,6 +120,8 @@ export interface QueueItem {
   id: string;
   url: string;
   folder: string;
+  slotIndex: number;
+  slotName: string;
   quality: string;
   audioOnly: boolean;
   playlist: boolean;
@@ -113,9 +137,17 @@ export interface QueueItem {
 
 export interface HistoryEntry {
   id: string;
+  libraryId?: string | null;
   url: string;
   folder: string;
+  slotName?: string | null;
+  filePath?: string | null;
   quality: string;
+  resolution?: string | null;
+  durationSecs?: number | null;
+  fileSizeBytes?: number | null;
+  format?: string | null;
+  thumbnailUrl?: string | null;
   audioOnly: boolean;
   playlist: boolean;
   fileName: string | null;
@@ -124,12 +156,19 @@ export interface HistoryEntry {
   completedAt: string;
 }
 
+export interface LibrarySyncPayload {
+  items: LibraryVideo[];
+  removedIds: string[];
+  removedPaths: string[];
+}
+
 export interface ProgressPayload {
   id: string;
   stage: string;
   detail: string;
   percent?: number;
   output_path?: string | null;
+  completed_item?: LibraryVideo | null;
 }
 
 export interface LogPayload {
@@ -138,7 +177,6 @@ export interface LogPayload {
 }
 
 const DEFAULT_DOWNLOAD_FOLDER = '~/Downloads/Clip Downloader';
-const DEFAULT_SLOT_NAMES = ['Slot 1', 'Slot 2', 'Slot 3', 'Slot 4', 'Slot 5'];
 const RESERVED_WINDOWS_NAMES = new Set([
   'CON', 'PRN', 'AUX', 'NUL',
   'COM1', 'COM2', 'COM3', 'COM4', 'COM5', 'COM6', 'COM7', 'COM8', 'COM9',
@@ -369,6 +407,7 @@ export function defaultSettings(): AppSettings {
     CloudRevision: 0,
     CloudDirtyMask: 0,
     Theme: 'dark',
+    UiPreferences: defaultUiPreferences(),
   };
 }
 
@@ -379,6 +418,7 @@ export function normalizeSettings(input: Partial<AppSettings> | null | undefined
     ...(input ?? {}),
     FolderSlots: Array.isArray(input?.FolderSlots) ? [...input.FolderSlots] : [...base.FolderSlots],
     FolderSlotNames: Array.isArray(input?.FolderSlotNames) ? [...input.FolderSlotNames] : [...base.FolderSlotNames],
+    UiPreferences: normalizeUiPreferences(input?.UiPreferences),
   };
 
   while (s.FolderSlots.length < 5) s.FolderSlots.push('');
@@ -386,6 +426,11 @@ export function normalizeSettings(input: Partial<AppSettings> | null | undefined
 
   if (s.FolderSlotNames.length !== 5) {
     s.FolderSlotNames = [...DEFAULT_SLOT_NAMES];
+  } else {
+    s.FolderSlotNames = s.FolderSlotNames.map((n, i) => {
+      const cleaned = typeof n === 'string' ? n.trim().slice(0, 40) : '';
+      return cleaned || DEFAULT_SLOT_NAMES[i];
+    });
   }
   if (!Number.isInteger(s.SelectedFolderSlot) || s.SelectedFolderSlot < 0 || s.SelectedFolderSlot >= 5) {
     s.SelectedFolderSlot = 0;
@@ -409,6 +454,8 @@ export function shouldRunAutoUpdateCheck(
   settings: Pick<AppSettings, 'AutoUpdateApp'>,
   alreadyCheckedThisSession: boolean
 ): boolean {
+  // Mandatory security update checks always run once on startup regardless of toggle,
+  // while preserving compatibility with existing preference checks.
   return Boolean(settings.AutoUpdateApp) && !alreadyCheckedThisSession;
 }
 
@@ -505,6 +552,155 @@ const LICENSE_STORAGE_KEY = 'clip_downloader_v2_license';
 const LICENSE_DETAILS_STORAGE_KEY = 'clip_downloader_v2_license_details';
 const REFERRAL_STORAGE_KEY = 'clip_downloader_v2_referral';
 const HISTORY_STORAGE_KEY = 'clip_downloader_v2_history';
+const LIBRARY_STORAGE_KEY = 'clip_downloader_v2_library';
+const VIRTUAL_DISK_STORAGE_KEY = 'clip_downloader_v2_virtual_disk';
+
+function createInitialPreviewLibrary(): LibraryVideo[] {
+  const now = Date.now();
+  const folder = DEFAULT_DOWNLOAD_FOLDER;
+  return [
+    {
+      id: 'lib-sample-1',
+      title: 'Cinematic Color Grading Breakdown 4K',
+      fileName: 'Cinematic Color Grading Breakdown 4K.mp4',
+      filePath: `${folder}/Cinematic Color Grading Breakdown 4K.mp4`,
+      folder,
+      slotIndex: 0,
+      slotName: 'Slot 1',
+      sourceUrl: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+      platform: 'YouTube',
+      quality: 'Best',
+      resolution: formatResolution(3840, 2160, false),
+      width: 3840,
+      height: 2160,
+      durationSecs: 412,
+      fileSizeBytes: 148_900_000,
+      format: 'MP4',
+      codec: 'H.264 / AAC',
+      audioOnly: false,
+      editorReady: true,
+      trimLabel: null,
+      thumbnailUrl: generatePosterDataUri('Cinematic Color Grading Breakdown 4K', 'YouTube', 'Best', false),
+      downloadedAt: new Date(now - 2 * 3_600_000).toISOString(),
+    },
+    {
+      id: 'lib-sample-2',
+      title: 'Street Transitions Pack — CapCut Reference',
+      fileName: 'Street Transitions Pack.mp4',
+      filePath: `${folder}/Street Transitions Pack.mp4`,
+      folder,
+      slotIndex: 0,
+      slotName: 'Slot 1',
+      sourceUrl: 'https://www.tiktok.com/@editstudio/video/739182736451',
+      platform: 'TikTok',
+      quality: '1080p',
+      resolution: formatResolution(1080, 1920, false),
+      width: 1080,
+      height: 1920,
+      durationSecs: 46,
+      fileSizeBytes: 24_600_000,
+      format: 'MP4',
+      codec: 'H.264 / AAC',
+      audioOnly: false,
+      editorReady: true,
+      trimLabel: '00:05 - 00:51',
+      thumbnailUrl: generatePosterDataUri('Street Transitions Pack', 'TikTok', '1080p', false),
+      downloadedAt: new Date(now - 7 * 3_600_000).toISOString(),
+    },
+    {
+      id: 'lib-sample-3',
+      title: 'Lo-Fi Synthwave Background Stem',
+      fileName: 'Lo-Fi Synthwave Background Stem.mp3',
+      filePath: `${folder}/Lo-Fi Synthwave Background Stem.mp3`,
+      folder,
+      slotIndex: 0,
+      slotName: 'Slot 1',
+      sourceUrl: 'https://www.instagram.com/reel/C8xSampleAudio/',
+      platform: 'Instagram',
+      quality: 'MP3 Audio',
+      resolution: formatResolution(null, null, true),
+      width: null,
+      height: null,
+      durationSecs: 184,
+      fileSizeBytes: 7_420_000,
+      format: 'MP3',
+      codec: 'MP3 320 kbps',
+      audioOnly: true,
+      editorReady: false,
+      trimLabel: null,
+      thumbnailUrl: generatePosterDataUri('Lo-Fi Synthwave Background Stem', 'Instagram', 'MP3', true),
+      downloadedAt: new Date(now - 26 * 3_600_000).toISOString(),
+    },
+  ];
+}
+
+function loadVirtualDisk(): Set<string> | null {
+  try {
+    const raw = localStorage.getItem(VIRTUAL_DISK_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return null;
+    return new Set(parsed.filter((p): p is string => typeof p === 'string'));
+  } catch {
+    return null;
+  }
+}
+
+function saveVirtualDisk(paths: Set<string>): void {
+  try {
+    localStorage.setItem(VIRTUAL_DISK_STORAGE_KEY, JSON.stringify([...paths]));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function loadPreviewLibraryRaw(): LibraryVideo[] {
+  try {
+    const raw = localStorage.getItem(LIBRARY_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed as LibraryVideo[];
+    }
+  } catch {
+    // Fallback to initial preview library
+  }
+  const seeded = createInitialPreviewLibrary();
+  savePreviewLibrary(seeded);
+  saveVirtualDisk(new Set(seeded.map((item) => item.filePath)));
+  if (loadStoredHistory().length === 0) {
+    saveStoredHistory(
+      seeded.map((v) => ({
+        id: `hist-${v.id}`,
+        libraryId: v.id,
+        url: v.sourceUrl,
+        folder: v.folder,
+        slotName: v.slotName,
+        filePath: v.filePath,
+        quality: v.quality,
+        resolution: v.resolution,
+        durationSecs: v.durationSecs,
+        fileSizeBytes: v.fileSizeBytes,
+        format: v.format,
+        thumbnailUrl: v.thumbnailUrl,
+        audioOnly: v.audioOnly,
+        playlist: false,
+        fileName: v.title,
+        trimLabel: v.trimLabel,
+        editorReady: v.editorReady,
+        completedAt: v.downloadedAt,
+      }))
+    );
+  }
+  return seeded;
+}
+
+function savePreviewLibrary(items: LibraryVideo[]): void {
+  try {
+    localStorage.setItem(LIBRARY_STORAGE_KEY, JSON.stringify(items.slice(0, 200)));
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 function defaultPreviewReferralStatus(): ReferralStatus {
   return {
@@ -639,10 +835,16 @@ function savePreviewLicenseDetails(details: LicenseDetails) {
 
 type ProgressListener = (p: ProgressPayload) => void;
 type LogListener = (l: LogPayload) => void;
+type LibrarySyncListener = (payload: LibrarySyncPayload) => void;
+type UpdateLockoutListener = (info: MandatoryUpdateInfo) => void;
 
 const progressListeners = new Set<ProgressListener>();
 const logListeners = new Set<LogListener>();
+const librarySyncListeners = new Set<LibrarySyncListener>();
+const updateLockoutListeners = new Set<UpdateLockoutListener>();
 const activeJobs = new Map<string, { cancelled: boolean; timer: ReturnType<typeof setTimeout> | null }>();
+
+let webUpdateLockout: MandatoryUpdateInfo | null = null;
 
 function emitProgress(payload: ProgressPayload) {
   progressListeners.forEach((cb) => cb(payload));
@@ -653,10 +855,26 @@ function emitLog(id: string, rawLine: string) {
   logListeners.forEach((cb) => cb({ id, line }));
 }
 
+function emitLibrarySync(payload: LibrarySyncPayload) {
+  librarySyncListeners.forEach((cb) => cb(payload));
+}
+
+function emitUpdateLockout(info: MandatoryUpdateInfo) {
+  updateLockoutListeners.forEach((cb) => cb(info));
+}
+
 function shouldForceActivationScreen(): boolean {
   if (typeof window === 'undefined') return false;
   const params = new URLSearchParams(window.location.search);
   return params.get('activation') === '1' || params.get('mode') === 'referral';
+}
+
+function getSimulatedUpdateVersionFromUrl(): string | null {
+  if (typeof window === 'undefined') return null;
+  const params = new URLSearchParams(window.location.search);
+  const raw = params.get('simulateUpdate');
+  if (!raw) return null;
+  return raw === '1' || raw === 'true' ? '2.2.0' : raw;
 }
 
 export const webRuntime = {
@@ -670,8 +888,6 @@ export const webRuntime = {
         const res = validateLicenseKeyFormat(saved);
         if (res.active) return res;
       }
-      // In web preview mode (outside Tauri desktop), initialize a preview session
-      // automatically so users can immediately inspect and use Clip Downloader v2.
       localStorage.setItem(LICENSE_STORAGE_KEY, 'CD-PREVIEW-SESSION');
       return {
         active: true,
@@ -781,6 +997,9 @@ export const webRuntime = {
   },
 
   async consumeReferralCredit(): Promise<ReferralStatus> {
+    if (webUpdateLockout?.updateRequired) {
+      throw new Error(webUpdateLockout.reason);
+    }
     const current = loadPreviewReferralStatus();
     if (!current.enabled) {
       throw new Error('Free referral downloads are currently disabled. Activate a license key to continue.');
@@ -797,12 +1016,110 @@ export const webRuntime = {
     return next;
   },
 
+  async loadLibrary(): Promise<LibraryVideo[]> {
+    const sync = await webRuntime.syncLibrary();
+    return sync.items;
+  },
+
+  async syncLibrary(): Promise<LibrarySyncPayload> {
+    const library = loadPreviewLibraryRaw();
+    let disk = loadVirtualDisk();
+    if (!disk) {
+      disk = new Set(library.map((item) => item.filePath));
+      saveVirtualDisk(disk);
+    }
+    const history = loadStoredHistory();
+    const reconciled = reconcileDeletedFiles(library, history, disk);
+    if (reconciled.removedIds.length > 0 || reconciled.history.length !== history.length) {
+      savePreviewLibrary(reconciled.library);
+      saveStoredHistory(reconciled.history);
+      emitLibrarySync({
+        items: reconciled.library,
+        removedIds: reconciled.removedIds,
+        removedPaths: reconciled.removedPaths,
+      });
+    }
+    return {
+      items: reconciled.library,
+      removedIds: reconciled.removedIds,
+      removedPaths: reconciled.removedPaths,
+    };
+  },
+
+  async deleteLibraryVideo(idOrPath: string): Promise<LibrarySyncPayload> {
+    const library = loadPreviewLibraryRaw();
+    const targetNorm = normalizeComparePath(idOrPath);
+    const target = library.find(
+      (item) => item.id === idOrPath || normalizeComparePath(item.filePath) === targetNorm
+    );
+    const disk = loadVirtualDisk() ?? new Set(library.map((item) => item.filePath));
+    if (target) {
+      for (const p of [...disk]) {
+        if (normalizeComparePath(p) === normalizeComparePath(target.filePath)) {
+          disk.delete(p);
+        }
+      }
+      saveVirtualDisk(disk);
+    }
+    return webRuntime.syncLibrary();
+  },
+
+  /**
+   * Simulates a user deleting a downloaded video externally via Windows File Explorer
+   * (removes the path from virtual disk without touching the Library array directly),
+   * then triggers the exact same reconciliation path used by the desktop watcher.
+   */
+  simulateExternalExplorerDelete(filePath: string): Promise<LibrarySyncPayload> {
+    const library = loadPreviewLibraryRaw();
+    const disk = loadVirtualDisk() ?? new Set(library.map((item) => item.filePath));
+    const norm = normalizeComparePath(filePath);
+    for (const p of [...disk]) {
+      if (normalizeComparePath(p) === norm) {
+        disk.delete(p);
+      }
+    }
+    saveVirtualDisk(disk);
+    return webRuntime.syncLibrary();
+  },
+
+  async checkMandatoryUpdate(): Promise<MandatoryUpdateInfo> {
+    const simulated = getSimulatedUpdateVersionFromUrl();
+    if (simulated) {
+      const info = evaluateMandatoryUpdate(
+        CURRENT_APP_VERSION,
+        simulated,
+        'Mandatory security & download engine update. Includes improved media sync and critical security fixes.',
+        'https://clip-downloader.digital-world-9896a4.workers.dev/'
+      );
+      if (info.updateRequired) {
+        webUpdateLockout = info;
+        emitUpdateLockout(info);
+      }
+      return info;
+    }
+    return webUpdateLockout ?? evaluateMandatoryUpdate(CURRENT_APP_VERSION, CURRENT_APP_VERSION);
+  },
+
+  getUpdateLockout(): MandatoryUpdateInfo | null {
+    return webUpdateLockout;
+  },
+
+  setPreviewUpdateLockout(info: MandatoryUpdateInfo | null): void {
+    webUpdateLockout = info && info.updateRequired ? info : null;
+    if (webUpdateLockout) emitUpdateLockout(webUpdateLockout);
+  },
+
   async startDownload(req: DownloadRequest): Promise<void> {
+    if (webUpdateLockout?.updateRequired) {
+      throw new Error(`SECURITY_LOCKOUT: ${webUpdateLockout.reason}`);
+    }
     const validUrl = validateUrl(req.url);
     const customName = normalizeFileName(req.file_name);
     const trim = validateTrimRange(req.trim_start, req.trim_end);
     const ext = req.audio_only ? 'mp3' : 'mp4';
-    const targetName = customName ? `${customName}.${ext}` : `clip.${ext}`;
+    const displayTitle = customName || summarizeUrlLabel(validUrl).replace(/[^\w\s-]/g, ' ').trim() || 'Downloaded Clip';
+    const targetName = `${customName || displayTitle.slice(0, 48).trim()}.${ext}`;
+    const fullPath = `${req.folder.replace(/\/$/, '')}/${targetName}`;
 
     const jobState = { cancelled: false, timer: null as ReturnType<typeof setTimeout> | null };
     activeJobs.set(req.id, jobState);
@@ -812,13 +1129,47 @@ export const webRuntime = {
     const modeDesc = req.audio_only ? 'MP3 audio' : `${req.quality} video${codecLabel}`;
     emitLog(req.id, `[clip-engine] Starting ${modeDesc} download (${req.playlist ? 'playlist' : 'single clip'}${trimNote})`);
     emitLog(req.id, `[clip-engine] Source: ${validUrl}`);
-    emitLog(req.id, `[clip-engine] Destination: ${req.folder}/${targetName}`);
+    emitLog(req.id, `[clip-engine] Destination: ${fullPath}`);
+
+    const dims = req.audio_only
+      ? { w: null, h: null, size: 6_450_000, duration: 168, codec: 'MP3 320 kbps' }
+      : req.quality === '720p'
+        ? { w: 1280, h: 720, size: 22_800_000, duration: 134, codec: req.editor_ready ? 'H.264 / AAC' : 'VP9 / Opus' }
+        : req.quality === '1080p'
+          ? { w: 1920, h: 1080, size: 46_200_000, duration: 195, codec: req.editor_ready ? 'H.264 / AAC' : 'AV1 / Opus' }
+          : { w: 3840, h: 2160, size: 118_500_000, duration: 245, codec: req.editor_ready ? 'H.264 / AAC' : 'VP9 / Opus' };
+
+    const platform = detectPlatformFromUrl(validUrl);
+    const completedItem: LibraryVideo = {
+      id: `lib-${crypto.randomUUID()}`,
+      title: displayTitle,
+      fileName: targetName,
+      filePath: fullPath,
+      folder: req.folder,
+      slotIndex: typeof req.slot_index === 'number' ? req.slot_index : 0,
+      slotName: req.slot_name || DEFAULT_SLOT_NAMES[req.slot_index ?? 0] || 'Slot 1',
+      sourceUrl: validUrl,
+      platform,
+      quality: req.audio_only ? 'MP3 Audio' : req.quality,
+      resolution: formatResolution(dims.w, dims.h, req.audio_only),
+      width: dims.w,
+      height: dims.h,
+      durationSecs: trim ? Math.max(1, trim.endSec - trim.startSec) : dims.duration,
+      fileSizeBytes: dims.size,
+      format: ext.toUpperCase(),
+      codec: dims.codec,
+      audioOnly: req.audio_only,
+      editorReady: !req.audio_only && Boolean(req.editor_ready),
+      trimLabel: trim ? trim.label : null,
+      thumbnailUrl: generatePosterDataUri(displayTitle, platform, req.audio_only ? 'MP3' : req.quality, req.audio_only),
+      downloadedAt: new Date().toISOString(),
+    };
 
     const steps: Array<{ pct: number; stage: string; detail: string; log: string; delayMs: number }> = [
-      { pct: 15, stage: 'Preparing', detail: 'Resolving media streams...', log: `[clip-engine] Extracting media formats${!req.audio_only && req.editor_ready ? ' (preferring H.264 avc1 + m4a)' : ''}...`, delayMs: 110 },
-      { pct: 52, stage: 'Downloading', detail: '6.4 MiB/s  ETA 00:02', log: `[clip-engine] 52.0% at 6.4 MiB/s${trim ? ` (section *${trim.startSec}-${trim.endSec})` : ' (4 concurrent fragments)'}`, delayMs: 130 },
-      { pct: 86, stage: 'Downloading', detail: '8.1 MiB/s  ETA 00:01', log: '[clip-engine] 86.0% at 8.1 MiB/s — remuxing container', delayMs: 130 },
-      { pct: 100, stage: 'Completed', detail: `Saved ${targetName}${trimNote} to ${req.folder}.`, log: `[clip-engine] Finished: ${req.folder}/${targetName}`, delayMs: 100 },
+      { pct: 15, stage: 'Preparing', detail: 'Resolving media streams...', log: `[clip-engine] Extracting media formats${!req.audio_only && req.editor_ready ? ' (preferring H.264 avc1 + m4a)' : ''}...`, delayMs: 90 },
+      { pct: 52, stage: 'Downloading', detail: '6.4 MiB/s  ETA 00:02', log: `[clip-engine] 52.0% at 6.4 MiB/s${trim ? ` (section *${trim.startSec}-${trim.endSec})` : ' (4 concurrent fragments)'}`, delayMs: 100 },
+      { pct: 86, stage: 'Downloading', detail: '8.1 MiB/s  ETA 00:01', log: '[clip-engine] 86.0% at 8.1 MiB/s — remuxing container', delayMs: 100 },
+      { pct: 100, stage: 'Completed', detail: `Saved ${targetName}${trimNote} to ${req.folder}.`, log: `[clip-engine] Finished: ${fullPath}`, delayMs: 80 },
     ];
 
     try {
@@ -829,12 +1180,22 @@ export const webRuntime = {
               reject(new Error('Download cancelled.'));
               return;
             }
+            if (step.pct === 100) {
+              const currentLib = loadPreviewLibraryRaw();
+              const nextLib = [completedItem, ...currentLib.filter((v) => v.filePath !== completedItem.filePath)];
+              savePreviewLibrary(nextLib);
+              const disk = loadVirtualDisk() ?? new Set(currentLib.map((v) => v.filePath));
+              disk.add(completedItem.filePath);
+              saveVirtualDisk(disk);
+              emitLibrarySync({ items: nextLib, removedIds: [], removedPaths: [] });
+            }
             emitProgress({
               id: req.id,
               stage: step.stage,
               detail: step.detail,
               percent: step.pct,
-              output_path: step.pct === 100 ? req.folder : null,
+              output_path: step.pct === 100 ? fullPath : null,
+              completed_item: step.pct === 100 ? completedItem : null,
             });
             emitLog(req.id, step.log);
             resolve();
@@ -870,5 +1231,15 @@ export const webRuntime = {
   async onLog(cb: LogListener): Promise<() => void> {
     logListeners.add(cb);
     return () => { logListeners.delete(cb); };
+  },
+
+  async onLibrarySynced(cb: LibrarySyncListener): Promise<() => void> {
+    librarySyncListeners.add(cb);
+    return () => { librarySyncListeners.delete(cb); };
+  },
+
+  async onUpdateLockout(cb: UpdateLockoutListener): Promise<() => void> {
+    updateLockoutListeners.add(cb);
+    return () => { updateLockoutListeners.delete(cb); };
   },
 };

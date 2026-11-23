@@ -11,7 +11,7 @@
     "dev": "npm run dev --workspace=clip-downloader-website",
     "build": "npm run build --workspace=clip-downloader-v2 && npm run build --workspace=clip-downloader-website && npm run build --workspace=clip-downloader-reseller",
     "lint": "npm run lint --workspace=clip-downloader-v2 && npm run lint --workspace=clip-downloader-website && npm run lint --workspace=clip-downloader-reseller",
-    "test": "npx --yes tsx --test v2/tests/webRuntime.test.ts website/tests/currency.test.ts reseller/tests/resellerLogic.test.ts"
+    "test": "npx --yes tsx --test v2/tests/webRuntime.test.ts v2/tests/appLogic.test.ts website/tests/currency.test.ts reseller/tests/resellerLogic.test.ts"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.3.5",

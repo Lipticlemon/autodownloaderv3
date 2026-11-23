@@ -1,17 +1,22 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod engine;
+mod library;
 mod license;
 mod preferences;
 mod settings;
+mod updater_guard;
 
 use engine::{ActiveDownloads, DownloadRequest};
+use library::{LibrarySyncPayload, LibraryVideo};
 use license::{LicenseDetails, LicenseStatus, ReferralRedeemResponse, ReferralStatus, ResetRequestInfo};
 use preferences::CloudPreferences;
 use settings::AppSettings;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use tauri::{AppHandle, State};
+use std::time::Duration;
+use tauri::{AppHandle, Emitter, State};
+use updater_guard::MandatoryUpdateInfo;
 
 struct AppState {
     active_pids: Arc<Mutex<HashMap<String, u32>>>,
@@ -52,6 +57,7 @@ async fn redeem_referral_code(code: String) -> Result<ReferralRedeemResponse, St
 
 #[tauri::command]
 async fn consume_referral_credit() -> Result<ReferralStatus, String> {
+    updater_guard::ensure_not_locked()?;
     license::consume_referral_credit().await
 }
 
@@ -72,7 +78,61 @@ async fn sync_preferences(local: CloudPreferences, write_local: bool) -> Result<
 }
 
 #[tauri::command]
+fn load_library() -> Vec<LibraryVideo> {
+    library::sync_library_with_disk().items
+}
+
+#[tauri::command]
+fn sync_library_with_disk() -> LibrarySyncPayload {
+    library::sync_library_with_disk()
+}
+
+#[tauri::command]
+fn delete_library_video(app: AppHandle, target: String) -> Result<LibrarySyncPayload, String> {
+    let current_settings = settings::load_or_migrate(&settings::settings_path());
+    let payload = library::delete_library_video(&target, &current_settings)?;
+    let _ = app.emit("library-synced", payload.clone());
+    Ok(payload)
+}
+
+#[tauri::command]
+fn ensure_folder_exists(folder: String) -> Result<String, String> {
+    library::ensure_folder_exists(&folder)
+}
+
+#[tauri::command]
+fn open_folder(folder: String) -> Result<(), String> {
+    library::open_folder_native(&folder)
+}
+
+#[tauri::command]
+fn reveal_in_explorer(file_path: String) -> Result<(), String> {
+    library::reveal_in_explorer_native(&file_path)
+}
+
+#[tauri::command]
+fn open_media_file(file_path: String) -> Result<(), String> {
+    let current_settings = settings::load_or_migrate(&settings::settings_path());
+    library::open_media_file_native(&file_path, &current_settings)
+}
+
+#[tauri::command]
+async fn check_mandatory_update(app: AppHandle) -> Result<MandatoryUpdateInfo, String> {
+    let info = updater_guard::check_mandatory_update().await?;
+    if info.update_required {
+        let _ = app.emit("update-lockout", info.clone());
+    }
+    Ok(info)
+}
+
+#[tauri::command]
+fn get_update_lockout() -> Option<MandatoryUpdateInfo> {
+    updater_guard::current_lockout()
+}
+
+#[tauri::command]
 async fn start_download(app: AppHandle, state: State<'_, AppState>, req: DownloadRequest) -> Result<(), String> {
+    updater_guard::ensure_not_locked()?;
     let pids = Arc::clone(&state.active_pids);
     tokio::task::spawn_blocking(move || engine::run_download(app, pids, req))
         .await
@@ -90,6 +150,36 @@ fn main() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(AppState { active_pids: Arc::new(Mutex::new(HashMap::new())) })
+        .setup(|app| {
+            // Background File-Explorer deletion watcher: keeps Library & History synchronized with disk
+            let sync_handle = app.handle().clone();
+            std::thread::spawn(move || loop {
+                std::thread::sleep(Duration::from_secs(3));
+                let current_settings = settings::load_or_migrate(&settings::settings_path());
+                if !current_settings.ui_preferences.auto_sync_explorer {
+                    continue;
+                }
+                let payload = library::sync_library_with_disk();
+                if !payload.removed_ids.is_empty() || !payload.removed_paths.is_empty() {
+                    let _ = sync_handle.emit("library-synced", payload);
+                }
+            });
+
+            // Background mandatory security update monitor: checks on launch and every 15 minutes
+            let update_handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    if let Ok(info) = updater_guard::check_mandatory_update().await {
+                        if info.update_required {
+                            let _ = update_handle.emit("update-lockout", info);
+                        }
+                    }
+                    tokio::time::sleep(Duration::from_secs(900)).await;
+                }
+            });
+
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             auto_validate_saved_license,
             activate_license,
@@ -101,6 +191,15 @@ fn main() {
             load_settings,
             save_settings,
             sync_preferences,
+            load_library,
+            sync_library_with_disk,
+            delete_library_video,
+            ensure_folder_exists,
+            open_folder,
+            reveal_in_explorer,
+            open_media_file,
+            check_mandatory_update,
+            get_update_lockout,
             start_download,
             cancel_download
         ])

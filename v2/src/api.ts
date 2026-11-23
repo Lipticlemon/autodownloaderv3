@@ -8,10 +8,13 @@ import {
   DownloadRequest,
   HistoryEntry,
   isTauriRuntime,
+  LibrarySyncPayload,
+  LibraryVideo,
   LicenseDetails,
   LicenseStatus,
   loadStoredHistory,
   LogPayload,
+  MandatoryUpdateInfo,
   ProgressPayload,
   QueueItem,
   ReferralRedeemResponse,
@@ -19,6 +22,7 @@ import {
   ResetRequestInfo,
   saveStoredHistory,
   TrimRange,
+  UiPreferences,
   webRuntime,
 } from './webRuntime';
 
@@ -26,16 +30,26 @@ export type {
   AppSettings,
   DownloadRequest,
   HistoryEntry,
+  LibrarySyncPayload,
+  LibraryVideo,
   LicenseDetails,
   LicenseStatus,
   LogPayload,
+  MandatoryUpdateInfo,
   ProgressPayload,
   QueueItem,
   ReferralRedeemResponse,
   ReferralStatus,
   ResetRequestInfo,
   TrimRange,
+  UiPreferences,
 };
+
+export interface CloudPreferencesPayload {
+  revision: number;
+  quality: number;
+  names: string[];
+}
 
 export const api = {
   isDesktop: () => isTauriRuntime(),
@@ -89,6 +103,39 @@ export const api = {
       ? invoke<void>('save_settings', { value })
       : webRuntime.saveSettings(value),
 
+  syncPreferences: async (
+    local: CloudPreferencesPayload,
+    writeLocal: boolean
+  ): Promise<CloudPreferencesPayload | null> => {
+    if (!isTauriRuntime()) return local;
+    try {
+      return await invoke<CloudPreferencesPayload>('sync_preferences', {
+        local,
+        writeLocal,
+      });
+    } catch {
+      return null;
+    }
+  },
+
+  loadLibrary: () =>
+    isTauriRuntime()
+      ? invoke<LibraryVideo[]>('load_library')
+      : webRuntime.loadLibrary(),
+
+  syncLibrary: () =>
+    isTauriRuntime()
+      ? invoke<LibrarySyncPayload>('sync_library_with_disk')
+      : webRuntime.syncLibrary(),
+
+  deleteLibraryVideo: (idOrPath: string) =>
+    isTauriRuntime()
+      ? invoke<LibrarySyncPayload>('delete_library_video', { target: idOrPath })
+      : webRuntime.deleteLibraryVideo(idOrPath),
+
+  simulateExternalExplorerDelete: (filePath: string) =>
+    webRuntime.simulateExternalExplorerDelete(filePath),
+
   startDownload: (req: DownloadRequest) =>
     isTauriRuntime()
       ? invoke<void>('start_download', { req })
@@ -109,12 +156,64 @@ export const api = {
       ? listen<LogPayload>('download-log', (e) => cb(e.payload))
       : webRuntime.onLog(cb),
 
-  openFolder: async (folder: string): Promise<boolean> => {
+  onLibrarySynced: (cb: (payload: LibrarySyncPayload) => void) =>
+    isTauriRuntime()
+      ? listen<LibrarySyncPayload>('library-synced', (e) => cb(e.payload))
+      : webRuntime.onLibrarySynced(cb),
+
+  onUpdateLockout: (cb: (info: MandatoryUpdateInfo) => void) =>
+    isTauriRuntime()
+      ? listen<MandatoryUpdateInfo>('update-lockout', (e) => cb(e.payload))
+      : webRuntime.onUpdateLockout(cb),
+
+  openFolder: async (folder: string): Promise<{ ok: boolean; error?: string }> => {
     if (isTauriRuntime()) {
-      await openPath(folder);
-      return true;
+      try {
+        await invoke<void>('open_folder', { folder });
+        return { ok: true };
+      } catch (nativeErr) {
+        try {
+          await openPath(folder);
+          return { ok: true };
+        } catch (pluginErr) {
+          const msg =
+            nativeErr instanceof Error
+              ? nativeErr.message
+              : pluginErr instanceof Error
+                ? pluginErr.message
+                : String(nativeErr);
+          return { ok: false, error: msg };
+        }
+      }
     }
-    return false;
+    return { ok: false };
+  },
+
+  revealInExplorer: async (filePath: string, fallbackFolder?: string): Promise<{ ok: boolean; error?: string }> => {
+    if (isTauriRuntime()) {
+      try {
+        await invoke<void>('reveal_in_explorer', { filePath });
+        return { ok: true };
+      } catch (err) {
+        if (fallbackFolder) {
+          return api.openFolder(fallbackFolder);
+        }
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    }
+    return { ok: false };
+  },
+
+  openMediaFile: async (filePath: string): Promise<{ ok: boolean; error?: string }> => {
+    if (isTauriRuntime()) {
+      try {
+        await invoke<void>('open_media_file', { filePath });
+        return { ok: true };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    }
+    return { ok: false };
   },
 
   openExternalUrl: async (url: string): Promise<boolean> => {
@@ -131,12 +230,50 @@ export const api = {
     }
   },
 
-  pickFolder: async (defaultPath: string): Promise<string | null> => {
+  pickFolder: async (defaultPath: string): Promise<{ path: string | null; error?: string }> => {
     if (isTauriRuntime()) {
-      const picked = await open({ directory: true, defaultPath });
-      return typeof picked === 'string' ? picked : null;
+      try {
+        // Ensure default path exists so Windows folder dialog never aborts on a missing folder
+        let resolvedDefault: string | undefined = defaultPath?.trim() || undefined;
+        if (resolvedDefault) {
+          try {
+            resolvedDefault = await invoke<string>('ensure_folder_exists', { folder: resolvedDefault });
+          } catch {
+            resolvedDefault = undefined;
+          }
+        }
+        const picked = await open({
+          directory: true,
+          multiple: false,
+          defaultPath: resolvedDefault,
+          title: 'Select download folder',
+        });
+        if (typeof picked === 'string' && picked.trim()) {
+          return { path: picked };
+        }
+        return { path: null };
+      } catch (err) {
+        return {
+          path: null,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
     }
-    return null;
+    return { path: null };
+  },
+
+  checkMandatoryUpdate: async (): Promise<MandatoryUpdateInfo> => {
+    if (isTauriRuntime()) {
+      return invoke<MandatoryUpdateInfo>('check_mandatory_update');
+    }
+    return webRuntime.checkMandatoryUpdate();
+  },
+
+  getUpdateLockout: async (): Promise<MandatoryUpdateInfo | null> => {
+    if (isTauriRuntime()) {
+      return invoke<MandatoryUpdateInfo | null>('get_update_lockout');
+    }
+    return webRuntime.getUpdateLockout();
   },
 
   checkAppUpdates: async (): Promise<{ version: string; downloadAndInstall: () => Promise<void> } | null> => {

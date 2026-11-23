@@ -32,6 +32,8 @@ function validResellerKey(key){return typeof key==='string'&&/^RS-[A-Za-z0-9_-]{
 function validResellerId(id){return typeof id==='string'&&/^RSL-[0-9a-f-]{36}$/.test(id);}
 function validDevice(id){return typeof id==='string'&&/^[a-f0-9]{64}$/.test(id);}
 function validNonce(nonce){return typeof nonce==='string'&&/^[a-f0-9]{16,64}$/i.test(nonce);}
+function parseAppSemver(v){if(typeof v!=='string')return null;const m=v.trim().replace(/^v/i,'').match(/^(\d+)\.(\d+)(?:\.(\d+))?/);return m?[Number(m[1]),Number(m[2]),Number(m[3]||0)]:null;}
+function isAppVersionOutdated(clientVersion,minVersion){const min=parseAppSemver(minVersion);if(!min)return false;const cur=parseAppSemver(clientVersion);if(!cur)return true;for(let i=0;i<3;i++){if(cur[i]!==min[i])return cur[i]<min[i];}return false;}
 function validReferralCode(code){return typeof code==='string'&&/^REF-[A-Z0-9]{6,10}$/.test(code.trim().toUpperCase());}
 function generateReferralCode(){const alphabet='ABCDEFGHJKLMNPQRSTUVWXYZ23456789';const bytes=crypto.getRandomValues(new Uint8Array(6));let out='REF-';for(let i=0;i<bytes.length;i++)out+=alphabet[bytes[i]%alphabet.length];return out;}
 async function signLicenseProof(privateKeyB64,{nonce,deviceId,expiresAt}){if(typeof privateKeyB64!=='string'||!privateKeyB64.trim()||!validNonce(nonce))return null;const cleaned=privateKeyB64.replace(/-----BEGIN [^-]+-----|-----END [^-]+-----|\s+/g,'');const key=await crypto.subtle.importKey('pkcs8',fromStdB64(cleaned),{name:'Ed25519'},false,['sign']);const issuedAt=Math.floor(Date.now()/1000);const canonical=`clip-license-v2|${nonce}|${deviceId}|active|${expiresAt||''}|${issuedAt}`;const sig=await crypto.subtle.sign('Ed25519',key,enc.encode(canonical));return {nonce,issuedAt,signature:stdB64(sig)};}
@@ -235,6 +237,9 @@ export default {async fetch(request,env){
     return respond(json({token:session.token,expiresAt:session.expiresAt,remember,reseller:parsed.reseller,pointsConfig:parsed.pointsConfig,site:parsed.site}));
   }
   if(route==='/api/validate'||route==='/api/preferences'||route==='/api/license-info'||route==='/api/reset-request'){
+    if(route==='/api/validate' && env.MIN_APP_VERSION && isAppVersionOutdated(data.appVersion, env.MIN_APP_VERSION)) {
+      return json({status:'update_required',minVersion:String(env.MIN_APP_VERSION).trim(),message:`Clip Downloader v${String(env.MIN_APP_VERSION).trim()} or newer is required for security. Please update to continue.`,expiresAt:null}, 426);
+    }
     if(!validKey(data.key)||!validDevice(data.deviceId)) return json({status:'invalid',message:'Invalid license key or device.',expiresAt:null});
     if(route==='/api/validate' && data.nonce!==undefined && data.nonce!==null && !validNonce(data.nonce)) return fail('Invalid nonce.');
     if(route==='/api/license-info' && data.ackResetId!==undefined && data.ackResetId!==null && (typeof data.ackResetId!=='string'||!/^R-[0-9a-f-]{36}$/.test(data.ackResetId))) return fail('Invalid request ID.');
@@ -242,6 +247,9 @@ export default {async fetch(request,env){
     if(route==='/api/preferences' && (!['read','write'].includes(data.action) || (data.action==='write' && (!Number.isInteger(data.revision)||data.revision<0||!Number.isInteger(data.quality)||data.quality<0||data.quality>2||!Array.isArray(data.names)||data.names.length!==5||!data.names.every(n=>typeof n==='string'&&n.trim().length>=1&&n.length<=40&&!/[\u0000-\u001f\u007f]/.test(n)))))) return fail('Invalid preferences.');
     const ip=(request.headers.get('cf-connecting-ip')||'').slice(0,64);data={hash:await digest(data.key),deviceId:data.deviceId,nonce:route==='/api/validate'&&validNonce(data.nonce)?data.nonce:null,ackResetId:route==='/api/license-info'&&typeof data.ackResetId==='string'?data.ackResetId:null,reason:route==='/api/reset-request'?data.reason.trim():null,ip,ipHash:await digest(ip||'unknown'),action:data.action,revision:data.revision,quality:data.quality,names:data.names};
   } else if(route==='/api/referral/status'||route==='/api/referral/redeem'||route==='/api/referral/consume') {
+    if(route==='/api/referral/consume' && env.MIN_APP_VERSION && isAppVersionOutdated(data.appVersion, env.MIN_APP_VERSION)) {
+      return json({status:'update_required',minVersion:String(env.MIN_APP_VERSION).trim(),error:`Clip Downloader v${String(env.MIN_APP_VERSION).trim()} or newer is required for security. Please update to continue.`}, 426);
+    }
     if(!validDevice(data.deviceId)) return fail('Invalid device identifier.',400);
     if(route==='/api/referral/redeem' && !validReferralCode(data.code)) return fail('Enter a valid referral code like REF-ABC123.',400);
     if(route==='/api/referral/consume' && data.nonce!==undefined && data.nonce!==null && !validNonce(data.nonce)) return fail('Invalid nonce.',400);

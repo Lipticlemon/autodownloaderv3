@@ -81,6 +81,8 @@ pub struct LicenseStatus {
     pub activated_at: Option<String>,
     #[serde(default)]
     pub reset_request: Option<ResetRequestInfo>,
+    #[serde(default)]
+    pub min_version: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -345,6 +347,15 @@ pub fn current_credentials() -> Option<(String, String)> {
         .and_then(|g| g.as_ref().map(|s| (s.key.clone(), s.device_id.clone())))
 }
 
+pub fn invalidate_session_for_update() {
+    if let Ok(mut guard) = SESSION.lock() {
+        *guard = None;
+    }
+    if let Ok(mut permit) = REFERRAL_PERMIT.lock() {
+        *permit = None;
+    }
+}
+
 fn mark_verified(key: &str, device_id: &str) {
     let salt = *uuid::Uuid::new_v4().as_bytes();
     let mut hasher = Sha256::new();
@@ -527,7 +538,12 @@ pub async fn validate_online(key: &str) -> Result<LicenseStatus, String> {
         .map_err(|e| e.to_string())?;
     let resp = client
         .post(&endpoint)
-        .json(&serde_json::json!({ "key": trimmed, "deviceId": dev, "nonce": nonce }))
+        .json(&serde_json::json!({
+            "key": trimmed,
+            "deviceId": dev,
+            "nonce": nonce,
+            "appVersion": crate::updater_guard::CURRENT_APP_VERSION,
+        }))
         .send()
         .await
         .map_err(|_| {
@@ -548,6 +564,25 @@ pub async fn validate_online(key: &str) -> Result<LicenseStatus, String> {
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
+    let min_version = body
+        .get("minVersion")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+    if status == "update_required" {
+        let target_ver = min_version.clone().unwrap_or_else(|| "latest".to_string());
+        crate::updater_guard::trigger_lockout(crate::updater_guard::MandatoryUpdateInfo {
+            update_required: true,
+            current_version: crate::updater_guard::CURRENT_APP_VERSION.to_string(),
+            latest_version: target_ver,
+            release_notes: String::new(),
+            download_url: None,
+            reason: if message.is_empty() {
+                "This version of Clip Downloader is outdated and disabled for security. Please update to continue.".into()
+            } else {
+                message.clone()
+            },
+        });
+    }
     let expires_at = body
         .get("expiresAt")
         .and_then(|v| v.as_str())
@@ -609,6 +644,7 @@ pub async fn validate_online(key: &str) -> Result<LicenseStatus, String> {
         active_devices,
         activated_at,
         reset_request,
+        min_version,
     })
 }
 
@@ -790,7 +826,11 @@ pub async fn consume_referral_credit() -> Result<ReferralStatus, String> {
         .map_err(|e| e.to_string())?;
     let resp = client
         .post(&endpoint)
-        .json(&serde_json::json!({ "deviceId": dev, "nonce": nonce }))
+        .json(&serde_json::json!({
+            "deviceId": dev,
+            "nonce": nonce,
+            "appVersion": crate::updater_guard::CURRENT_APP_VERSION,
+        }))
         .send()
         .await
         .map_err(|_| {
@@ -802,6 +842,28 @@ pub async fn consume_referral_credit() -> Result<ReferralStatus, String> {
         .json()
         .await
         .map_err(|_| "Unreadable referral server response.".to_string())?;
+    if body.get("status").and_then(|v| v.as_str()) == Some("update_required") {
+        let min_ver = body
+            .get("minVersion")
+            .and_then(|v| v.as_str())
+            .unwrap_or("latest")
+            .to_string();
+        let reason = body
+            .get("error")
+            .or_else(|| body.get("message"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("This version of Clip Downloader is outdated and disabled for security.")
+            .to_string();
+        crate::updater_guard::trigger_lockout(crate::updater_guard::MandatoryUpdateInfo {
+            update_required: true,
+            current_version: crate::updater_guard::CURRENT_APP_VERSION.to_string(),
+            latest_version: min_ver,
+            release_notes: String::new(),
+            download_url: None,
+            reason: reason.clone(),
+        });
+        return Err(format!("SECURITY_LOCKOUT: {reason}"));
+    }
     if !ok {
         let msg = body
             .get("error")

@@ -1,4 +1,6 @@
+use crate::library::{self, LibraryVideo};
 use crate::license::{is_session_verified, take_referral_download_permit};
+use crate::updater_guard;
 use obfstr::{obfstr, obfstring};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -8,6 +10,7 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter};
 
 #[allow(dead_code)]
@@ -20,6 +23,10 @@ pub struct DownloadRequest {
     pub id: String,
     pub url: String,
     pub folder: String,
+    #[serde(default)]
+    pub slot_index: Option<usize>,
+    #[serde(default)]
+    pub slot_name: Option<String>,
     pub quality: String,
     pub audio_only: bool,
     pub playlist: bool,
@@ -39,6 +46,7 @@ pub struct ProgressPayload {
     pub detail: String,
     pub percent: Option<f64>,
     pub output_path: Option<String>,
+    pub completed_item: Option<LibraryVideo>,
 }
 
 #[derive(Default)]
@@ -214,7 +222,212 @@ pub fn extract_clean_error_detail(last_stderr: Option<&str>) -> String {
     }
 }
 
+fn current_iso_utc() -> String {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let days = secs.div_euclid(86_400);
+    let rem = secs.rem_euclid(86_400);
+    let hour = rem / 3600;
+    let minute = (rem % 3600) / 60;
+    let second = rem % 60;
+    // Howard Hinnant civil-from-days algorithm
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if m <= 2 { y + 1 } else { y };
+    format!("{year:04}-{m:02}-{d:02}T{hour:02}:{minute:02}:{second:02}.000Z")
+}
+
+fn detect_platform_name(url: &str) -> String {
+    if let Ok(parsed) = reqwest::Url::parse(url) {
+        if let Some(host) = parsed.host_str() {
+            let lower = host.to_ascii_lowercase();
+            if lower.contains("youtube.com") || lower.contains("youtu.be") {
+                return "YouTube".into();
+            }
+            if lower.contains("tiktok.com") {
+                return "TikTok".into();
+            }
+            if lower.contains("instagram.com") {
+                return "Instagram".into();
+            }
+            if lower.contains("x.com") || lower.contains("twitter.com") {
+                return "X".into();
+            }
+            if lower.contains("twitch.tv") {
+                return "Twitch".into();
+            }
+            return lower.trim_start_matches("www.").to_string();
+        }
+    }
+    "Web".into()
+}
+
+fn format_resolution_label(width: Option<u32>, height: Option<u32>, audio_only: bool) -> String {
+    if audio_only {
+        return "Audio only".into();
+    }
+    match (width, height) {
+        (Some(w), Some(h)) if w > 0 && h > 0 => {
+            let short_side = w.min(h);
+            let tag = if short_side >= 2160 {
+                "4K".to_string()
+            } else if short_side >= 1440 {
+                "1440p".to_string()
+            } else if short_side >= 1080 {
+                "1080p".to_string()
+            } else if short_side >= 720 {
+                "720p".to_string()
+            } else {
+                format!("{short_side}p")
+            };
+            format!("{w}×{h} ({tag})")
+        }
+        _ => "Unknown".into(),
+    }
+}
+
+fn parse_opt_u32(raw: Option<&&str>) -> Option<u32> {
+    raw.and_then(|s| {
+        let t = s.trim();
+        if t.is_empty() || t == "NA" || t == "None" {
+            None
+        } else {
+            t.parse::<f64>().ok().filter(|v| *v > 0.0).map(|v| v.round() as u32)
+        }
+    })
+}
+
+fn parse_opt_u64(raw: Option<&&str>) -> Option<u64> {
+    raw.and_then(|s| {
+        let t = s.trim();
+        if t.is_empty() || t == "NA" || t == "None" {
+            None
+        } else {
+            t.parse::<f64>().ok().filter(|v| *v >= 0.0).map(|v| v.round() as u64)
+        }
+    })
+}
+
+fn parse_opt_str(raw: Option<&&str>) -> Option<String> {
+    raw.and_then(|s| {
+        let t = s.trim();
+        if t.is_empty() || t == "NA" || t == "None" {
+            None
+        } else {
+            Some(t.to_string())
+        }
+    })
+}
+
+fn format_codec_label(vcodec: Option<&str>, acodec: Option<&str>, audio_only: bool) -> String {
+    if audio_only {
+        return "MP3 Audio".into();
+    }
+    let vc = vcodec.unwrap_or("").to_ascii_lowercase();
+    let v_short = if vc.starts_with("avc1") || vc.contains("h264") {
+        "H.264"
+    } else if vc.starts_with("av01") {
+        "AV1"
+    } else if vc.starts_with("vp9") || vc.starts_with("vp09") {
+        "VP9"
+    } else if vc.starts_with("hev1") || vc.starts_with("hvc1") {
+        "HEVC"
+    } else {
+        ""
+    };
+    let ac = acodec.unwrap_or("").to_ascii_lowercase();
+    let a_short = if ac.starts_with("mp4a") || ac.contains("aac") {
+        "AAC"
+    } else if ac.contains("opus") {
+        "Opus"
+    } else if ac.contains("mp3") {
+        "MP3"
+    } else {
+        ""
+    };
+    match (v_short.is_empty(), a_short.is_empty()) {
+        (false, false) => format!("{v_short} / {a_short}"),
+        (false, true) => v_short.into(),
+        (true, false) => a_short.into(),
+        (true, true) => "MP4".into(),
+    }
+}
+
+fn parse_gui_meta_line(rest: &str, req: &DownloadRequest, clean_url: &str, trim_label: Option<String>) -> Option<LibraryVideo> {
+    let parts: Vec<&str> = rest.split('|').collect();
+    let filepath = parse_opt_str(parts.first())?;
+    let path_obj = Path::new(&filepath);
+    let file_name = path_obj
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| filepath.clone());
+    let title = parse_opt_str(parts.get(1))
+        .or_else(|| req.file_name.clone())
+        .unwrap_or_else(|| {
+            path_obj
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| file_name.clone())
+        });
+    let width = parse_opt_u32(parts.get(2));
+    let height = parse_opt_u32(parts.get(3));
+    let duration_secs = parse_opt_u64(parts.get(4));
+    let reported_size = parse_opt_u64(parts.get(5)).unwrap_or(0);
+    let actual_size = fs::metadata(path_obj).map(|m| m.len()).unwrap_or(reported_size);
+    let ext = parse_opt_str(parts.get(6))
+        .or_else(|| path_obj.extension().map(|e| e.to_string_lossy().into_owned()))
+        .unwrap_or_else(|| if req.audio_only { "mp3".into() } else { "mp4".into() })
+        .to_ascii_uppercase();
+    let thumb = parse_opt_str(parts.get(7)).filter(|u| u.starts_with("https://") || u.starts_with("http://"));
+    let vcodec = parse_opt_str(parts.get(8));
+    let acodec = parse_opt_str(parts.get(9));
+
+    let slot_index = req.slot_index.unwrap_or(0).min(4);
+    let slot_name = req
+        .slot_name
+        .clone()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| format!("Slot {}", slot_index + 1));
+
+    Some(LibraryVideo {
+        id: format!("lib-{}", uuid::Uuid::new_v4()),
+        title,
+        file_name,
+        file_path: filepath,
+        folder: req.folder.clone(),
+        slot_index,
+        slot_name,
+        source_url: clean_url.to_string(),
+        platform: detect_platform_name(clean_url),
+        quality: if req.audio_only { "MP3 Audio".into() } else { req.quality.clone() },
+        resolution: format_resolution_label(width, height, req.audio_only),
+        width,
+        height,
+        duration_secs,
+        file_size_bytes: actual_size,
+        format: ext,
+        codec: format_codec_label(vcodec.as_deref(), acodec.as_deref(), req.audio_only),
+        audio_only: req.audio_only,
+        editor_ready: !req.audio_only && req.editor_ready,
+        trim_label,
+        thumbnail_url: thumb,
+        downloaded_at: current_iso_utc(),
+    })
+}
+
 pub fn run_download(app: AppHandle, active: Arc<Mutex<HashMap<String, u32>>>, req: DownloadRequest) -> Result<(), String> {
+    // Hard security gate: refuse to execute downloads on outdated binaries even if UI is bypassed
+    updater_guard::ensure_not_locked()?;
+
     let url = validate_url(&req.url)?;
     let folder = PathBuf::from(&req.folder);
     let custom = normalize_file_name(req.file_name.as_deref())?;
@@ -222,6 +435,20 @@ pub fn run_download(app: AppHandle, active: Arc<Mutex<HashMap<String, u32>>>, re
     if !is_session_verified() && !take_referral_download_permit() {
         return Err("Activation or a referral clip credit is required. Activate a license key or earn free clips in Refer & Earn.".into());
     }
+    let trim_label = trim_range.map(|(s, e)| {
+        let fmt = |v: u32| {
+            let h = v / 3600;
+            let m = (v % 3600) / 60;
+            let sec = v % 60;
+            if h > 0 { format!("{h:02}:{m:02}:{sec:02}") } else { format!("{m:02}:{sec:02}") }
+        };
+        format!("{} - {}", fmt(s), fmt(e))
+    });
+
+    if !folder.exists() {
+        fs::create_dir_all(&folder).map_err(|e| format!("Could not create download folder: {e}"))?;
+    }
+
     let (template, lock_path) = match custom {
         Some(name) if !req.playlist => {
             let (reserved, lock) = reserve_custom_name(&folder, &name)?;
@@ -260,6 +487,8 @@ pub fn run_download(app: AppHandle, active: Arc<Mutex<HashMap<String, u32>>>, re
         },
         obfstring!("--progress-template"),
         obfstring!("download:GUI_PROGRESS|%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s"),
+        obfstring!("--print"),
+        obfstring!("after_move:GUI_META|%(filepath)s|%(title)s|%(width)s|%(height)s|%(duration)s|%(filesize,filesize_approx)s|%(ext)s|%(thumbnail)s|%(vcodec)s|%(acodec)s"),
     ];
 
     if let Some((start_secs, end_secs)) = trim_range {
@@ -288,7 +517,7 @@ pub fn run_download(app: AppHandle, active: Arc<Mutex<HashMap<String, u32>>>, re
         ]);
     }
     args.push("--".into());
-    args.push(url);
+    args.push(url.clone());
 
     let mut cmd = Command::new(&engine);
     cmd.args(&args).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -329,9 +558,18 @@ pub fn run_download(app: AppHandle, active: Arc<Mutex<HashMap<String, u32>>>, re
         })
     });
 
+    let mut last_completed_item: Option<LibraryVideo> = None;
+
     if let Some(stdout) = child.stdout.take() {
         let reader = BufReader::new(stdout);
         for line in reader.lines().map_while(Result::ok) {
+            if let Some(rest) = line.strip_prefix("GUI_META|") {
+                if let Some(video) = parse_gui_meta_line(rest, &req, &url, trim_label.clone()) {
+                    let _ = library::record_downloaded_video(video.clone());
+                    last_completed_item = Some(video);
+                }
+                continue;
+            }
             let clean = sanitize_engine_text(&line);
             if let Some(rest) = clean.strip_prefix("GUI_PROGRESS|") {
                 let parts: Vec<&str> = rest.split('|').collect();
@@ -343,6 +581,7 @@ pub fn run_download(app: AppHandle, active: Arc<Mutex<HashMap<String, u32>>>, re
                     detail,
                     percent: pct,
                     output_path: None,
+                    completed_item: None,
                 });
             } else {
                 let _ = app.emit("download-log", serde_json::json!({ "id": req.id, "line": clean }));
@@ -359,13 +598,20 @@ pub fn run_download(app: AppHandle, active: Arc<Mutex<HashMap<String, u32>>>, re
     if let Some(lock) = lock_path { let _ = fs::remove_file(lock); }
 
     if status.success() {
+        let output_path = last_completed_item
+            .as_ref()
+            .map(|v| v.file_path.clone())
+            .unwrap_or_else(|| req.folder.clone());
         let _ = app.emit("download-progress", ProgressPayload {
             id: req.id.clone(),
             stage: "Completed".into(),
             detail: "Saved to download folder.".into(),
             percent: Some(100.0),
-            output_path: Some(req.folder),
+            output_path: Some(output_path),
+            completed_item: last_completed_item,
         });
+        let sync_payload = library::sync_library_with_disk();
+        let _ = app.emit("library-synced", sync_payload);
         Ok(())
     } else {
         let err_detail = last_stderr_error.lock().ok().and_then(|g| g.clone());
