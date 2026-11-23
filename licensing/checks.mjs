@@ -445,5 +445,15 @@ assert.equal(r.response.status,200);
 r=await resellerReq('/api/reseller/dashboard',{},tokenA);
 assert.equal(r.response.status,401,'Disabled reseller session must be rejected immediately');
 
+// Admin favicon route and CSP img-src self
+const favRes=await worker.fetch(new Request('https://license.example/favicon.svg'),env);
+assert.equal(favRes.status,200);
+assert.match(favRes.headers.get('content-type')||'',/image\/svg\+xml/);
+const favSvg=await favRes.text();
+assert.ok(favSvg.includes('#5941c1')&&favSvg.includes('M12 4v11'),'Favicon SVG must match the admin purple brand mark');
+const adminPageRes=await worker.fetch(new Request('https://license.example/'),env);
+assert.match(adminPageRes.headers.get('content-security-policy')||'',/img-src 'self'/);
+assert.ok((await adminPageRes.text()).includes('href="/favicon.svg"'),'Admin HTML must link /favicon.svg');
+
 delete env.LICENSE_SIGNING_PRIVATE_KEY;
 console.log('PASS login rate limiting, secure cookie, CSRF, hashed keys, expiry, device limits/concurrency/reset, IP, revocation, unlimited keys, referrals, separate RS- reseller keys/isolation/rotation, Ed25519 proofs and tamper rejection');
