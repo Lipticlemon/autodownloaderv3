@@ -9,9 +9,19 @@ use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter};
+
+static FREE_DOWNLOAD_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+
+struct FreeDownloadGuard;
+impl Drop for FreeDownloadGuard {
+    fn drop(&mut self) {
+        FREE_DOWNLOAD_IN_FLIGHT.store(false, Ordering::SeqCst);
+    }
+}
 
 #[allow(dead_code)]
 pub fn engine_manifest_url() -> String {
@@ -432,9 +442,25 @@ pub fn run_download(app: AppHandle, active: Arc<Mutex<HashMap<String, u32>>>, re
     let folder = PathBuf::from(&req.folder);
     let custom = normalize_file_name(req.file_name.as_deref())?;
     let trim_range = validate_trim_range(req.trim_start.as_deref(), req.trim_end.as_deref())?;
-    if !is_session_verified() && !take_referral_download_permit() {
-        return Err("Activation or a referral clip credit is required. Activate a license key or earn free clips in Refer & Earn.".into());
-    }
+
+    let is_licensed = is_session_verified();
+    let _free_guard: Option<FreeDownloadGuard> = if is_licensed {
+        None
+    } else {
+        if req.playlist {
+            return Err("Playlist downloads require an active license key. Free clips apply to single videos only.".into());
+        }
+        if FREE_DOWNLOAD_IN_FLIGHT
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return Err("Only one free clip download can run at a time.".into());
+        }
+        let guard = FreeDownloadGuard;
+        take_referral_download_permit(&url)?;
+        Some(guard)
+    };
+    let allow_playlist = is_licensed && req.playlist;
     let trim_label = trim_range.map(|(s, e)| {
         let fmt = |v: u32| {
             let h = v / 3600;
@@ -450,7 +476,7 @@ pub fn run_download(app: AppHandle, active: Arc<Mutex<HashMap<String, u32>>>, re
     }
 
     let (template, lock_path) = match custom {
-        Some(name) if !req.playlist => {
+        Some(name) if !allow_playlist => {
             let (reserved, lock) = reserve_custom_name(&folder, &name)?;
             (format!("{}.%(ext)s", reserved.replace('%', "%%")), lock)
         }
@@ -480,7 +506,7 @@ pub fn run_download(app: AppHandle, active: Arc<Mutex<HashMap<String, u32>>>, re
         req.folder.clone(),
         obfstring!("--output"),
         template,
-        if req.playlist {
+        if allow_playlist {
             obfstring!("--yes-playlist")
         } else {
             obfstring!("--no-playlist")
@@ -490,6 +516,14 @@ pub fn run_download(app: AppHandle, active: Arc<Mutex<HashMap<String, u32>>>, re
         obfstring!("--print"),
         obfstring!("after_move:GUI_META|%(filepath)s|%(title)s|%(width)s|%(height)s|%(duration)s|%(filesize,filesize_approx)s|%(ext)s|%(thumbnail)s|%(vcodec)s|%(acodec)s"),
     ];
+
+    if !is_licensed {
+        // Hard engine-level single-clip cap: even multi-video URLs/carousels can never save >1 clip per free credit
+        args.push(obfstring!("--max-downloads"));
+        args.push("1".into());
+        args.push(obfstring!("--playlist-items"));
+        args.push("1".into());
+    }
 
     if let Some((start_secs, end_secs)) = trim_range {
         args.push(obfstring!("--download-sections"));
@@ -559,14 +593,20 @@ pub fn run_download(app: AppHandle, active: Arc<Mutex<HashMap<String, u32>>>, re
     });
 
     let mut last_completed_item: Option<LibraryVideo> = None;
+    let mut completed_files_count: u32 = 0;
 
     if let Some(stdout) = child.stdout.take() {
         let reader = BufReader::new(stdout);
         for line in reader.lines().map_while(Result::ok) {
             if let Some(rest) = line.strip_prefix("GUI_META|") {
+                if !is_licensed && completed_files_count >= 1 {
+                    kill_process_tree(pid);
+                    break;
+                }
                 if let Some(video) = parse_gui_meta_line(rest, &req, &url, trim_label.clone()) {
                     let _ = library::record_downloaded_video(video.clone());
                     last_completed_item = Some(video);
+                    completed_files_count = completed_files_count.saturating_add(1);
                 }
                 continue;
             }
@@ -597,7 +637,9 @@ pub fn run_download(app: AppHandle, active: Arc<Mutex<HashMap<String, u32>>>, re
     if let Ok(mut map) = active.lock() { map.remove(&req.id); }
     if let Some(lock) = lock_path { let _ = fs::remove_file(lock); }
 
-    if status.success() {
+    let capped_single_free_ok =
+        !is_licensed && completed_files_count == 1 && status.code() == Some(101);
+    if status.success() || capped_single_free_ok {
         let output_path = last_completed_item
             .as_ref()
             .map(|v| v.file_path.clone())

@@ -183,7 +183,7 @@ export function renderSettingsView(state: SettingsViewState): string {
         <div class="section-head">
           <div>
             <h2>Security &amp; Mandatory Updates</h2>
-            <p class="subtitle">Automatic updates are always enforced to protect your downloads and keep the engine current. Outdated versions are automatically locked until updated.</p>
+            <p class="subtitle">Automatic updates are always enforced and outdated versions are locked until updated. Free clip credits are verified server-side per device, bound to a single video per credit, and protected against local tampering.</p>
           </div>
           <div class="update-settings-actions">
             <span class="version-readout mono">Installed v${CURRENT_APP_VERSION}</span>

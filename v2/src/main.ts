@@ -957,6 +957,8 @@ function enqueueFromCurrentInputs(switchToQueueTab = true): QueueItem[] {
   const quality = QUALITY_VALUES[settings.QualityIndex] ?? 'Best';
   const slotIndex = settings.SelectedFolderSlot;
   const slotName = settings.FolderSlotNames[slotIndex] || `Slot ${slotIndex + 1}`;
+  const isFreeMode = accessMode === 'referral';
+  const effectivePlaylist = isFreeMode ? false : playlistChecked;
   const added: QueueItem[] = valid.map((url) => ({
     id: crypto.randomUUID(),
     url,
@@ -965,7 +967,7 @@ function enqueueFromCurrentInputs(switchToQueueTab = true): QueueItem[] {
     slotName,
     quality,
     audioOnly: audioOnlyChecked,
-    playlist: playlistChecked,
+    playlist: effectivePlaylist,
     fileName: customName,
     trimStart: drafts[activeTab].trimStart.trim() || null,
     trimEnd: drafts[activeTab].trimEnd.trim() || null,
@@ -1004,10 +1006,22 @@ async function executeDownloadItem(item: QueueItem): Promise<boolean> {
   }
 
   if (accessMode === 'referral') {
+    if (item.playlist) {
+      item.status = 'failed';
+      item.detail = 'Playlist downloads require an active license key. Free clips apply to single videos only.';
+      progressState.stage = 'Single clip only in free mode';
+      progressState.detail = item.detail;
+      renderMain();
+      return false;
+    }
     try {
-      referralStatus = await api.consumeReferralCredit();
+      referralStatus = await api.consumeReferralCredit(item.url);
+      const tamperWarn = api.consumeTamperWarning();
+      if (tamperWarn) showToast(tamperWarn, true);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
+      const tamperWarn = api.consumeTamperWarning();
+      if (tamperWarn) showToast(tamperWarn, true);
       if (msg.includes('outdated') || msg.includes('SECURITY_LOCKOUT')) {
         void runMandatoryUpdateCheck(true);
       }
@@ -1208,7 +1222,13 @@ function renderDownloaderView(): string {
           <option value="720p" ${settings.QualityIndex === 2 ? 'selected' : ''}>Up to 720p</option>
         </select>
         <label class="check-inline"><input id="audioOnly" type="checkbox" ${audioOnlyChecked ? 'checked' : ''} /> MP3 audio</label>
-        <label class="check-inline"><input id="playlistChk" type="checkbox" ${playlistChecked ? 'checked' : ''} /> Playlist</label>
+        <label class="check-inline ${accessMode === 'referral' ? 'disabled' : ''}" title="${
+          accessMode === 'referral'
+            ? 'Playlist downloads require a license key. Free clips download 1 single video per credit.'
+            : 'Download all clips in a playlist'
+        }"><input id="playlistChk" type="checkbox" ${playlistChecked && accessMode !== 'referral' ? 'checked' : ''} ${
+          accessMode === 'referral' ? 'disabled' : ''
+        } /> Playlist${accessMode === 'referral' ? ' (Licensed)' : ''}</label>
       </div>
 
       ${
@@ -2005,9 +2025,17 @@ async function runMandatoryUpdateCheck(isBackground: boolean): Promise<boolean> 
 
 async function startMain(initialStatus?: LicenseStatus | null, mode: AccessMode = 'licensed') {
   accessMode = mode;
+  api.setPreviewAccessMode(mode);
+  if (mode === 'referral') {
+    playlistChecked = false;
+  }
   settings = await api.loadSettings();
   libraryItems = await api.loadLibrary();
   historyEntries = api.loadHistory();
+  const initialTamper = api.consumeTamperWarning();
+  if (initialTamper) {
+    showToast(initialTamper, true);
+  }
 
   if (mode === 'licensed' && initialStatus && typeof initialStatus.days === 'number' && typeof initialStatus.max_devices === 'number') {
     licenseDetails = {

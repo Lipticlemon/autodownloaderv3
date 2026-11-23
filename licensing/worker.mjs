@@ -34,10 +34,11 @@ function validDevice(id){return typeof id==='string'&&/^[a-f0-9]{64}$/.test(id);
 function validNonce(nonce){return typeof nonce==='string'&&/^[a-f0-9]{16,64}$/i.test(nonce);}
 function parseAppSemver(v){if(typeof v!=='string')return null;const m=v.trim().replace(/^v/i,'').match(/^(\d+)\.(\d+)(?:\.(\d+))?/);return m?[Number(m[1]),Number(m[2]),Number(m[3]||0)]:null;}
 function isAppVersionOutdated(clientVersion,minVersion){const min=parseAppSemver(minVersion);if(!min)return false;const cur=parseAppSemver(clientVersion);if(!cur)return true;for(let i=0;i<3;i++){if(cur[i]!==min[i])return cur[i]<min[i];}return false;}
+function validSha256Hex(v){return typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);}
 function validReferralCode(code){return typeof code==='string'&&/^REF-[A-Z0-9]{6,10}$/.test(code.trim().toUpperCase());}
 function generateReferralCode(){const alphabet='ABCDEFGHJKLMNPQRSTUVWXYZ23456789';const bytes=crypto.getRandomValues(new Uint8Array(6));let out='REF-';for(let i=0;i<bytes.length;i++)out+=alphabet[bytes[i]%alphabet.length];return out;}
 async function signLicenseProof(privateKeyB64,{nonce,deviceId,expiresAt}){if(typeof privateKeyB64!=='string'||!privateKeyB64.trim()||!validNonce(nonce))return null;const cleaned=privateKeyB64.replace(/-----BEGIN [^-]+-----|-----END [^-]+-----|\s+/g,'');const key=await crypto.subtle.importKey('pkcs8',fromStdB64(cleaned),{name:'Ed25519'},false,['sign']);const issuedAt=Math.floor(Date.now()/1000);const canonical=`clip-license-v2|${nonce}|${deviceId}|active|${expiresAt||''}|${issuedAt}`;const sig=await crypto.subtle.sign('Ed25519',key,enc.encode(canonical));return {nonce,issuedAt,signature:stdB64(sig)};}
-async function signReferralPermit(privateKeyB64,{nonce,deviceId,remainingClips}){if(typeof privateKeyB64!=='string'||!privateKeyB64.trim()||!validNonce(nonce))return null;const cleaned=privateKeyB64.replace(/-----BEGIN [^-]+-----|-----END [^-]+-----|\s+/g,'');const key=await crypto.subtle.importKey('pkcs8',fromStdB64(cleaned),{name:'Ed25519'},false,['sign']);const issuedAt=Math.floor(Date.now()/1000);const canonical=`clip-referral-v2|${nonce}|${deviceId}|${remainingClips}|${issuedAt}`;const sig=await crypto.subtle.sign('Ed25519',key,enc.encode(canonical));return {nonce,issuedAt,remainingClips,signature:stdB64(sig)};}
+async function signReferralPermit(privateKeyB64,{nonce,deviceId,remainingClips,urlHash=null}){if(typeof privateKeyB64!=='string'||!privateKeyB64.trim()||!validNonce(nonce))return null;const cleaned=privateKeyB64.replace(/-----BEGIN [^-]+-----|-----END [^-]+-----|\s+/g,'');const key=await crypto.subtle.importKey('pkcs8',fromStdB64(cleaned),{name:'Ed25519'},false,['sign']);const issuedAt=Math.floor(Date.now()/1000);if(urlHash&&validSha256Hex(urlHash)){const canonical=`clip-referral-v3|${nonce}|${deviceId}|${remainingClips}|${urlHash}|${issuedAt}`;const sig=await crypto.subtle.sign('Ed25519',key,enc.encode(canonical));return {version:3,nonce,issuedAt,remainingClips,urlHash,signature:stdB64(sig)};}const canonical=`clip-referral-v2|${nonce}|${deviceId}|${remainingClips}|${issuedAt}`;const sig=await crypto.subtle.sign('Ed25519',key,enc.encode(canonical));return {version:2,nonce,issuedAt,remainingClips,signature:stdB64(sig)};}
 function randomKey(){const b=crypto.getRandomValues(new Uint8Array(24)); return 'CD-'+btoa(String.fromCharCode(...b)).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');}
 function randomResellerKey(){const b=crypto.getRandomValues(new Uint8Array(24)); return 'RS-'+btoa(String.fromCharCode(...b)).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');}
 const RESELLER_SESSION_SECONDS=8*3600, RESELLER_REMEMBER_SECONDS=30*86400;
@@ -251,10 +252,12 @@ export default {async fetch(request,env){
       return json({status:'update_required',minVersion:String(env.MIN_APP_VERSION).trim(),error:`Clip Downloader v${String(env.MIN_APP_VERSION).trim()} or newer is required for security. Please update to continue.`}, 426);
     }
     if(!validDevice(data.deviceId)) return fail('Invalid device identifier.',400);
+    if(data.hardwareId!==undefined && data.hardwareId!==null && data.hardwareId!=='' && !validSha256Hex(data.hardwareId)) return fail('Invalid hardware identifier.',400);
     if(route==='/api/referral/redeem' && !validReferralCode(data.code)) return fail('Enter a valid referral code like REF-ABC123.',400);
     if(route==='/api/referral/consume' && data.nonce!==undefined && data.nonce!==null && !validNonce(data.nonce)) return fail('Invalid nonce.',400);
+    if(route==='/api/referral/consume' && data.urlHash!==undefined && data.urlHash!==null && !validSha256Hex(data.urlHash)) return fail('Invalid media hash.',400);
     const ip=(request.headers.get('cf-connecting-ip')||'').slice(0,64);
-    data={deviceId:data.deviceId,code:route==='/api/referral/redeem'?data.code.trim().toUpperCase():null,nonce:route==='/api/referral/consume'&&validNonce(data.nonce)?data.nonce:null,ip,ipHash:await digest(ip||'unknown')};
+    data={deviceId:data.deviceId,hardwareId:validSha256Hex(data.hardwareId)?data.hardwareId:'',code:route==='/api/referral/redeem'?data.code.trim().toUpperCase():null,nonce:route==='/api/referral/consume'&&validNonce(data.nonce)?data.nonce:null,urlHash:route==='/api/referral/consume'&&validSha256Hex(data.urlHash)?data.urlHash:null,ip,ipHash:await digest(ip||'unknown')};
   } else if(route==='/api/admin/create') {
     if(!Number.isInteger(data.maxDevices)||data.maxDevices<1||data.maxDevices>10000||!Number.isInteger(data.days)||data.days<0||data.days>36500||typeof data.label!=='string'||data.label.length>120) return fail('Enter a label, 1–10000 devices and 0–36500 days.');
     const key=randomKey(); data={hash:await digest(key),label:data.label.trim(),maxDevices:data.maxDevices,days:data.days,key};
@@ -338,7 +341,7 @@ export default {async fetch(request,env){
 }};
 
 export class LicenseStore {
-  constructor(state,env){this.state=state;this.env=env;this.sql=state.storage.sql;this.sql.exec('CREATE TABLE IF NOT EXISTS licenses (id TEXT PRIMARY KEY, key_hash TEXT NOT NULL UNIQUE, label TEXT NOT NULL, max_devices INTEGER NOT NULL, days INTEGER NOT NULL, created_at TEXT NOT NULL, activated_at TEXT, expires_at TEXT, enabled INTEGER NOT NULL DEFAULT 1, message TEXT NOT NULL DEFAULT "", reseller_id TEXT, points_cost INTEGER NOT NULL DEFAULT 0, key_cipher TEXT NOT NULL DEFAULT "")');try{this.sql.exec('ALTER TABLE licenses ADD COLUMN reseller_id TEXT');}catch{}try{this.sql.exec('ALTER TABLE licenses ADD COLUMN points_cost INTEGER NOT NULL DEFAULT 0');}catch{}try{this.sql.exec('ALTER TABLE licenses ADD COLUMN key_cipher TEXT NOT NULL DEFAULT ""');}catch{}this.sql.exec('CREATE INDEX IF NOT EXISTS licenses_reseller_id ON licenses(reseller_id)');this.sql.exec('CREATE TABLE IF NOT EXISTS resellers (id TEXT PRIMARY KEY, key_hash TEXT NOT NULL UNIQUE, name TEXT NOT NULL, contact TEXT NOT NULL DEFAULT "", credits_total INTEGER NOT NULL DEFAULT 100, credits_used INTEGER NOT NULL DEFAULT 0, max_days_per_key INTEGER NOT NULL DEFAULT 365, allow_lifetime INTEGER NOT NULL DEFAULT 0, max_devices_per_key INTEGER NOT NULL DEFAULT 3, days INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, expires_at TEXT, enabled INTEGER NOT NULL DEFAULT 1, key_version INTEGER NOT NULL DEFAULT 1, message TEXT NOT NULL DEFAULT "", key_cipher TEXT NOT NULL DEFAULT "")');try{this.sql.exec('ALTER TABLE resellers ADD COLUMN key_cipher TEXT NOT NULL DEFAULT ""');}catch{}this.sql.exec('CREATE TABLE IF NOT EXISTS reseller_points_config (id INTEGER PRIMARY KEY, payload TEXT NOT NULL, updated_at TEXT NOT NULL)');this.sql.exec('CREATE TABLE IF NOT EXISTS devices (license_id TEXT NOT NULL, device_id TEXT NOT NULL, last_ip TEXT NOT NULL, last_seen TEXT NOT NULL, PRIMARY KEY (license_id, device_id))');this.sql.exec('CREATE TABLE IF NOT EXISTS login_attempts (ip_hash TEXT PRIMARY KEY, attempts INTEGER NOT NULL, started INTEGER NOT NULL)');this.sql.exec('CREATE TABLE IF NOT EXISTS validation_rates (ip_hash TEXT PRIMARY KEY, requests INTEGER NOT NULL, started INTEGER NOT NULL)');this.sql.exec('CREATE INDEX IF NOT EXISTS validation_rate_started ON validation_rates(started)');this.sql.exec('CREATE TABLE IF NOT EXISTS license_preferences (license_id TEXT PRIMARY KEY, revision INTEGER NOT NULL, quality INTEGER NOT NULL, names TEXT NOT NULL)');this.sql.exec('CREATE TABLE IF NOT EXISTS reset_requests (id TEXT PRIMARY KEY, license_id TEXT NOT NULL, device_id TEXT NOT NULL, reason TEXT NOT NULL, status TEXT NOT NULL DEFAULT "pending", admin_note TEXT NOT NULL DEFAULT "", created_at TEXT NOT NULL, resolved_at TEXT, notified INTEGER NOT NULL DEFAULT 0)');this.sql.exec('CREATE INDEX IF NOT EXISTS reset_requests_license_created ON reset_requests(license_id, created_at)');this.sql.exec('CREATE TABLE IF NOT EXISTS site_config (id INTEGER PRIMARY KEY, payload TEXT NOT NULL, updated_at TEXT NOT NULL)');this.sql.exec('CREATE TABLE IF NOT EXISTS fx_cache (base TEXT PRIMARY KEY, rates TEXT NOT NULL, fetched_at INTEGER NOT NULL)');this.sql.exec('CREATE TABLE IF NOT EXISTS referral_accounts (device_id TEXT PRIMARY KEY, code TEXT NOT NULL UNIQUE, referred_by TEXT, bonus_credits INTEGER NOT NULL DEFAULT 0, used_credits INTEGER NOT NULL DEFAULT 0, referrals_count INTEGER NOT NULL DEFAULT 0, ip_hash TEXT NOT NULL DEFAULT "", created_at TEXT NOT NULL)');this.sql.exec('CREATE TABLE IF NOT EXISTS referral_claims (id TEXT PRIMARY KEY, referrer_device_id TEXT NOT NULL, referee_device_id TEXT NOT NULL UNIQUE, ip_hash TEXT NOT NULL, created_at TEXT NOT NULL)');this.sql.exec('CREATE TABLE IF NOT EXISTS referral_config (id INTEGER PRIMARY KEY, payload TEXT NOT NULL, updated_at TEXT NOT NULL)');}
+  constructor(state,env){this.state=state;this.env=env;this.sql=state.storage.sql;this.sql.exec('CREATE TABLE IF NOT EXISTS licenses (id TEXT PRIMARY KEY, key_hash TEXT NOT NULL UNIQUE, label TEXT NOT NULL, max_devices INTEGER NOT NULL, days INTEGER NOT NULL, created_at TEXT NOT NULL, activated_at TEXT, expires_at TEXT, enabled INTEGER NOT NULL DEFAULT 1, message TEXT NOT NULL DEFAULT "", reseller_id TEXT, points_cost INTEGER NOT NULL DEFAULT 0, key_cipher TEXT NOT NULL DEFAULT "")');try{this.sql.exec('ALTER TABLE licenses ADD COLUMN reseller_id TEXT');}catch{}try{this.sql.exec('ALTER TABLE licenses ADD COLUMN points_cost INTEGER NOT NULL DEFAULT 0');}catch{}try{this.sql.exec('ALTER TABLE licenses ADD COLUMN key_cipher TEXT NOT NULL DEFAULT ""');}catch{}this.sql.exec('CREATE INDEX IF NOT EXISTS licenses_reseller_id ON licenses(reseller_id)');this.sql.exec('CREATE TABLE IF NOT EXISTS resellers (id TEXT PRIMARY KEY, key_hash TEXT NOT NULL UNIQUE, name TEXT NOT NULL, contact TEXT NOT NULL DEFAULT "", credits_total INTEGER NOT NULL DEFAULT 100, credits_used INTEGER NOT NULL DEFAULT 0, max_days_per_key INTEGER NOT NULL DEFAULT 365, allow_lifetime INTEGER NOT NULL DEFAULT 0, max_devices_per_key INTEGER NOT NULL DEFAULT 3, days INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, expires_at TEXT, enabled INTEGER NOT NULL DEFAULT 1, key_version INTEGER NOT NULL DEFAULT 1, message TEXT NOT NULL DEFAULT "", key_cipher TEXT NOT NULL DEFAULT "")');try{this.sql.exec('ALTER TABLE resellers ADD COLUMN key_cipher TEXT NOT NULL DEFAULT ""');}catch{}this.sql.exec('CREATE TABLE IF NOT EXISTS reseller_points_config (id INTEGER PRIMARY KEY, payload TEXT NOT NULL, updated_at TEXT NOT NULL)');this.sql.exec('CREATE TABLE IF NOT EXISTS devices (license_id TEXT NOT NULL, device_id TEXT NOT NULL, last_ip TEXT NOT NULL, last_seen TEXT NOT NULL, PRIMARY KEY (license_id, device_id))');this.sql.exec('CREATE TABLE IF NOT EXISTS login_attempts (ip_hash TEXT PRIMARY KEY, attempts INTEGER NOT NULL, started INTEGER NOT NULL)');this.sql.exec('CREATE TABLE IF NOT EXISTS validation_rates (ip_hash TEXT PRIMARY KEY, requests INTEGER NOT NULL, started INTEGER NOT NULL)');this.sql.exec('CREATE INDEX IF NOT EXISTS validation_rate_started ON validation_rates(started)');this.sql.exec('CREATE TABLE IF NOT EXISTS license_preferences (license_id TEXT PRIMARY KEY, revision INTEGER NOT NULL, quality INTEGER NOT NULL, names TEXT NOT NULL)');this.sql.exec('CREATE TABLE IF NOT EXISTS reset_requests (id TEXT PRIMARY KEY, license_id TEXT NOT NULL, device_id TEXT NOT NULL, reason TEXT NOT NULL, status TEXT NOT NULL DEFAULT "pending", admin_note TEXT NOT NULL DEFAULT "", created_at TEXT NOT NULL, resolved_at TEXT, notified INTEGER NOT NULL DEFAULT 0)');this.sql.exec('CREATE INDEX IF NOT EXISTS reset_requests_license_created ON reset_requests(license_id, created_at)');this.sql.exec('CREATE TABLE IF NOT EXISTS site_config (id INTEGER PRIMARY KEY, payload TEXT NOT NULL, updated_at TEXT NOT NULL)');this.sql.exec('CREATE TABLE IF NOT EXISTS fx_cache (base TEXT PRIMARY KEY, rates TEXT NOT NULL, fetched_at INTEGER NOT NULL)');this.sql.exec('CREATE TABLE IF NOT EXISTS referral_accounts (device_id TEXT PRIMARY KEY, code TEXT NOT NULL UNIQUE, referred_by TEXT, bonus_credits INTEGER NOT NULL DEFAULT 0, used_credits INTEGER NOT NULL DEFAULT 0, referrals_count INTEGER NOT NULL DEFAULT 0, ip_hash TEXT NOT NULL DEFAULT "", created_at TEXT NOT NULL, hardware_id TEXT NOT NULL DEFAULT "", starter_granted INTEGER NOT NULL DEFAULT -1)');try{this.sql.exec('ALTER TABLE referral_accounts ADD COLUMN hardware_id TEXT NOT NULL DEFAULT ""');}catch{}try{this.sql.exec('ALTER TABLE referral_accounts ADD COLUMN starter_granted INTEGER NOT NULL DEFAULT -1');}catch{}this.sql.exec('CREATE INDEX IF NOT EXISTS referral_accounts_hw ON referral_accounts(hardware_id)');this.sql.exec('CREATE INDEX IF NOT EXISTS referral_accounts_ip ON referral_accounts(ip_hash)');this.sql.exec('CREATE TABLE IF NOT EXISTS referral_claims (id TEXT PRIMARY KEY, referrer_device_id TEXT NOT NULL, referee_device_id TEXT NOT NULL UNIQUE, ip_hash TEXT NOT NULL, created_at TEXT NOT NULL, hardware_id TEXT NOT NULL DEFAULT "")');try{this.sql.exec('ALTER TABLE referral_claims ADD COLUMN hardware_id TEXT NOT NULL DEFAULT ""');}catch{}this.sql.exec('CREATE TABLE IF NOT EXISTS referral_nonces (nonce TEXT PRIMARY KEY, device_id TEXT NOT NULL, created_at INTEGER NOT NULL)');this.sql.exec('CREATE TABLE IF NOT EXISTS referral_consume_log (id TEXT PRIMARY KEY, device_id TEXT NOT NULL, hardware_id TEXT NOT NULL, ip_hash TEXT NOT NULL, url_hash TEXT NOT NULL, created_at INTEGER NOT NULL)');this.sql.exec('CREATE INDEX IF NOT EXISTS referral_consume_log_ip ON referral_consume_log(ip_hash, created_at)');this.sql.exec('CREATE TABLE IF NOT EXISTS referral_config (id INTEGER PRIMARY KEY, payload TEXT NOT NULL, updated_at TEXT NOT NULL)');}
   requireActiveReseller(resellerId,keyVersion,now){
     const row=[...this.sql.exec('SELECT * FROM resellers WHERE id=?',resellerId)][0];
     if(!row)return {error:fail('Reseller account not found.',401)};
@@ -371,28 +374,48 @@ export class LicenseStore {
       return parsed?{...parsed,updatedAt:row.updated_at}:{...DEFAULT_REFERRAL_CONFIG};
     }catch{return {...DEFAULT_REFERRAL_CONFIG};}
   }
-  ensureReferralAccount(deviceId,ipHash,now){
-    const existing=[...this.sql.exec('SELECT device_id,code,referred_by,bonus_credits,used_credits,referrals_count,ip_hash,created_at FROM referral_accounts WHERE device_id=?',deviceId)][0];
-    if(existing)return existing;
+  ensureReferralAccount(deviceId,ipHash,hardwareId,cfg,now){
+    const existing=[...this.sql.exec('SELECT device_id,code,referred_by,bonus_credits,used_credits,referrals_count,ip_hash,created_at,hardware_id,starter_granted FROM referral_accounts WHERE device_id=?',deviceId)][0];
+    if(existing){
+      if(hardwareId&&!existing.hardware_id){
+        this.sql.exec('UPDATE referral_accounts SET hardware_id=? WHERE device_id=?',hardwareId,deviceId);
+        existing.hardware_id=hardwareId;
+      }
+      return existing;
+    }
+    let starterEligible=true;
+    if(hardwareId){
+      const hwClaim=[...this.sql.exec('SELECT count(*) AS total FROM referral_accounts WHERE hardware_id=? AND starter_granted>0',hardwareId)][0];
+      if(hwClaim&&hwClaim.total>=1) starterEligible=false;
+    }
+    if(starterEligible&&ipHash){
+      const since30d=new Date(Date.now()-30*86400000).toISOString();
+      const ipStarter=[...this.sql.exec('SELECT count(*) AS total FROM referral_accounts WHERE ip_hash=? AND starter_granted>0 AND created_at>=?',ipHash,since30d)][0];
+      if(ipStarter&&ipStarter.total>=2) starterEligible=false;
+    }
+    const starterGranted=starterEligible?cfg.starterClips:0;
     let code=generateReferralCode();
     for(let attempt=0;attempt<8;attempt++){
       const taken=[...this.sql.exec('SELECT device_id FROM referral_accounts WHERE code=?',code)][0];
       if(!taken)break;
       code=generateReferralCode();
     }
-    this.sql.exec('INSERT INTO referral_accounts (device_id,code,referred_by,bonus_credits,used_credits,referrals_count,ip_hash,created_at) VALUES (?,?,null,0,0,0,?,?)',deviceId,code,ipHash||'',now);
-    return {device_id:deviceId,code,referred_by:null,bonus_credits:0,used_credits:0,referrals_count:0,ip_hash:ipHash||'',created_at:now};
+    this.sql.exec('INSERT INTO referral_accounts (device_id,code,referred_by,bonus_credits,used_credits,referrals_count,ip_hash,created_at,hardware_id,starter_granted) VALUES (?,?,null,0,0,0,?,?,?,?)',deviceId,code,ipHash||'',now,hardwareId||'',starterGranted);
+    return {device_id:deviceId,code,referred_by:null,bonus_credits:0,used_credits:0,referrals_count:0,ip_hash:ipHash||'',created_at:now,hardware_id:hardwareId||'',starter_granted:starterGranted};
   }
   formatReferralStatus(account,cfg){
-    const totalEarned=cfg.starterClips+Number(account.bonus_credits||0);
-    const usedCredits=Number(account.used_credits||0);
+    const rawStarter=typeof account.starter_granted==='number'&&account.starter_granted>=0?Math.min(account.starter_granted,cfg.starterClips):cfg.starterClips;
+    const maxBonus=cfg.maxReferralsPerAccount*cfg.referrerRewardClips+cfg.refereeRewardClips;
+    const bonusCredits=Math.min(Math.max(0,Number(account.bonus_credits||0)),maxBonus);
+    const usedCredits=Math.max(0,Number(account.used_credits||0));
+    const totalEarned=rawStarter+bonusCredits;
     const remainingClips=Math.max(0,totalEarned-usedCredits);
     return {
       enabled:!!cfg.enabled,
       code:account.code,
       referredBy:account.referred_by||null,
-      starterClips:cfg.starterClips,
-      bonusCredits:Number(account.bonus_credits||0),
+      starterClips:rawStarter,
+      bonusCredits,
       usedCredits,
       remainingClips,
       referralsCount:Number(account.referrals_count||0),
@@ -567,54 +590,81 @@ export class LicenseStore {
     if(route==='/api/referral/status'){
       const time=Date.now();sql.exec('DELETE FROM validation_rates WHERE started<?',time-86400000);
       const rate=[...sql.exec('SELECT requests,started FROM validation_rates WHERE ip_hash=?',data.ipHash)][0];
-      if(rate&&time-rate.started<60000&&rate.requests>=120)return fail('Too many requests. Try again later.',429);
+      if(rate&&time-rate.started<60000&&rate.requests>=60)return fail('Too many requests. Try again later.',429);
       if(!rate||time-rate.started>=60000)sql.exec('INSERT INTO validation_rates (ip_hash,requests,started) VALUES (?,1,?) ON CONFLICT(ip_hash) DO UPDATE SET requests=1,started=excluded.started',data.ipHash,time);else sql.exec('UPDATE validation_rates SET requests=requests+1 WHERE ip_hash=?',data.ipHash);
       const cfg=this.loadReferralConfig();
-      const account=this.ensureReferralAccount(data.deviceId,data.ip?data.ipHash:'',now);
+      const account=this.ensureReferralAccount(data.deviceId,data.ip?data.ipHash:'',data.hardwareId||'',cfg,now);
       return json(this.formatReferralStatus(account,cfg));
     }
     if(route==='/api/referral/redeem'){
       const time=Date.now();sql.exec('DELETE FROM validation_rates WHERE started<?',time-86400000);
       const rate=[...sql.exec('SELECT requests,started FROM validation_rates WHERE ip_hash=?',data.ipHash)][0];
-      if(rate&&time-rate.started<60000&&rate.requests>=60)return fail('Too many requests. Try again later.',429);
+      if(rate&&time-rate.started<60000&&rate.requests>=15)return fail('Too many requests. Try again later.',429);
       if(!rate||time-rate.started>=60000)sql.exec('INSERT INTO validation_rates (ip_hash,requests,started) VALUES (?,1,?) ON CONFLICT(ip_hash) DO UPDATE SET requests=1,started=excluded.started',data.ipHash,time);else sql.exec('UPDATE validation_rates SET requests=requests+1 WHERE ip_hash=?',data.ipHash);
       const cfg=this.loadReferralConfig();
       if(!cfg.enabled)return fail('The referral program is currently paused.',403);
-      const referee=this.ensureReferralAccount(data.deviceId,data.ip?data.ipHash:'',now);
-      if(referee.referred_by)return fail('This device has already claimed a referral code.',409);
-      const referrer=[...sql.exec('SELECT device_id,code,referred_by,bonus_credits,used_credits,referrals_count,ip_hash,created_at FROM referral_accounts WHERE code=?',data.code)][0];
+      const referrer=[...sql.exec('SELECT device_id,code,referred_by,bonus_credits,used_credits,referrals_count,ip_hash,created_at,hardware_id,starter_granted FROM referral_accounts WHERE code=?',data.code)][0];
       if(!referrer)return fail('Referral code not found. Check the code and try again.',404);
-      if(referrer.device_id===referee.device_id)return fail('You cannot redeem your own referral code.',400);
+      if(referrer.device_id===data.deviceId)return fail('You cannot redeem your own referral code.',400);
       if(data.ip&&referrer.ip_hash&&referrer.ip_hash===data.ipHash)return fail('Referral codes cannot be claimed from the same network as the inviter.',403);
+      if(data.hardwareId&&referrer.hardware_id&&referrer.hardware_id===data.hardwareId)return fail('Referral codes cannot be claimed on the same computer as the inviter.',403);
+      if(data.hardwareId){
+        const hwClaims=[...sql.exec('SELECT count(*) AS total FROM referral_claims WHERE hardware_id=?',data.hardwareId)][0];
+        if(hwClaims&&hwClaims.total>=1)return fail('This computer has already claimed a referral code.',409);
+      }
+      const referee=this.ensureReferralAccount(data.deviceId,data.ip?data.ipHash:'',data.hardwareId||'',cfg,now);
+      if(referee.referred_by)return fail('This device has already claimed a referral code.',409);
+      if(referrer.referred_by&&referrer.referred_by===referee.code)return fail('Mutual referral loops are not allowed.',403);
       if(Number(referrer.referrals_count||0)>=cfg.maxReferralsPerAccount)return fail('That referral code has reached its invite limit.',409);
+      const sinceIso=new Date(Date.now()-86400000).toISOString();
+      const referrerDaily=[...sql.exec('SELECT count(*) AS total FROM referral_claims WHERE referrer_device_id=? AND created_at>=?',referrer.device_id,sinceIso)][0];
+      if(referrerDaily&&referrerDaily.total>=10)return fail('That referral code has reached its daily invite limit. Try again tomorrow.',429);
       if(data.ip){
-        const sinceIso=new Date(Date.now()-86400000).toISOString();
         const ipClaims=[...sql.exec('SELECT count(*) AS total FROM referral_claims WHERE ip_hash=? AND created_at>=?',data.ipHash,sinceIso)][0];
         if(ipClaims&&ipClaims.total>=3)return fail('Too many referral redemptions from this network today.',429);
       }
       const claimId='RC-'+crypto.randomUUID();
-      sql.exec('INSERT INTO referral_claims (id,referrer_device_id,referee_device_id,ip_hash,created_at) VALUES (?,?,?,?,?)',claimId,referrer.device_id,referee.device_id,data.ip?data.ipHash:'',now);
+      sql.exec('INSERT INTO referral_claims (id,referrer_device_id,referee_device_id,ip_hash,created_at,hardware_id) VALUES (?,?,?,?,?,?)',claimId,referrer.device_id,referee.device_id,data.ip?data.ipHash:'',now,data.hardwareId||'');
       sql.exec('UPDATE referral_accounts SET bonus_credits=bonus_credits+?,referrals_count=referrals_count+1 WHERE device_id=?',cfg.referrerRewardClips,referrer.device_id);
       sql.exec('UPDATE referral_accounts SET bonus_credits=bonus_credits+?,referred_by=? WHERE device_id=?',cfg.refereeRewardClips,referrer.code,referee.device_id);
-      const updated=[...sql.exec('SELECT device_id,code,referred_by,bonus_credits,used_credits,referrals_count,ip_hash,created_at FROM referral_accounts WHERE device_id=?',referee.device_id)][0];
+      const updated=[...sql.exec('SELECT device_id,code,referred_by,bonus_credits,used_credits,referrals_count,ip_hash,created_at,hardware_id,starter_granted FROM referral_accounts WHERE device_id=?',referee.device_id)][0];
       return json({ok:true,awarded:cfg.refereeRewardClips,status:this.formatReferralStatus(updated,cfg)});
     }
     if(route==='/api/referral/consume'){
       const time=Date.now();sql.exec('DELETE FROM validation_rates WHERE started<?',time-86400000);
       const rate=[...sql.exec('SELECT requests,started FROM validation_rates WHERE ip_hash=?',data.ipHash)][0];
-      if(rate&&time-rate.started<60000&&rate.requests>=120)return fail('Too many requests. Try again later.',429);
+      if(rate&&time-rate.started<60000&&rate.requests>=20)return fail('Too many free download requests. Please slow down and try again.',429);
       if(!rate||time-rate.started>=60000)sql.exec('INSERT INTO validation_rates (ip_hash,requests,started) VALUES (?,1,?) ON CONFLICT(ip_hash) DO UPDATE SET requests=1,started=excluded.started',data.ipHash,time);else sql.exec('UPDATE validation_rates SET requests=requests+1 WHERE ip_hash=?',data.ipHash);
       const cfg=this.loadReferralConfig();
       if(!cfg.enabled)return fail('Free referral downloads are currently disabled. Activate a license key to continue.',403);
-      const account=this.ensureReferralAccount(data.deviceId,data.ip?data.ipHash:'',now);
+      sql.exec('DELETE FROM referral_nonces WHERE created_at<?',time-600000);
+      if(data.nonce){
+        const seen=[...sql.exec('SELECT nonce FROM referral_nonces WHERE nonce=?',data.nonce)][0];
+        if(seen)return fail('Download permit nonce has already been used.',409);
+      }
+      sql.exec('DELETE FROM referral_consume_log WHERE created_at<?',time-86400000);
+      if(data.ip){
+        const ipConsumes=[...sql.exec('SELECT count(*) AS total FROM referral_consume_log WHERE ip_hash=? AND created_at>=?',data.ipHash,time-86400000)][0];
+        if(ipConsumes&&ipConsumes.total>=25)return fail('Daily free clip download limit reached for this network. Activate a license key for unlimited downloads.',429);
+      }
+      const account=this.ensureReferralAccount(data.deviceId,data.ip?data.ipHash:'',data.hardwareId||'',cfg,now);
       const currentStatus=this.formatReferralStatus(account,cfg);
       if(currentStatus.remainingClips<=0)return fail('You have 0 free clip credits left. Share your referral code to earn more or activate a license key.',403);
-      sql.exec('UPDATE referral_accounts SET used_credits=used_credits+1 WHERE device_id=?',account.device_id);
-      const updated=[...sql.exec('SELECT device_id,code,referred_by,bonus_credits,used_credits,referrals_count,ip_hash,created_at FROM referral_accounts WHERE device_id=?',account.device_id)][0];
+      const expectedNextUsed=currentStatus.usedCredits+1;
+      const totalAllowed=currentStatus.starterClips+currentStatus.bonusCredits;
+      sql.exec('UPDATE referral_accounts SET used_credits=used_credits+1 WHERE device_id=? AND used_credits=? AND used_credits<?',account.device_id,currentStatus.usedCredits,totalAllowed);
+      const updated=[...sql.exec('SELECT device_id,code,referred_by,bonus_credits,used_credits,referrals_count,ip_hash,created_at,hardware_id,starter_granted FROM referral_accounts WHERE device_id=?',account.device_id)][0];
+      if(!updated||Number(updated.used_credits)!==expectedNextUsed){
+        return fail('Free clip credit was already spent by another request. Refresh your balance and try again.',409);
+      }
+      if(data.nonce){
+        sql.exec('INSERT INTO referral_nonces (nonce,device_id,created_at) VALUES (?,?,?)',data.nonce,account.device_id,time);
+      }
+      sql.exec('INSERT INTO referral_consume_log (id,device_id,hardware_id,ip_hash,url_hash,created_at) VALUES (?,?,?,?,?,?)','RL-'+crypto.randomUUID(),account.device_id,data.hardwareId||account.hardware_id||'',data.ip?data.ipHash:'',data.urlHash||'',time);
       const nextStatus=this.formatReferralStatus(updated,cfg);
       const response={ok:true,status:nextStatus};
       if(data.nonce&&this.env.LICENSE_SIGNING_PRIVATE_KEY){
-        const permit=await signReferralPermit(this.env.LICENSE_SIGNING_PRIVATE_KEY,{nonce:data.nonce,deviceId:data.deviceId,remainingClips:nextStatus.remainingClips});
+        const permit=await signReferralPermit(this.env.LICENSE_SIGNING_PRIVATE_KEY,{nonce:data.nonce,deviceId:data.deviceId,remainingClips:nextStatus.remainingClips,urlHash:data.urlHash});
         if(permit)response.permit=permit;
       }
       return json(response);

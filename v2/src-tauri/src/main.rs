@@ -56,9 +56,10 @@ async fn redeem_referral_code(code: String) -> Result<ReferralRedeemResponse, St
 }
 
 #[tauri::command]
-async fn consume_referral_credit() -> Result<ReferralStatus, String> {
+async fn consume_referral_credit(url: String) -> Result<ReferralStatus, String> {
     updater_guard::ensure_not_locked()?;
-    license::consume_referral_credit().await
+    let clean_url = engine::validate_url(&url)?;
+    license::consume_referral_credit(&clean_url).await
 }
 
 #[tauri::command]

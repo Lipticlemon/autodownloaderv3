@@ -3,16 +3,20 @@ use ed25519_dalek::{Signature, VerifyingKey};
 use obfstr::{obfstr, obfstring};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 const MAX_PROOF_SKEW_SECS: i64 = 300;
+const MAX_REFERRAL_PERMIT_AGE_SECS: i64 = 90;
+const MAX_REFERRAL_PERMIT_LIFETIME_SECS: u64 = 90;
 const EMBEDDED_PUBKEY_RAW: &str = include_str!("../license-pubkey.txt");
 
 static SESSION: Mutex<Option<SessionState>> = Mutex::new(None);
 static REFERRAL_PERMIT: Mutex<Option<ReferralSessionPermit>> = Mutex::new(None);
+static USED_PERMIT_NONCES: Mutex<Option<HashSet<String>>> = Mutex::new(None);
 
 #[derive(Clone)]
 struct SessionState {
@@ -27,7 +31,9 @@ struct ReferralSessionPermit {
     salt: [u8; 16],
     proof: String,
     device_id: String,
+    url_hash: String,
     expires_at_secs: i64,
+    issued_monotonic: Instant,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -121,9 +127,13 @@ pub struct ReferralStatus {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReferralPermit {
+    #[serde(default)]
+    pub version: Option<u8>,
     pub nonce: String,
     pub issued_at: i64,
     pub remaining_clips: u32,
+    #[serde(default)]
+    pub url_hash: Option<String>,
     pub signature: String,
 }
 
@@ -216,6 +226,12 @@ pub fn verify_license_proof(
         .map_err(|_| "License verification signature failed.".to_string())
 }
 
+pub fn hash_download_url(clean_url: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(format!("clip-url-v1|{}", clean_url.trim()).as_bytes());
+    hex::encode(hasher.finalize())
+}
+
 pub fn canonical_referral_permit_message(
     nonce: &str,
     device_id: &str,
@@ -224,6 +240,17 @@ pub fn canonical_referral_permit_message(
 ) -> String {
     let domain = obfstring!("clip-referral-v2");
     format!("{domain}|{nonce}|{device_id}|{remaining_clips}|{issued_at}")
+}
+
+pub fn canonical_referral_permit_v3_message(
+    nonce: &str,
+    device_id: &str,
+    remaining_clips: u32,
+    url_hash: &str,
+    issued_at: i64,
+) -> String {
+    let domain = obfstring!("clip-referral-v3");
+    format!("{domain}|{nonce}|{device_id}|{remaining_clips}|{url_hash}|{issued_at}")
 }
 
 pub fn verify_referral_permit(
@@ -271,6 +298,71 @@ pub fn verify_referral_permit(
         .map_err(|_| "Referral download permit verification failed.".to_string())
 }
 
+pub fn verify_referral_permit_v3(
+    pubkey_b64: &str,
+    expected_nonce: &str,
+    expected_device_id: &str,
+    expected_remaining: u32,
+    expected_url_hash: &str,
+    permit: &ReferralPermit,
+    now_secs: i64,
+) -> Result<(), String> {
+    if permit.nonce != expected_nonce {
+        return Err("Free clip permit nonce mismatch.".into());
+    }
+    if permit.remaining_clips != expected_remaining {
+        return Err("Free clip permit balance mismatch.".into());
+    }
+    if permit.url_hash.as_deref() != Some(expected_url_hash) {
+        return Err("Free clip permit does not match the requested video link.".into());
+    }
+    if (now_secs - permit.issued_at).abs() > MAX_REFERRAL_PERMIT_AGE_SECS {
+        return Err("Free clip permit expired. Check your system clock and try again.".into());
+    }
+    let pk_bytes = base64::engine::general_purpose::STANDARD
+        .decode(pubkey_b64.trim())
+        .map_err(|_| "Invalid embedded verification key.".to_string())?;
+    let pk_arr: [u8; 32] = pk_bytes
+        .try_into()
+        .map_err(|_| "Invalid embedded verification key length.".to_string())?;
+    let verifying_key = VerifyingKey::from_bytes(&pk_arr)
+        .map_err(|_| "Malformed embedded verification key.".to_string())?;
+
+    let sig_bytes = base64::engine::general_purpose::STANDARD
+        .decode(permit.signature.trim())
+        .map_err(|_| "Invalid free clip permit signature encoding.".to_string())?;
+    let sig_arr: [u8; 64] = sig_bytes
+        .try_into()
+        .map_err(|_| "Invalid free clip permit signature length.".to_string())?;
+    let signature = Signature::from_bytes(&sig_arr);
+
+    let msg = canonical_referral_permit_v3_message(
+        expected_nonce,
+        expected_device_id,
+        expected_remaining,
+        expected_url_hash,
+        permit.issued_at,
+    );
+    verifying_key
+        .verify_strict(msg.as_bytes(), &signature)
+        .map_err(|_| "Free clip permit signature verification failed.".to_string())
+}
+
+fn record_used_permit_nonce(nonce: &str) -> Result<(), String> {
+    let mut guard = USED_PERMIT_NONCES
+        .lock()
+        .map_err(|_| "Security state unavailable.".to_string())?;
+    let set = guard.get_or_insert_with(HashSet::new);
+    if set.contains(nonce) {
+        return Err("Free clip permit has already been used (replay blocked).".into());
+    }
+    if set.len() > 2048 {
+        set.clear();
+    }
+    set.insert(nonce.to_string());
+    Ok(())
+}
+
 pub fn validate_referral_code(raw: &str) -> Result<String, String> {
     let cleaned = raw.trim().to_ascii_uppercase();
     let suffix = cleaned
@@ -284,38 +376,52 @@ pub fn validate_referral_code(raw: &str) -> Result<String, String> {
     Ok(cleaned)
 }
 
-fn grant_referral_download_permit(dev: &str, now_secs: i64) {
+fn grant_referral_download_permit(dev: &str, url_hash: &str, now_secs: i64) {
     let salt = *uuid::Uuid::new_v4().as_bytes();
-    let expires_at_secs = now_secs + MAX_PROOF_SKEW_SECS;
+    let expires_at_secs = now_secs + MAX_REFERRAL_PERMIT_AGE_SECS;
     let mut hasher = Sha256::new();
     hasher.update(salt);
-    hasher.update(format!("ref|{}|{}", dev.trim(), expires_at_secs).as_bytes());
+    hasher.update(format!("ref|{}|{}|{}", dev.trim(), url_hash.trim(), expires_at_secs).as_bytes());
     let proof = hex::encode(hasher.finalize());
     if let Ok(mut guard) = REFERRAL_PERMIT.lock() {
         *guard = Some(ReferralSessionPermit {
             salt,
             proof,
             device_id: dev.trim().to_string(),
+            url_hash: url_hash.trim().to_string(),
             expires_at_secs,
+            issued_monotonic: Instant::now(),
         });
     }
 }
 
-pub fn take_referral_download_permit() -> bool {
+pub fn take_referral_download_permit(clean_url: &str) -> Result<(), String> {
     let now_secs = current_unix_secs();
     let Ok(mut guard) = REFERRAL_PERMIT.lock() else {
-        return false;
+        return Err("Free clip authorization state unavailable.".into());
     };
     let Some(permit) = guard.take() else {
-        return false;
+        return Err("Activation or a verified free clip credit is required. Activate a license key or earn free clips in Refer & Earn.".into());
     };
+    // Enforce monotonic clock expiry so turning the Windows system clock backward cannot extend permits
+    if permit.issued_monotonic.elapsed().as_secs() > MAX_REFERRAL_PERMIT_LIFETIME_SECS {
+        return Err("Your free clip download permit expired. Please start the download again.".into());
+    }
     if now_secs > permit.expires_at_secs {
-        return false;
+        return Err("Your free clip download permit expired. Check your system clock and try again.".into());
+    }
+    let expected_url_hash = hash_download_url(clean_url);
+    if permit.url_hash != expected_url_hash {
+        return Err("Free clip download permit does not match the requested video link.".into());
     }
     let mut hasher = Sha256::new();
     hasher.update(permit.salt);
-    hasher.update(format!("ref|{}|{}", permit.device_id, permit.expires_at_secs).as_bytes());
-    permit.proof.len() == 64 && hex::encode(hasher.finalize()) == permit.proof
+    hasher.update(format!("ref|{}|{}|{}", permit.device_id, permit.url_hash, permit.expires_at_secs).as_bytes());
+    if permit.proof.len() == 64 && hex::encode(hasher.finalize()) == permit.proof {
+        Ok(())
+    } else {
+        Err("Free clip download permit integrity check failed.".into())
+    }
 }
 
 pub fn license_path() -> PathBuf {
@@ -380,17 +486,27 @@ pub fn device_id() -> String {
     hex::encode(hasher.finalize())
 }
 
+/// Multi-signal hardware fingerprint combining immutable board/BIOS/system IDs so
+/// resetting Windows MachineGuid or reinstalling the app cannot farm extra free starter clips.
+pub fn hardware_fingerprint() -> String {
+    let signals = collect_hardware_signals();
+    let prefix = obfstring!("ClipDownloader-HW-v2|");
+    let mut hasher = Sha256::new();
+    hasher.update(format!("{prefix}{signals}").as_bytes());
+    hex::encode(hasher.finalize())
+}
+
 #[cfg(windows)]
-fn read_machine_guid() -> Option<String> {
+fn read_hklm_string(subkey_str: &str, value_str: &str) -> Option<String> {
     use std::ptr;
     use windows_sys::Win32::System::Registry::{
         RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_LOCAL_MACHINE, KEY_READ,
         KEY_WOW64_64KEY,
     };
-    let subkey: Vec<u16> = obfstr!("SOFTWARE\\Microsoft\\Cryptography\0")
-        .encode_utf16()
-        .collect();
-    let value: Vec<u16> = obfstr!("MachineGuid\0").encode_utf16().collect();
+    let mut subkey: Vec<u16> = subkey_str.encode_utf16().collect();
+    subkey.push(0);
+    let mut value: Vec<u16> = value_str.encode_utf16().collect();
+    value.push(0);
     let mut hkey: HKEY = ptr::null_mut();
     unsafe {
         if RegOpenKeyExW(
@@ -403,7 +519,7 @@ fn read_machine_guid() -> Option<String> {
         {
             return None;
         }
-        let mut buf = [0u16; 128];
+        let mut buf = [0u16; 256];
         let mut size = (buf.len() * 2) as u32;
         let rc = RegQueryValueExW(
             hkey,
@@ -414,17 +530,74 @@ fn read_machine_guid() -> Option<String> {
             &mut size,
         );
         RegCloseKey(hkey);
-        if rc != 0 {
+        if rc != 0 || size < 2 {
             return None;
         }
-        let len = (size as usize / 2).saturating_sub(1);
-        Some(String::from_utf16_lossy(&buf[..len]).trim().to_string())
+        let len = (size as usize / 2).min(buf.len());
+        let trimmed = String::from_utf16_lossy(&buf[..len])
+            .trim_matches(char::from(0))
+            .trim()
+            .to_string();
+        if trimmed.is_empty() { None } else { Some(trimmed) }
+    }
+}
+
+#[cfg(windows)]
+fn read_machine_guid() -> Option<String> {
+    read_hklm_string(
+        obfstr!("SOFTWARE\\Microsoft\\Cryptography"),
+        obfstr!("MachineGuid"),
+    )
+}
+
+#[cfg(windows)]
+fn collect_hardware_signals() -> String {
+    let hw_id = read_hklm_string(
+        obfstr!("SYSTEM\\CurrentControlSet\\Control\\SystemInformation"),
+        obfstr!("ComputerHardwareId"),
+    )
+    .unwrap_or_default();
+    let bios_vendor = read_hklm_string(
+        obfstr!("HARDWARE\\DESCRIPTION\\System\\BIOS"),
+        obfstr!("BIOSVendor"),
+    )
+    .unwrap_or_default();
+    let sys_prod = read_hklm_string(
+        obfstr!("HARDWARE\\DESCRIPTION\\System\\BIOS"),
+        obfstr!("SystemProductName"),
+    )
+    .unwrap_or_default();
+    let board_prod = read_hklm_string(
+        obfstr!("HARDWARE\\DESCRIPTION\\System\\BIOS"),
+        obfstr!("BaseBoardProduct"),
+    )
+    .unwrap_or_default();
+    let board_mfr = read_hklm_string(
+        obfstr!("HARDWARE\\DESCRIPTION\\System\\BIOS"),
+        obfstr!("BaseBoardManufacturer"),
+    )
+    .unwrap_or_default();
+    let cpu_name = read_hklm_string(
+        obfstr!("HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0"),
+        obfstr!("ProcessorNameString"),
+    )
+    .unwrap_or_default();
+    let combined = format!("{hw_id}|{bios_vendor}|{sys_prod}|{board_mfr}|{board_prod}|{cpu_name}");
+    if combined.trim_matches('|').is_empty() {
+        read_machine_guid().unwrap_or_else(|| obfstring!("fallback-hw"))
+    } else {
+        combined
     }
 }
 
 #[cfg(not(windows))]
 fn read_machine_guid() -> Option<String> {
     Some("non-windows-test-guid".into())
+}
+
+#[cfg(not(windows))]
+fn collect_hardware_signals() -> String {
+    "non-windows-test-hw".into()
 }
 
 #[cfg(windows)]
@@ -753,6 +926,7 @@ pub async fn submit_device_reset(reason: &str) -> Result<ResetRequestInfo, Strin
 
 pub async fn fetch_referral_status() -> Result<ReferralStatus, String> {
     let dev = device_id();
+    let hw = hardware_fingerprint();
     let endpoint = referral_status_endpoint();
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(15))
@@ -760,7 +934,7 @@ pub async fn fetch_referral_status() -> Result<ReferralStatus, String> {
         .map_err(|e| e.to_string())?;
     let resp = client
         .post(&endpoint)
-        .json(&serde_json::json!({ "deviceId": dev }))
+        .json(&serde_json::json!({ "deviceId": dev, "hardwareId": hw }))
         .send()
         .await
         .map_err(|_| {
@@ -786,6 +960,7 @@ pub async fn fetch_referral_status() -> Result<ReferralStatus, String> {
 pub async fn redeem_referral_code(code: &str) -> Result<ReferralRedeemResponse, String> {
     let clean_code = validate_referral_code(code)?;
     let dev = device_id();
+    let hw = hardware_fingerprint();
     let endpoint = referral_redeem_endpoint();
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(15))
@@ -793,7 +968,7 @@ pub async fn redeem_referral_code(code: &str) -> Result<ReferralRedeemResponse, 
         .map_err(|e| e.to_string())?;
     let resp = client
         .post(&endpoint)
-        .json(&serde_json::json!({ "deviceId": dev, "code": clean_code }))
+        .json(&serde_json::json!({ "deviceId": dev, "hardwareId": hw, "code": clean_code }))
         .send()
         .await
         .map_err(|_| {
@@ -816,9 +991,14 @@ pub async fn redeem_referral_code(code: &str) -> Result<ReferralRedeemResponse, 
         .map_err(|_| "Malformed referral redemption response.".to_string())
 }
 
-pub async fn consume_referral_credit() -> Result<ReferralStatus, String> {
+pub async fn consume_referral_credit(clean_url: &str) -> Result<ReferralStatus, String> {
     let dev = device_id();
+    let hw = hardware_fingerprint();
     let nonce = uuid::Uuid::new_v4().simple().to_string();
+    let url_hash = hash_download_url(clean_url);
+    let pubkey_b64 = pinned_public_key_b64().ok_or_else(|| {
+        "Security verification key is missing from this build. Reinstall Clip Downloader.".to_string()
+    })?;
     let endpoint = referral_consume_endpoint();
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(15))
@@ -828,7 +1008,9 @@ pub async fn consume_referral_credit() -> Result<ReferralStatus, String> {
         .post(&endpoint)
         .json(&serde_json::json!({
             "deviceId": dev,
+            "hardwareId": hw,
             "nonce": nonce,
+            "urlHash": url_hash,
             "appVersion": crate::updater_guard::CURRENT_APP_VERSION,
         }))
         .send()
@@ -879,29 +1061,23 @@ pub async fn consume_referral_credit() -> Result<ReferralStatus, String> {
         .map_err(|_| "Malformed referral balance response.".to_string())?;
 
     let now_secs = current_unix_secs();
-    if let Some(pubkey_b64) = pinned_public_key_b64() {
-        let permit_val = body.get("permit").cloned().ok_or_else(|| {
-            "Referral server response is missing cryptographic download permit.".to_string()
-        })?;
-        let permit: ReferralPermit = serde_json::from_value(permit_val)
-            .map_err(|_| "Malformed referral download permit.".to_string())?;
-        verify_referral_permit(
-            pubkey_b64,
-            &nonce,
-            &dev,
-            status.remaining_clips,
-            &permit,
-            now_secs,
-        )?;
-    } else if let Some(permit_val) = body.get("permit").cloned() {
-        let permit: ReferralPermit = serde_json::from_value(permit_val)
-            .map_err(|_| "Malformed referral download permit.".to_string())?;
-        if permit.nonce != nonce {
-            return Err("Referral download permit nonce mismatch.".into());
-        }
-    }
+    let permit_val = body.get("permit").cloned().ok_or_else(|| {
+        "Server response is missing a cryptographic free clip download permit.".to_string()
+    })?;
+    let permit: ReferralPermit = serde_json::from_value(permit_val)
+        .map_err(|_| "Malformed free clip download permit.".to_string())?;
+    verify_referral_permit_v3(
+        pubkey_b64,
+        &nonce,
+        &dev,
+        status.remaining_clips,
+        &url_hash,
+        &permit,
+        now_secs,
+    )?;
+    record_used_permit_nonce(&nonce)?;
 
-    grant_referral_download_permit(&dev, now_secs);
+    grant_referral_download_permit(&dev, &url_hash, now_secs);
     Ok(status)
 }
 
@@ -1044,9 +1220,11 @@ mod tests {
         let msg = canonical_referral_permit_message(nonce, &dev, remaining, issued_at);
         let sig = signing_key.sign(msg.as_bytes());
         let permit = ReferralPermit {
+            version: Some(2),
             nonce: nonce.to_string(),
             issued_at,
             remaining_clips: remaining,
+            url_hash: None,
             signature: base64::engine::general_purpose::STANDARD.encode(sig.to_bytes()),
         };
 
@@ -1056,8 +1234,29 @@ mod tests {
         assert!(verify_referral_permit(&pubkey_b64, nonce, &"d".repeat(64), remaining, &permit, issued_at + 10).is_err());
         assert!(verify_referral_permit(&pubkey_b64, nonce, &dev, remaining, &permit, issued_at + 400).is_err());
 
-        grant_referral_download_permit(&dev, current_unix_secs());
-        assert!(take_referral_download_permit());
-        assert!(!take_referral_download_permit());
+        // v3 URL-bound permit strictly verifies url_hash and tight 90s skew
+        let clip_url = "https://www.youtube.com/watch?v=dQw4w9WgXcQ";
+        let url_hash = hash_download_url(clip_url);
+        let v3_msg = canonical_referral_permit_v3_message(nonce, &dev, remaining, &url_hash, issued_at);
+        let v3_sig = signing_key.sign(v3_msg.as_bytes());
+        let v3_permit = ReferralPermit {
+            version: Some(3),
+            nonce: nonce.to_string(),
+            issued_at,
+            remaining_clips: remaining,
+            url_hash: Some(url_hash.clone()),
+            signature: base64::engine::general_purpose::STANDARD.encode(v3_sig.to_bytes()),
+        };
+        assert!(verify_referral_permit_v3(&pubkey_b64, nonce, &dev, remaining, &url_hash, &v3_permit, issued_at + 10).is_ok());
+        assert!(verify_referral_permit_v3(&pubkey_b64, nonce, &dev, remaining, &hash_download_url("https://example.com/other"), &v3_permit, issued_at + 10).is_err());
+        assert!(verify_referral_permit_v3(&pubkey_b64, nonce, &dev, remaining, &url_hash, &v3_permit, issued_at + 95).is_err());
+
+        grant_referral_download_permit(&dev, &url_hash, current_unix_secs());
+        // Swapped URL fails and consumes/invalidates the permit
+        assert!(take_referral_download_permit("https://example.com/other").is_err());
+        grant_referral_download_permit(&dev, &url_hash, current_unix_secs());
+        assert!(take_referral_download_permit(clip_url).is_ok());
+        // Second take (replay) fails
+        assert!(take_referral_download_permit(clip_url).is_err());
     }
 }

@@ -4,7 +4,7 @@ import { mkdirSync } from 'node:fs';
 import { dirname,join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import worker,{LicenseStore} from './worker.mjs';
-const records=new Map(),devices=new Map(),attempts=new Map(),rates=new Map(),preferences=new Map(),resetRequests=new Map(),siteConfig=new Map(),fxCache=new Map(),referralAccounts=new Map(),referralClaims=new Map(),referralConfig=new Map(),resellers=new Map(),pointsConfigStore=new Map();
+const records=new Map(),devices=new Map(),attempts=new Map(),rates=new Map(),preferences=new Map(),resetRequests=new Map(),siteConfig=new Map(),fxCache=new Map(),referralAccounts=new Map(),referralClaims=new Map(),referralNonces=new Map(),referralConsumeLog=[],referralConfig=new Map(),resellers=new Map(),pointsConfigStore=new Map();
 class Sql {
   exec(q,...a){
     if(q.startsWith('CREATE TABLE')||q.startsWith('CREATE INDEX')||q.startsWith('ALTER TABLE'))return [];
@@ -19,7 +19,7 @@ class Sql {
     if(q.startsWith('SELECT id,activated_at,reseller_id FROM licenses'))return records.has(a[0])?[{id:a[0],activated_at:records.get(a[0]).activated_at,reseller_id:records.get(a[0]).reseller_id}]:[];
     if(q.startsWith('SELECT id,activated_at FROM licenses'))return records.has(a[0])?[{id:a[0],activated_at:records.get(a[0]).activated_at}]:[];
     if(q.startsWith('SELECT device_id FROM devices')){const x=devices.get(a[0]+'|'+a[1]);return x?[x]:[];}
-    if(q.startsWith('SELECT count(*)'))return [{total:[...devices.values()].filter(x=>x.license_id===a[0]).length}];
+    if(q.startsWith('SELECT count(*) AS total FROM devices'))return [{total:[...devices.values()].filter(x=>x.license_id===a[0]).length}];
     if(q.startsWith('UPDATE licenses SET activated_at')){Object.assign(records.get(a[2]),{activated_at:a[0],expires_at:a[1]});return [];}
     if(q.startsWith('INSERT INTO devices')){const [license_id,device_id,last_ip,last_seen]=a;devices.set(license_id+'|'+device_id,{license_id,device_id,last_ip,last_seen});return [];}
     if(q.startsWith('UPDATE licenses SET key_hash=?,key_cipher=?')){Object.assign(records.get(a[2]),{key_hash:a[0],key_cipher:a[1]});return [];}
@@ -62,16 +62,30 @@ class Sql {
     if(q.startsWith('INSERT INTO fx_cache')){fxCache.set(a[0],{rates:a[1],fetched_at:a[2]});return [];}
     if(q.startsWith('SELECT payload,updated_at FROM referral_config'))return referralConfig.has(1)?[{...referralConfig.get(1)}]:[];
     if(q.startsWith('INSERT INTO referral_config')){referralConfig.set(1,{payload:a[0],updated_at:a[1]});return [];}
+    if(q.startsWith('SELECT device_id,code,referred_by,bonus_credits,used_credits,referrals_count,ip_hash,created_at,hardware_id,starter_granted FROM referral_accounts WHERE device_id='))return referralAccounts.has(a[0])?[{...referralAccounts.get(a[0])}]:[];
+    if(q.startsWith('SELECT device_id,code,referred_by,bonus_credits,used_credits,referrals_count,ip_hash,created_at,hardware_id,starter_granted FROM referral_accounts WHERE code='))return [...referralAccounts.values()].filter(x=>x.code===a[0]).map(x=>({...x}));
     if(q.startsWith('SELECT device_id,code,referred_by,bonus_credits,used_credits,referrals_count,ip_hash,created_at FROM referral_accounts WHERE device_id='))return referralAccounts.has(a[0])?[{...referralAccounts.get(a[0])}]:[];
     if(q.startsWith('SELECT device_id,code,referred_by,bonus_credits,used_credits,referrals_count,ip_hash,created_at FROM referral_accounts WHERE code='))return [...referralAccounts.values()].filter(x=>x.code===a[0]).map(x=>({...x}));
     if(q.startsWith('SELECT device_id FROM referral_accounts WHERE code='))return [...referralAccounts.values()].filter(x=>x.code===a[0]).map(x=>({device_id:x.device_id}));
+    if(q.startsWith('SELECT count(*) AS total FROM referral_accounts WHERE hardware_id=? AND starter_granted>0'))return [{total:[...referralAccounts.values()].filter(x=>x.hardware_id===a[0]&&x.starter_granted>0).length}];
+    if(q.startsWith('SELECT count(*) AS total FROM referral_accounts WHERE ip_hash=? AND starter_granted>0'))return [{total:[...referralAccounts.values()].filter(x=>x.ip_hash===a[0]&&x.starter_granted>0&&x.created_at>=a[1]).length}];
+    if(q.startsWith('UPDATE referral_accounts SET hardware_id=?')){const row=referralAccounts.get(a[1]);if(row)row.hardware_id=a[0];return [];}
     if(q.startsWith('SELECT code,bonus_credits,used_credits,referrals_count FROM referral_accounts'))return [...referralAccounts.values()].map(x=>({code:x.code,bonus_credits:x.bonus_credits,used_credits:x.used_credits,referrals_count:x.referrals_count}));
-    if(q.startsWith('INSERT INTO referral_accounts')){const [device_id,code,ip_hash,created_at]=a;referralAccounts.set(device_id,{device_id,code,referred_by:null,bonus_credits:0,used_credits:0,referrals_count:0,ip_hash,created_at});return [];}
+    if(q.startsWith('INSERT INTO referral_accounts')){const [device_id,code,ip_hash,created_at,hardware_id='',starter_granted=-1]=a;referralAccounts.set(device_id,{device_id,code,referred_by:null,bonus_credits:0,used_credits:0,referrals_count:0,ip_hash,created_at,hardware_id,starter_granted});return [];}
+    if(q.startsWith('SELECT count(*) AS total FROM referral_claims WHERE hardware_id=?'))return [{total:[...referralClaims.values()].filter(x=>x.hardware_id===a[0]).length}];
+    if(q.startsWith('SELECT count(*) AS total FROM referral_claims WHERE referrer_device_id=?'))return [{total:[...referralClaims.values()].filter(x=>x.referrer_device_id===a[0]&&x.created_at>=a[1]).length}];
     if(q.startsWith('SELECT count(*) AS total FROM referral_claims WHERE ip_hash=?'))return [{total:[...referralClaims.values()].filter(x=>x.ip_hash===a[0]&&x.created_at>=a[1]).length}];
-    if(q.startsWith('INSERT INTO referral_claims')){const [id,referrer_device_id,referee_device_id,ip_hash,created_at]=a;referralClaims.set(id,{id,referrer_device_id,referee_device_id,ip_hash,created_at});return [];}
+    if(q.startsWith('INSERT INTO referral_claims')){const [id,referrer_device_id,referee_device_id,ip_hash,created_at,hardware_id='']=a;referralClaims.set(id,{id,referrer_device_id,referee_device_id,ip_hash,created_at,hardware_id});return [];}
     if(q.startsWith('UPDATE referral_accounts SET bonus_credits=bonus_credits+?,referrals_count=referrals_count+1')){const row=referralAccounts.get(a[1]);row.bonus_credits+=a[0];row.referrals_count+=1;return [];}
     if(q.startsWith('UPDATE referral_accounts SET bonus_credits=bonus_credits+?,referred_by=?')){const row=referralAccounts.get(a[2]);row.bonus_credits+=a[0];row.referred_by=a[1];return [];}
+    if(q.startsWith('UPDATE referral_accounts SET used_credits=used_credits+1 WHERE device_id=? AND used_credits=?')){const row=referralAccounts.get(a[0]);if(row&&row.used_credits===a[1]&&row.used_credits<a[2])row.used_credits+=1;return [];}
     if(q.startsWith('UPDATE referral_accounts SET used_credits=used_credits+1')){const row=referralAccounts.get(a[0]);row.used_credits+=1;return [];}
+    if(q.startsWith('DELETE FROM referral_nonces')){for(const [k,v] of referralNonces){if(v.created_at<a[0])referralNonces.delete(k);}return [];}
+    if(q.startsWith('SELECT nonce FROM referral_nonces')){return referralNonces.has(a[0])?[{nonce:a[0]}]:[];}
+    if(q.startsWith('INSERT INTO referral_nonces')){referralNonces.set(a[0],{nonce:a[0],device_id:a[1],created_at:a[2]});return [];}
+    if(q.startsWith('DELETE FROM referral_consume_log')){for(let i=referralConsumeLog.length-1;i>=0;i--){if(referralConsumeLog[i].created_at<a[0])referralConsumeLog.splice(i,1);}return [];}
+    if(q.startsWith('SELECT count(*) AS total FROM referral_consume_log WHERE ip_hash=?')){return [{total:referralConsumeLog.filter(x=>x.ip_hash===a[0]&&x.created_at>=a[1]).length}];}
+    if(q.startsWith('INSERT INTO referral_consume_log')){referralConsumeLog.push({id:a[0],device_id:a[1],hardware_id:a[2],ip_hash:a[3],url_hash:a[4],created_at:a[5]});return [];}
     throw Error('Unexpected SQL: '+q);
   }
 }
@@ -278,6 +292,54 @@ assert.equal(await crypto.subtle.verify('Ed25519',pubVerifyKey,refSigBytes,new T
 for(let i=0;i<4;i++){r=await request('/api/referral/consume',{deviceId:devRefB},{ip:'198.51.100.52'});assert.equal(r.response.status,200);}
 r=await request('/api/referral/consume',{deviceId:devRefB},{ip:'198.51.100.52'});
 assert.equal(r.response.status,403,'Exhausted referral balance must be rejected');
+
+// Free-clip anti-abuse hardening checks:
+// 1) Nonce replay rejected (409)
+r=await request('/api/referral/consume',{deviceId:devRefA,nonce:refNonce},{ip:'198.51.100.50'});
+assert.equal(r.response.status,409,'Replaying an already-used free-clip nonce must be rejected');
+// 2) URL-bound v3 Ed25519 permit signs urlHash strictly
+const v3Nonce='1234567890abcdef1234567890abcdef';
+const v3UrlHash='f'.repeat(64);
+r=await request('/api/referral/consume',{deviceId:devRefA,nonce:v3Nonce,urlHash:v3UrlHash},{ip:'198.51.100.50'});
+assert.equal(r.response.status,200);
+assert.equal(r.parsed.permit.version,3,'URL-bound referral permit must be v3');
+assert.equal(r.parsed.permit.urlHash,v3UrlHash);
+const v3Canonical=`clip-referral-v3|${v3Nonce}|${devRefA}|${r.parsed.status.remainingClips}|${v3UrlHash}|${r.parsed.permit.issuedAt}`;
+const v3SigBytes=Uint8Array.from(atob(r.parsed.permit.signature),c=>c.charCodeAt(0));
+assert.equal(await crypto.subtle.verify('Ed25519',pubVerifyKey,v3SigBytes,new TextEncoder().encode(v3Canonical)),true,'v3 URL-bound permit signature must verify');
+assert.equal(await crypto.subtle.verify('Ed25519',pubVerifyKey,v3SigBytes,new TextEncoder().encode(v3Canonical.replace(v3UrlHash,'e'.repeat(64)))),false,'v3 permit must reject swapped urlHash');
+// 3) Hardware spoofing check: same hardwareId with new deviceId gets 0 starter clips (even from a new IP/VPN!)
+const hwShared='9'.repeat(64), devHw1='1'.repeat(64), devHw2='2'.repeat(64);
+r=await request('/api/referral/status',{deviceId:devHw1,hardwareId:hwShared},{ip:'203.0.113.80'});
+assert.equal(r.response.status,200);
+assert.equal(r.parsed.starterClips,2,'First PC registration receives starter clips');
+const hw1Code=r.parsed.code;
+r=await request('/api/referral/status',{deviceId:devHw2,hardwareId:hwShared},{ip:'203.0.113.81'});
+assert.equal(r.response.status,200);
+assert.equal(r.parsed.starterClips,0,'Spoofed deviceId on same hardware must receive 0 starter clips');
+assert.equal(r.parsed.remainingClips,0);
+// 4) VPN + MachineGuid reset self-referral on same hardware blocked (403)
+r=await request('/api/referral/redeem',{deviceId:devHw2,hardwareId:hwShared,code:hw1Code},{ip:'203.0.113.81'});
+assert.equal(r.response.status,403,'Same-hardware self-referral over a different IP must be rejected');
+// 5) Per-IP starter clip cap: 3rd new device from same IP gets 0 starter clips
+const devIp1='3'.repeat(64), devIp2='4'.repeat(64), devIp3='5'.repeat(64);
+assert.equal((await request('/api/referral/status',{deviceId:devIp1},{ip:'203.0.113.90'})).parsed.starterClips,2);
+assert.equal((await request('/api/referral/status',{deviceId:devIp2},{ip:'203.0.113.90'})).parsed.starterClips,2);
+assert.equal((await request('/api/referral/status',{deviceId:devIp3},{ip:'203.0.113.90'})).parsed.starterClips,0,'3rd new device on same IP must receive 0 starter clips');
+// 6) Mutual referral loop blocked (A referred B -> B cannot refer A)
+const devRefBStatus=(await request('/api/referral/status',{deviceId:devRefB},{ip:'198.51.100.52'})).parsed;
+r=await request('/api/referral/redeem',{deviceId:devRefA,code:devRefBStatus.code},{ip:'198.51.100.50'});
+assert.equal(r.response.status,403,'Mutual referral loop must be rejected');
+// 7) Concurrent double-spend race on final free clip: only 1 succeeds, balance never goes negative
+r=await request('/api/referral/consume',{deviceId:devIp1},{ip:'203.0.113.90'});
+assert.equal(r.parsed.status.remainingClips,1);
+const freeRace=await Promise.all([
+  request('/api/referral/consume',{deviceId:devIp1,nonce:'aaaa1111bbbb2222cccc3333dddd4444'},{ip:'203.0.113.90'}),
+  request('/api/referral/consume',{deviceId:devIp1,nonce:'eeee5555ffff66667777888899990000'},{ip:'203.0.113.90'}),
+]);
+assert.deepEqual(freeRace.map(x=>x.response.status).sort(),[200,403],'Concurrent consume on last free clip must succeed exactly once');
+assert.equal((await request('/api/referral/status',{deviceId:devIp1},{ip:'203.0.113.90'})).parsed.remainingClips,0);
+
 // Admin referral config save (requires valid session)
 r=await request('/api/admin/referrals-save',{config:{enabled:true,starterClips:3,referrerRewardClips:8,refereeRewardClips:4,maxReferralsPerAccount:100}},{noCookie:true});
 assert.equal(r.response.status,401);

@@ -84,10 +84,17 @@ export const api = {
       ? invoke<ReferralRedeemResponse>('redeem_referral_code', { code })
       : webRuntime.redeemReferralCode(code),
 
-  consumeReferralCredit: () =>
+  consumeReferralCredit: (url: string) =>
     isTauriRuntime()
-      ? invoke<ReferralStatus>('consume_referral_credit')
-      : webRuntime.consumeReferralCredit(),
+      ? invoke<ReferralStatus>('consume_referral_credit', { url })
+      : webRuntime.consumeReferralCredit(url),
+
+  setPreviewAccessMode: (mode: 'licensed' | 'referral') => {
+    if (!isTauriRuntime()) webRuntime.setPreviewAccessMode(mode);
+  },
+
+  consumeTamperWarning: (): string | null =>
+    isTauriRuntime() ? null : webRuntime.consumeTamperWarning(),
 
   loadHistory: () => loadStoredHistory(),
 

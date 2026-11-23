@@ -138,7 +138,11 @@ export function openReferralModal(options: ReferralModalOptions) {
                     </form>
                   </section>
 
-                  <div class="reset-actions" style="margin-top:18px;border-top:1px solid var(--border);padding-top:14px;">
+                  <p class="subtitle" style="margin-top:12px;">
+                    Free clip balances are verified per computer and network, and each free credit downloads one single video (playlists require an active license key).
+                  </p>
+
+                  <div class="reset-actions" style="margin-top:14px;border-top:1px solid var(--border);padding-top:14px;">
                     <button id="refreshReferralBtn" class="btn" type="button">Refresh balance</button>
                     ${
                       !options.isLicensed && options.onOpenActivation

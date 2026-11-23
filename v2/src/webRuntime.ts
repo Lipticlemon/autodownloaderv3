@@ -13,6 +13,13 @@ import {
   reconcileDeletedFiles,
   UiPreferences,
 } from './appLogic';
+import {
+  FreePermitVault,
+  sealReferralState,
+  sha256Hex,
+  validateFreeClipDownloadRequest,
+  verifyReferralState,
+} from './freeClipSecurity';
 
 export type { LibraryVideo, MandatoryUpdateInfo, UiPreferences };
 
@@ -551,9 +558,51 @@ const SETTINGS_STORAGE_KEY = 'clip_downloader_v2_settings';
 const LICENSE_STORAGE_KEY = 'clip_downloader_v2_license';
 const LICENSE_DETAILS_STORAGE_KEY = 'clip_downloader_v2_license_details';
 const REFERRAL_STORAGE_KEY = 'clip_downloader_v2_referral';
+const REFERRAL_FLOOR_STORAGE_KEY = 'clip_downloader_v2_ref_ledger';
 const HISTORY_STORAGE_KEY = 'clip_downloader_v2_history';
 const LIBRARY_STORAGE_KEY = 'clip_downloader_v2_library';
 const VIRTUAL_DISK_STORAGE_KEY = 'clip_downloader_v2_virtual_disk';
+
+const webFreePermitVault = new FreePermitVault();
+let webSessionLicensed = false;
+let inMemoryUsedFloor = 0;
+let lastReferralTamperReason: string | null = null;
+
+function getWebIntegrityBindingKey(): string {
+  const originPart = typeof window !== 'undefined' && window.location?.origin ? window.location.origin : 'node-test';
+  return sha256Hex(`clip-web-integrity-v2|${originPart}|REF-CLIP26`);
+}
+
+function readStoredUsedFloor(): number {
+  let floor = inMemoryUsedFloor;
+  try {
+    const raw = localStorage.getItem(REFERRAL_FLOOR_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as { u?: number; s?: string };
+      if (typeof parsed.u === 'number' && Number.isInteger(parsed.u) && parsed.u >= 0) {
+        const expected = sha256Hex(`floor-v2|${getWebIntegrityBindingKey()}|${parsed.u}`);
+        if (parsed.s === expected) {
+          floor = Math.max(floor, parsed.u);
+        }
+      }
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  inMemoryUsedFloor = floor;
+  return floor;
+}
+
+function writeStoredUsedFloor(used: number): void {
+  const safe = Math.max(inMemoryUsedFloor, Math.max(0, Math.floor(used)));
+  inMemoryUsedFloor = safe;
+  try {
+    const s = sha256Hex(`floor-v2|${getWebIntegrityBindingKey()}|${safe}`);
+    localStorage.setItem(REFERRAL_FLOOR_STORAGE_KEY, JSON.stringify({ u: safe, s }));
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 function createInitialPreviewLibrary(): LibraryVideo[] {
   const now = Date.now();
@@ -720,23 +769,33 @@ function defaultPreviewReferralStatus(): ReferralStatus {
 
 function loadPreviewReferralStatus(): ReferralStatus {
   const base = defaultPreviewReferralStatus();
+  const bindingKey = getWebIntegrityBindingKey();
+  const floor = readStoredUsedFloor();
+  let raw: string | null = null;
   try {
-    const raw = localStorage.getItem(REFERRAL_STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as Partial<ReferralStatus>;
-      const merged: ReferralStatus = { ...base, ...parsed };
-      merged.remainingClips = Math.max(0, merged.starterClips + merged.bonusCredits - merged.usedCredits);
-      return merged;
-    }
+    raw = localStorage.getItem(REFERRAL_STORAGE_KEY);
   } catch {
-    // Fallback to default preview referral balance
+    raw = null;
   }
-  return base;
+  const verified = verifyReferralState(raw, base, floor, bindingKey);
+  if (verified.tampered) {
+    lastReferralTamperReason = verified.reason || 'Unverified free clip modification was blocked.';
+    savePreviewReferralStatus(verified.status, verified.floorUsed);
+  } else if (!raw) {
+    savePreviewReferralStatus(verified.status, verified.floorUsed);
+  } else {
+    writeStoredUsedFloor(verified.floorUsed);
+  }
+  return verified.status;
 }
 
-function savePreviewReferralStatus(status: ReferralStatus) {
+function savePreviewReferralStatus(status: ReferralStatus, floorOverride?: number) {
+  const bindingKey = getWebIntegrityBindingKey();
+  const floor = Math.max(readStoredUsedFloor(), status.usedCredits, floorOverride ?? 0);
+  const sealed = sealReferralState(status, floor, bindingKey);
+  writeStoredUsedFloor(sealed.floorUsed);
   try {
-    localStorage.setItem(REFERRAL_STORAGE_KEY, JSON.stringify(status));
+    localStorage.setItem(REFERRAL_STORAGE_KEY, JSON.stringify(sealed));
   } catch {
     // Ignore storage errors
   }
@@ -880,15 +939,20 @@ function getSimulatedUpdateVersionFromUrl(): string | null {
 export const webRuntime = {
   async autoValidateLicense(): Promise<LicenseStatus | null> {
     if (shouldForceActivationScreen()) {
+      webSessionLicensed = false;
       return null;
     }
     try {
       const saved = localStorage.getItem(LICENSE_STORAGE_KEY);
       if (saved) {
         const res = validateLicenseKeyFormat(saved);
-        if (res.active) return res;
+        if (res.active) {
+          webSessionLicensed = true;
+          return res;
+        }
       }
       localStorage.setItem(LICENSE_STORAGE_KEY, 'CD-PREVIEW-SESSION');
+      webSessionLicensed = true;
       return {
         active: true,
         status: 'active',
@@ -896,6 +960,7 @@ export const webRuntime = {
         expires_at: null,
       };
     } catch {
+      webSessionLicensed = true;
       return {
         active: true,
         status: 'active',
@@ -908,6 +973,7 @@ export const webRuntime = {
   async activateLicense(key: string): Promise<LicenseStatus> {
     const res = validateLicenseKeyFormat(key);
     if (res.active) {
+      webSessionLicensed = true;
       try {
         localStorage.setItem(LICENSE_STORAGE_KEY, key.trim());
       } catch {
@@ -915,6 +981,19 @@ export const webRuntime = {
       }
     }
     return res;
+  },
+
+  setPreviewAccessMode(mode: 'licensed' | 'referral'): void {
+    webSessionLicensed = mode === 'licensed';
+    if (!webSessionLicensed) {
+      webFreePermitVault.clear();
+    }
+  },
+
+  consumeTamperWarning(): string | null {
+    const msg = lastReferralTamperReason;
+    lastReferralTamperReason = null;
+    return msg;
   },
 
   async getLicenseDetails(ackResetId?: string | null): Promise<LicenseDetails> {
@@ -996,10 +1075,11 @@ export const webRuntime = {
     return { awarded: current.refereeRewardClips, status: next };
   },
 
-  async consumeReferralCredit(): Promise<ReferralStatus> {
+  async consumeReferralCredit(rawUrl: string): Promise<ReferralStatus> {
     if (webUpdateLockout?.updateRequired) {
       throw new Error(webUpdateLockout.reason);
     }
+    const validUrl = validateUrl(rawUrl);
     const current = loadPreviewReferralStatus();
     if (!current.enabled) {
       throw new Error('Free referral downloads are currently disabled. Activate a license key to continue.');
@@ -1007,12 +1087,14 @@ export const webRuntime = {
     if (current.remainingClips <= 0) {
       throw new Error('You have 0 free clip credits left. Share your referral code to earn more or activate a license key.');
     }
+    const nextUsed = current.usedCredits + 1;
     const next: ReferralStatus = {
       ...current,
-      usedCredits: current.usedCredits + 1,
-      remainingClips: Math.max(0, current.starterClips + current.bonusCredits - (current.usedCredits + 1)),
+      usedCredits: nextUsed,
+      remainingClips: Math.max(0, current.starterClips + current.bonusCredits - nextUsed),
     };
-    savePreviewReferralStatus(next);
+    savePreviewReferralStatus(next, nextUsed);
+    webFreePermitVault.issue(validUrl);
     return next;
   },
 
@@ -1116,6 +1198,14 @@ export const webRuntime = {
     const validUrl = validateUrl(req.url);
     const customName = normalizeFileName(req.file_name);
     const trim = validateTrimRange(req.trim_start, req.trim_end);
+
+    let usedFreePermit = false;
+    if (!webSessionLicensed) {
+      validateFreeClipDownloadRequest({ url: validUrl, playlist: req.playlist });
+      webFreePermitVault.consume(validUrl);
+      usedFreePermit = true;
+    }
+
     const ext = req.audio_only ? 'mp3' : 'mp4';
     const displayTitle = customName || summarizeUrlLabel(validUrl).replace(/[^\w\s-]/g, ' ').trim() || 'Downloaded Clip';
     const targetName = `${customName || displayTitle.slice(0, 48).trim()}.${ext}`;
@@ -1127,7 +1217,7 @@ export const webRuntime = {
     const codecLabel = !req.audio_only && req.editor_ready ? ' · H.264 editor-ready' : '';
     const trimNote = trim ? ` · trim ${trim.label}` : '';
     const modeDesc = req.audio_only ? 'MP3 audio' : `${req.quality} video${codecLabel}`;
-    emitLog(req.id, `[clip-engine] Starting ${modeDesc} download (${req.playlist ? 'playlist' : 'single clip'}${trimNote})`);
+    emitLog(req.id, `[clip-engine] Starting ${modeDesc} download (${req.playlist && webSessionLicensed ? 'playlist' : 'single clip'}${trimNote})`);
     emitLog(req.id, `[clip-engine] Source: ${validUrl}`);
     emitLog(req.id, `[clip-engine] Destination: ${fullPath}`);
 
@@ -1205,6 +1295,9 @@ export const webRuntime = {
     } finally {
       if (jobState.timer) clearTimeout(jobState.timer);
       activeJobs.delete(req.id);
+      if (usedFreePermit) {
+        webFreePermitVault.releaseInFlight();
+      }
     }
   },
 
