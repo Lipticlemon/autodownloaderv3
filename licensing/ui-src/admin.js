@@ -1,7 +1,7 @@
 'use strict';
 const $ = id => document.getElementById(id);
-let currentLicenses=[], currentDevices=[], currentResets=[], currentSite=null, currentReferral=null, currentReferralSummary=null, supportedCurrencies=['USD','EUR','GBP','PHP','JPY','INR','AUD','CAD','SGD'], activeAdminTab='licenses', newKey='', flashTimer, savingAll=false, savingSite=false, savingReferrals=false, siteDirty=false, referralDirty=false;
-const drafts = new Map(), expandedIds = new Set();
+let currentLicenses=[], currentDevices=[], currentResets=[], currentResellers=[], currentSite=null, currentReferral=null, currentReferralSummary=null, supportedCurrencies=['USD','EUR','GBP','PHP','JPY','INR','AUD','CAD','SGD'], activeAdminTab='licenses', newKey='', newResellerKey='', flashTimer, savingAll=false, savingSite=false, savingReferrals=false, siteDirty=false, referralDirty=false;
+const drafts = new Map(), expandedIds = new Set(), expandedResellerIds = new Set();
 function node(tag,text,cls){const x=document.createElement(tag);if(text!==undefined)x.textContent=text;if(cls)x.className=cls;return x}
 function announce(message,isError){const box=$('feedback');clearTimeout(flashTimer);box.textContent=message;box.classList.toggle('error',!!isError);box.hidden=false;flashTimer=setTimeout(()=>box.hidden=true,7000)}
 function clearDrafts(){drafts.clear();updateSaveBar()}
@@ -26,14 +26,17 @@ function setReferralDirty(dirty){
 }
 function setAdminTab(tab){
   activeAdminTab=tab;
-  const isSite=tab==='website';
-  if($('licenses-panel'))$('licenses-panel').hidden=isSite;
+  const isLic=tab==='licenses', isRsl=tab==='resellers', isSite=tab==='website';
+  if($('licenses-panel'))$('licenses-panel').hidden=!isLic;
+  if($('resellers-panel'))$('resellers-panel').hidden=!isRsl;
   if($('website-panel'))$('website-panel').hidden=!isSite;
-  if($('new-license'))$('new-license').hidden=isSite;
-  if($('tab-licenses')){$('tab-licenses').classList.toggle('active',!isSite);$('tab-licenses').setAttribute('aria-selected',String(!isSite))}
+  if($('new-license'))$('new-license').hidden=!isLic;
+  if($('new-reseller'))$('new-reseller').hidden=!isRsl;
+  if($('tab-licenses')){$('tab-licenses').classList.toggle('active',isLic);$('tab-licenses').setAttribute('aria-selected',String(isLic))}
+  if($('tab-resellers')){$('tab-resellers').classList.toggle('active',isRsl);$('tab-resellers').setAttribute('aria-selected',String(isRsl))}
   if($('tab-website')){$('tab-website').classList.toggle('active',isSite);$('tab-website').setAttribute('aria-selected',String(isSite))}
 }
-function showLogin(){ $('loading').hidden=true;$('manage').hidden=true;$('logout').hidden=true;$('signin-view').hidden=false;$('licenses').replaceChildren();if($('reset-list'))$('reset-list').replaceChildren();currentLicenses=[];currentDevices=[];currentResets=[];currentSite=null;siteDirty=false;referralDirty=false;expandedIds.clear();clearDrafts() }
+function showLogin(){ $('loading').hidden=true;$('manage').hidden=true;$('logout').hidden=true;$('signin-view').hidden=false;$('licenses').replaceChildren();if($('reset-list'))$('reset-list').replaceChildren();if($('resellers-list'))$('resellers-list').replaceChildren();currentLicenses=[];currentDevices=[];currentResets=[];currentResellers=[];currentSite=null;siteDirty=false;referralDirty=false;expandedIds.clear();expandedResellerIds.clear();clearDrafts() }
 function showDashboard(){ $('loading').hidden=true;$('signin-view').hidden=true;$('manage').hidden=false;$('logout').hidden=false;setAdminTab(activeAdminTab);updateSaveBar() }
 async function call(path,data){let response;try{response=await fetch('/api/admin/'+path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(data||{})})}catch(e){throw Error('Unable to reach the server. Check your connection and try again.')};let result;try{result=await response.json()}catch(e){throw Error('The server returned an unexpected response. Try again.')};if(!response.ok){if(response.status===401&&path!=='login'){showLogin();throw Error('Your session has ended. Please sign in again.')}throw Error(result.error||'The request failed. Please try again.')}return result}
 function button(text,cls,click){const b=node('button',text,'button '+cls);b.type='button';b.addEventListener('click',click);return b}
@@ -122,7 +125,11 @@ function render(){
     const activated=currentDevices.filter(x=>x.license_id===license.id), status=getStatus(license), savedDraft=drafts.get(license.id), isDirty=!!savedDraft;
     const article=node('article',undefined,isDirty?'license dirty':'license'), header=node('div',undefined,'license-header'), info=node('div'), heading=node('div',undefined,'license-heading');
     const unsavedBadge=node('span','Unsaved','badge unsaved');unsavedBadge.hidden=!isDirty;
-    heading.append(node('h3',license.label||'Untitled license'),node('span',status[0],'badge '+status[1]),unsavedBadge);info.append(heading,node('p','ID: '+license.id,'license-subtitle'));
+    const ownerReseller=license.reseller_id?currentResellers.find(r=>r.id===license.reseller_id):null;
+    heading.append(node('h3',license.label||'Untitled license'),node('span',status[0],'badge '+status[1]),unsavedBadge);
+    const subParts=['ID: '+license.id];
+    if(license.reseller_id)subParts.push('Issued by reseller: '+(ownerReseller?ownerReseller.name:license.reseller_id));
+    info.append(heading,node('p',subParts.join(' · '),'license-subtitle'));
     const details=node('div',undefined,'license-details');const isOpen=expandedIds.has(license.id);details.hidden=!isOpen;
     const editButton=button(isOpen?'Close':'Manage','secondary',()=>{details.hidden=!details.hidden;if(details.hidden)expandedIds.delete(license.id);else expandedIds.add(license.id);editButton.textContent=details.hidden?'Manage':'Close';editButton.setAttribute('aria-expanded',String(!details.hidden))});editButton.setAttribute('aria-expanded',String(isOpen));header.append(info,editButton);article.append(header);
     const stats=node('div',undefined,'license-stats');for(const pair of [['Devices',activated.length+' / '+license.max_devices],['Duration',license.days?license.days+' days':'Unlimited'],['Expires',date(license.expires_at,license.days?'On first activation':'Never')]]){const x=node('span');x.append(document.createTextNode(pair[0]+' '),node('strong',pair[1]));stats.append(x)}article.append(stats);
@@ -146,6 +153,100 @@ function render(){
     for(const d of activated){const row=node('div',undefined,'device'),data=node('div');data.append(node('strong','Device '+d.device_id),node('p','Last IP: '+(d.last_ip||'Unavailable')+' · Last seen: '+date(d.last_seen,'Unknown')));const remove=button('Remove device','danger',async()=>{if(!confirm('Remove this device? It will need an available slot to activate again.'))return;remove.disabled=true;try{await call('remove-device',{id:license.id,deviceId:d.device_id});await refresh();announce('Device removed.')}catch(e){announce(e.message,true)}finally{remove.disabled=false}});row.append(data,remove);details.append(row)}article.append(details);list.append(article)
   }
   updateSaveBar();
+  renderResellers();
+}
+function renderResellers(){
+  const list=$('resellers-list');
+  if(!list)return;
+  const activeCount=currentResellers.filter(r=>r.enabled&&(!r.expiresAt||Date.parse(r.expiresAt)>Date.now())).length;
+  const remainingSum=currentResellers.reduce((sum,r)=>sum+Math.max(0,Number(r.creditsRemaining||0)),0);
+  const issuedSum=currentResellers.reduce((sum,r)=>sum+Number(r.creditsUsed||0),0);
+  if($('stat-resellers-total'))$('stat-resellers-total').textContent=String(currentResellers.length);
+  if($('stat-resellers-active'))$('stat-resellers-active').textContent=String(activeCount);
+  if($('stat-resellers-remaining'))$('stat-resellers-remaining').textContent=String(remainingSum);
+  if($('stat-resellers-issued'))$('stat-resellers-issued').textContent=String(issuedSum);
+  list.replaceChildren();
+  if(!currentResellers.length){
+    const empty=node('div',undefined,'empty');
+    empty.append(node('strong','No resellers yet'),node('span','Create a reseller account to issue a separate RS- reseller license with its own key credit quota.'));
+    list.append(empty);
+    return;
+  }
+  for(const rsl of currentResellers){
+    const isExpired=rsl.expiresAt&&Date.parse(rsl.expiresAt)<=Date.now();
+    const statusText=!rsl.enabled?'Disabled':isExpired?'Expired':'Active';
+    const statusCls=!rsl.enabled?'disabled':isExpired?'expired':'enabled';
+    const article=node('article',undefined,'license');
+    const header=node('div',undefined,'license-header');
+    const info=node('div');
+    const heading=node('div',undefined,'license-heading');
+    heading.append(node('h3',rsl.name),node('span',statusText,'badge '+statusCls));
+    info.append(heading,node('p','ID: '+rsl.id+(rsl.contact?' · '+rsl.contact:'')+' · Key v'+rsl.keyVersion,'license-subtitle'));
+    const details=node('div',undefined,'license-details');
+    const isOpen=expandedResellerIds.has(rsl.id);
+    details.hidden=!isOpen;
+    const toggleBtn=button(isOpen?'Close':'Manage','secondary',()=>{
+      details.hidden=!details.hidden;
+      if(details.hidden)expandedResellerIds.delete(rsl.id);else expandedResellerIds.add(rsl.id);
+      toggleBtn.textContent=details.hidden?'Manage':'Close';
+      toggleBtn.setAttribute('aria-expanded',String(!details.hidden));
+    });
+    toggleBtn.setAttribute('aria-expanded',String(isOpen));
+    header.append(info,toggleBtn);
+    article.append(header);
+    const stats=node('div',undefined,'license-stats');
+    const policyLabel=(rsl.allowLifetime?'Up to '+rsl.maxDaysPerKey+'d + Lifetime':'Up to '+rsl.maxDaysPerKey+'d')+' · '+rsl.maxDevicesPerKey+' devices max';
+    for(const pair of [['Credits',rsl.creditsRemaining+' left ('+rsl.creditsUsed+' / '+rsl.creditsTotal+' used)'],['Key policy',policyLabel],['Expires',date(rsl.expiresAt,'Never')]]){
+      const x=node('span');x.append(document.createTextNode(pair[0]+' '),node('strong',pair[1]));stats.append(x);
+    }
+    article.append(stats);
+    const grid=node('div',undefined,'site-grid');
+    const nameIn=document.createElement('input');nameIn.maxLength=80;nameIn.value=rsl.name;
+    const contactIn=document.createElement('input');contactIn.maxLength=120;contactIn.value=rsl.contact||'';
+    const creditsIn=document.createElement('input');creditsIn.type='number';creditsIn.min=String(rsl.creditsUsed||0);creditsIn.max='100000';creditsIn.value=String(rsl.creditsTotal);
+    const maxDaysIn=document.createElement('input');maxDaysIn.type='number';maxDaysIn.min='1';maxDaysIn.max='36500';maxDaysIn.value=String(rsl.maxDaysPerKey);
+    const maxDevIn=document.createElement('input');maxDevIn.type='number';maxDevIn.min='1';maxDevIn.max='1000';maxDevIn.value=String(rsl.maxDevicesPerKey);
+    const daysIn=document.createElement('input');daysIn.type='number';daysIn.min='0';daysIn.max='36500';daysIn.value=String(rsl.days);
+    const msgIn=document.createElement('input');msgIn.maxLength=400;msgIn.placeholder='Optional message shown when disabled';msgIn.value=rsl.message||'';
+    const lifeIn=document.createElement('input');lifeIn.type='checkbox';lifeIn.checked=!!rsl.allowLifetime;
+    const enabledIn=document.createElement('input');enabledIn.type='checkbox';enabledIn.checked=!!rsl.enabled;
+    grid.append(
+      field('Reseller name',nameIn),
+      field('Contact',contactIn),
+      field('Total credits (min '+rsl.creditsUsed+')',creditsIn),
+      field('Max days / customer key',maxDaysIn),
+      field('Max devices / customer key',maxDevIn),
+      field('Reseller access days (0 = never)',daysIn),
+      field('Disabled message',msgIn,'span-3'),
+      field('Allow lifetime customer keys',lifeIn,'switch-label'),
+      field('Reseller license enabled',enabledIn,'switch-label')
+    );
+    const actions=node('div',undefined,'details-actions');
+    const saveBtn=button('Save reseller','primary',async()=>{
+      saveBtn.disabled=true;
+      try{
+        await call('resellers-edit',{id:rsl.id,name:nameIn.value,contact:contactIn.value,creditsTotal:Number(creditsIn.value),maxDaysPerKey:Number(maxDaysIn.value),allowLifetime:lifeIn.checked,maxDevicesPerKey:Number(maxDevIn.value),days:Number(daysIn.value),enabled:enabledIn.checked,message:msgIn.value});
+        await refresh();
+        announce('Reseller settings saved.');
+      }catch(e){announce(e.message,true)}finally{saveBtn.disabled=false}
+    });
+    const rotateBtn=button('Rotate RS- key','danger',async()=>{
+      if(!confirm('Generate a new RS- reseller key for '+rsl.name+'? Their current key and active portal sessions will stop working immediately.'))return;
+      rotateBtn.disabled=true;
+      try{
+        const res=await call('resellers-rotate-key',{id:rsl.id});
+        newResellerKey=res.key;
+        $('new-reseller-key').textContent=newResellerKey;
+        $('new-reseller-key-panel').hidden=false;
+        await refresh();
+        announce('New reseller key generated. Copy and send it to '+rsl.name+'.');
+      }catch(e){announce(e.message,true)}finally{rotateBtn.disabled=false}
+    });
+    actions.append(saveBtn,rotateBtn);
+    details.append(grid,actions);
+    article.append(details);
+    list.append(article);
+  }
 }
 function renderSiteEditor(){
   if(!currentSite||!$('plan-editor-list'))return;
@@ -247,7 +348,7 @@ function readSiteFieldsIntoState(){
 async function refresh(){
   const result=await call('list');
   if(!Array.isArray(result.licenses)||!Array.isArray(result.devices))throw Error('The server returned an unexpected response.');
-  currentLicenses=result.licenses;currentDevices=result.devices;currentResets=Array.isArray(result.resetRequests)?result.resetRequests:[];
+  currentLicenses=result.licenses;currentDevices=result.devices;currentResets=Array.isArray(result.resetRequests)?result.resetRequests:[];currentResellers=Array.isArray(result.resellers)?result.resellers:[];
   const siteRes=await call('site-get');
   if(siteRes&&siteRes.config){
     currentSite=siteRes.config;
@@ -288,12 +389,33 @@ $('save-all').addEventListener('click',async()=>{
 $('discard-all').addEventListener('click',()=>{if(!drafts.size)return;drafts.clear();render();announce('Unsaved changes discarded.')});
 $('login').addEventListener('submit',async event=>{event.preventDefault();const submit=$('sign-in'),password=$('token').value;submit.disabled=true;submit.textContent='Signing in…';try{await call('login',{password,remember:$('remember').checked});$('token').value='';await refresh();showDashboard();announce('Signed in.')}catch(e){announce(e.message,true)}finally{submit.disabled=false;submit.textContent='Sign in'}});
 $('toggle-password').addEventListener('click',()=>{const show=$('token').type==='password';$('token').type=show?'text':'password';$('toggle-password').textContent=show?'Hide':'Show';$('toggle-password').setAttribute('aria-label',show?'Hide password':'Show password');$('toggle-password').setAttribute('aria-pressed',String(show))});
-$('logout').addEventListener('click',async()=>{if(newKey&&!confirm('You have a new key visible. Have you copied and saved it?'))return;if((drafts.size||siteDirty||referralDirty)&&!confirm('You have unsaved changes. Sign out and discard them?'))return;try{await call('logout')}catch(e){announce(e.message,true);return}newKey='';$('newkey').textContent='';$('newkey-panel').hidden=true;showLogin();announce('Signed out.')});
+$('logout').addEventListener('click',async()=>{if((newKey||newResellerKey)&&!confirm('You have a new key visible. Have you copied and saved it?'))return;if((drafts.size||siteDirty||referralDirty)&&!confirm('You have unsaved changes. Sign out and discard them?'))return;try{await call('logout')}catch(e){announce(e.message,true);return}newKey='';newResellerKey='';$('newkey').textContent='';$('newkey-panel').hidden=true;if($('new-reseller-key'))$('new-reseller-key').textContent='';if($('new-reseller-key-panel'))$('new-reseller-key-panel').hidden=true;showLogin();announce('Signed out.')});
 $('new-license').addEventListener('click',()=>{$('create-panel').hidden=false;$('label').focus()});$('cancel-create').addEventListener('click',()=>{$('create-panel').hidden=true});
 $('create').addEventListener('submit',async event=>{event.preventDefault();if(newKey&&!confirm('Your previous key is still displayed. Have you copied and saved it?'))return;const submit=$('create-submit');submit.disabled=true;submit.textContent='Generating…';try{const result=await call('create',{label:$('label').value,maxDevices:Number($('max').value),days:Number($('days').value)});newKey=result.key;$('newkey').textContent=newKey;$('newkey-panel').hidden=false;$('create-panel').hidden=true;$('label').value='';try{await refresh()}catch(e){announce('Key created, but the license list could not refresh. Copy your key now.',true);return}announce('Key created. Copy it before dismissing.')}catch(e){announce(e.message,true)}finally{submit.disabled=false;submit.textContent='Generate key'}});
 $('copy-key').addEventListener('click',async()=>{if(!newKey)return;try{await navigator.clipboard.writeText(newKey);announce('License key copied.')}catch(e){const selection=window.getSelection(),range=document.createRange();range.selectNodeContents($('newkey'));selection.removeAllRanges();selection.addRange(range);announce('Select the key and copy it manually.',true)}});
 $('dismiss-key').addEventListener('click',()=>{if(!confirm('Have you copied and saved this key? It cannot be displayed again.'))return;newKey='';$('newkey').textContent='';$('newkey-panel').hidden=true});$('search').addEventListener('input',render);$('refresh').addEventListener('click',async()=>{if(drafts.size&&!confirm('Refreshing will discard your unsaved changes. Continue?'))return;const b=$('refresh');b.disabled=true;try{drafts.clear();await refresh();announce('Licenses refreshed.')}catch(e){announce(e.message,true)}finally{b.disabled=false}});
+if($('new-reseller'))$('new-reseller').addEventListener('click',()=>{$('create-reseller-panel').hidden=false;$('rsl-name').focus()});
+if($('cancel-create-reseller'))$('cancel-create-reseller').addEventListener('click',()=>{$('create-reseller-panel').hidden=true});
+if($('create-reseller-form'))$('create-reseller-form').addEventListener('submit',async event=>{
+  event.preventDefault();
+  if(newResellerKey&&!confirm('Your previous reseller key is still displayed. Have you copied and saved it?'))return;
+  const submit=$('create-reseller-submit');submit.disabled=true;submit.textContent='Generating…';
+  try{
+    const result=await call('resellers-create',{name:$('rsl-name').value,contact:$('rsl-contact').value,creditsTotal:Number($('rsl-credits').value),maxDaysPerKey:Number($('rsl-max-days').value),allowLifetime:$('rsl-allow-lifetime').checked,maxDevicesPerKey:Number($('rsl-max-devices').value),days:Number($('rsl-days').value)});
+    newResellerKey=result.key;
+    $('new-reseller-key').textContent=newResellerKey;
+    $('new-reseller-key-panel').hidden=false;
+    $('create-reseller-panel').hidden=true;
+    $('rsl-name').value='';$('rsl-contact').value='';
+    await refresh();
+    announce('Reseller license created. Copy the RS- key before dismissing.');
+  }catch(e){announce(e.message,true)}finally{submit.disabled=false;submit.textContent='Generate reseller key'}
+});
+if($('copy-reseller-key'))$('copy-reseller-key').addEventListener('click',async()=>{if(!newResellerKey)return;try{await navigator.clipboard.writeText(newResellerKey);announce('Reseller key copied.')}catch{announce('Select the reseller key and copy it manually.',true)}});
+if($('dismiss-reseller-key'))$('dismiss-reseller-key').addEventListener('click',()=>{if(!confirm('Have you copied and saved this reseller key? It cannot be displayed again.'))return;newResellerKey='';$('new-reseller-key').textContent='';$('new-reseller-key-panel').hidden=true});
+if($('refresh-resellers'))$('refresh-resellers').addEventListener('click',async()=>{const b=$('refresh-resellers');b.disabled=true;try{await refresh();announce('Resellers refreshed.')}catch(e){announce(e.message,true)}finally{b.disabled=false}});
 if($('tab-licenses'))$('tab-licenses').addEventListener('click',()=>setAdminTab('licenses'));
+if($('tab-resellers'))$('tab-resellers').addEventListener('click',()=>setAdminTab('resellers'));
 if($('tab-website'))$('tab-website').addEventListener('click',()=>setAdminTab('website'));
 for(const id of ['site-brand','site-version','site-hero-title','site-download-label','site-hero-subtitle','site-download-url','site-purchase-url','site-support-note']){
   if($(id))$(id).addEventListener('input',()=>setSiteDirty(true));

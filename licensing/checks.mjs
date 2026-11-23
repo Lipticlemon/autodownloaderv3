@@ -4,16 +4,17 @@ import { mkdirSync } from 'node:fs';
 import { dirname,join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import worker,{LicenseStore} from './worker.mjs';
-const records=new Map(),devices=new Map(),attempts=new Map(),rates=new Map(),preferences=new Map(),resetRequests=new Map(),siteConfig=new Map(),fxCache=new Map(),referralAccounts=new Map(),referralClaims=new Map(),referralConfig=new Map();
+const records=new Map(),devices=new Map(),attempts=new Map(),rates=new Map(),preferences=new Map(),resetRequests=new Map(),siteConfig=new Map(),fxCache=new Map(),referralAccounts=new Map(),referralClaims=new Map(),referralConfig=new Map(),resellers=new Map();
 class Sql {
   exec(q,...a){
-    if(q.startsWith('CREATE TABLE')||q.startsWith('CREATE INDEX'))return [];
-    if(q.startsWith('INSERT INTO licenses')){const [id,hash,label,max,days,created]=a;records.set(id,{id,key_hash:hash,label,max_devices:max,days,created_at:created,activated_at:null,expires_at:null,enabled:1,message:''});return [];}
+    if(q.startsWith('CREATE TABLE')||q.startsWith('CREATE INDEX')||q.startsWith('ALTER TABLE'))return [];
+    if(q.startsWith('INSERT INTO licenses')){const [id,hash,label,max,days,created,reseller_id=null]=a;records.set(id,{id,key_hash:hash,label,max_devices:max,days,created_at:created,activated_at:null,expires_at:null,enabled:1,message:'',reseller_id});return [];}
     if(q.startsWith('SELECT * FROM licenses WHERE key_hash='))return [...records.values()].filter(x=>x.key_hash===a[0]).map(x=>({...x}));
     if(q.startsWith('SELECT revision,quality,names FROM license_preferences'))return preferences.has(a[0])?[{...preferences.get(a[0])}]:[];
     if(q.startsWith('INSERT INTO license_preferences')){preferences.set(a[0],{revision:a[1],quality:a[2],names:a[3]});return [];}
     if(q.startsWith('SELECT * FROM licenses WHERE id='))return records.has(a[0])?[{...records.get(a[0])}]:[];
     if(q.startsWith('UPDATE licenses SET expires_at=')){records.get(a[1]).expires_at=a[0];return [];}
+    if(q.startsWith('SELECT id,activated_at,reseller_id FROM licenses'))return records.has(a[0])?[{id:a[0],activated_at:records.get(a[0]).activated_at,reseller_id:records.get(a[0]).reseller_id}]:[];
     if(q.startsWith('SELECT id,activated_at FROM licenses'))return records.has(a[0])?[{id:a[0],activated_at:records.get(a[0]).activated_at}]:[];
     if(q.startsWith('SELECT device_id FROM devices')){const x=devices.get(a[0]+'|'+a[1]);return x?[x]:[];}
     if(q.startsWith('SELECT count(*)'))return [{total:[...devices.values()].filter(x=>x.license_id===a[0]).length}];
@@ -22,7 +23,15 @@ class Sql {
     if(q.startsWith('UPDATE licenses SET max_devices')){Object.assign(records.get(a[5]),{max_devices:a[0],enabled:a[1],message:a[2],days:a[3],expires_at:a[4]});return [];}
     if(q.startsWith('DELETE FROM devices WHERE license_id=? AND')){devices.delete(a[0]+'|'+a[1]);return [];}
     if(q.startsWith('DELETE FROM devices WHERE license_id=?')){for(const [k,v] of devices){if(v.license_id===a[0])devices.delete(k);}return [];}
+    if(q.startsWith('SELECT id,label,')&&q.includes('WHERE reseller_id=?'))return [...records.values()].filter(x=>x.reseller_id===a[0]).map(({key_hash,...other})=>({...other}));
     if(q.startsWith('SELECT id,label,'))return [...records.values()].map(({key_hash,...other})=>({...other}));
+    if(q.startsWith('SELECT * FROM resellers WHERE id='))return resellers.has(a[0])?[{...resellers.get(a[0])}]:[];
+    if(q.startsWith('SELECT * FROM resellers WHERE key_hash='))return [...resellers.values()].filter(x=>x.key_hash===a[0]).map(x=>({...x}));
+    if(q.startsWith('SELECT id,name,contact,credits_total'))return [...resellers.values()].map(({key_hash,...other})=>({...other}));
+    if(q.startsWith('INSERT INTO resellers')){const [id,key_hash,name,contact,credits_total,max_days_per_key,allow_lifetime,max_devices_per_key,days,created_at,expires_at]=a;resellers.set(id,{id,key_hash,name,contact,credits_total,credits_used:0,max_days_per_key,allow_lifetime,max_devices_per_key,days,created_at,expires_at,enabled:1,key_version:1,message:''});return [];}
+    if(q.startsWith('UPDATE resellers SET name=?')){Object.assign(resellers.get(a[10]),{name:a[0],contact:a[1],credits_total:a[2],max_days_per_key:a[3],allow_lifetime:a[4],max_devices_per_key:a[5],days:a[6],expires_at:a[7],enabled:a[8],message:a[9]});return [];}
+    if(q.startsWith('UPDATE resellers SET key_hash=?')){Object.assign(resellers.get(a[2]),{key_hash:a[0],key_version:a[1]});return [];}
+    if(q.startsWith('UPDATE resellers SET credits_used=credits_used+1')){resellers.get(a[0]).credits_used+=1;return [];}
     if(q.startsWith('SELECT license_id,'))return [...devices.values()];
     if(q.startsWith('SELECT id,license_id,device_id,reason,status,admin_note,created_at,resolved_at,notified FROM reset_requests WHERE license_id=?'))return [...resetRequests.values()].filter(x=>x.license_id===a[0]).sort((x,y)=>String(y.created_at).localeCompare(String(x.created_at))).slice(0,1);
     if(q.startsWith('SELECT id,license_id,device_id,reason,status,admin_note,created_at,resolved_at,notified FROM reset_requests ORDER BY'))return [...resetRequests.values()].sort((x,y)=>String(y.created_at).localeCompare(String(x.created_at)));
@@ -268,5 +277,125 @@ r=await request('/api/admin/login',{password:secret},{ip:'198.51.100.60'});cooki
 r=await request('/api/admin/referrals-save',{config:{enabled:true,starterClips:3,referrerRewardClips:8,refereeRewardClips:4,maxReferralsPerAccount:100}});
 assert.equal(r.response.status,200);
 assert.equal(r.parsed.referralConfig.referrerRewardClips,8);
+// Separate Reseller License (RS-) + Quota Enforcement + Scoped Isolation + Key Rotation Tests
+const rslOrigin='https://clip-downloader-reseller.digital-world-9896a4.workers.dev';
+async function resellerReq(path,data={},token='',options={}){
+  const headers={'content-type':'application/json',origin:options.origin??rslOrigin};
+  if(token)headers.authorization='Bearer '+token;
+  if(options.ip)headers['cf-connecting-ip']=options.ip;
+  const response=await worker.fetch(new Request(origin+path,{method:'POST',headers,body:JSON.stringify(data)}),env);
+  const parsed=await response.json();
+  return {response,parsed};
+}
+// Admin creates Reseller A (2 credits, max 90d, max 2 devices, no lifetime) & Reseller B (5 credits, lifetime allowed)
+r=await request('/api/admin/resellers-create',{name:'Partner Studio A',contact:'@studioA',creditsTotal:2,maxDaysPerKey:90,allowLifetime:false,maxDevicesPerKey:2,days:365});
+assert.equal(r.response.status,200);
+const rslA=r.parsed;
+assert.match(rslA.key,/^RS-[A-Za-z0-9_-]{32}$/,'Reseller key must use separate RS- prefix');
+assert.match(rslA.id,/^RSL-[0-9a-f-]{36}$/);
+assert(!JSON.stringify([...store.sql.exec('SELECT * FROM resellers WHERE id=?',rslA.id)]).includes(rslA.key),'Reseller key must be hashed at rest');
+
+r=await request('/api/admin/resellers-create',{name:'Partner Studio B',contact:'@studioB',creditsTotal:5,maxDaysPerKey:365,allowLifetime:true,maxDevicesPerKey:5,days:0});
+assert.equal(r.response.status,200);
+const rslB=r.parsed;
+
+// RS- reseller key MUST NOT activate the customer desktop app, and CD- key MUST NOT log in to Reseller Portal
+r=await request('/api/validate',{key:rslA.key,deviceId:one},{ip:'198.51.100.70'});
+assert.equal(r.parsed.status,'invalid','RS- reseller key must be rejected by customer /api/validate');
+r=await resellerReq('/api/reseller/login',{key:batchA.parsed.key},'',{ip:'198.51.100.70'});
+assert.equal(r.response.status,401,'CD- customer key must be rejected by /api/reseller/login');
+
+// Disallowed Origin rejected with 403; allowed reseller origin gets exact CORS header
+r=await resellerReq('/api/reseller/login',{key:rslA.key},'',{origin:'https://evil.example',ip:'198.51.100.71'});
+assert.equal(r.response.status,403,'Disallowed origin must be blocked on /api/reseller/*');
+r=await resellerReq('/api/reseller/login',{key:rslA.key},'',{ip:'198.51.100.71'});
+assert.equal(r.response.status,200);
+assert.equal(r.response.headers.get('access-control-allow-origin'),rslOrigin,'Scoped CORS must echo exact allowed origin');
+assert.ok(r.parsed.token,'Reseller login must return Bearer token');
+let tokenA=r.parsed.token;
+
+r=await resellerReq('/api/reseller/login',{key:rslB.key},'',{ip:'198.51.100.72'});
+assert.equal(r.response.status,200);
+const tokenB=r.parsed.token;
+
+// Policy cap enforcement on Reseller A (max 90d, max 2 devices, allowLifetime=false, 2 credits)
+r=await resellerReq('/api/reseller/create-license',{label:'Too Long',maxDevices:1,days:365},tokenA);
+assert.equal(r.response.status,400,'Days above reseller maxDaysPerKey must fail');
+r=await resellerReq('/api/reseller/create-license',{label:'No Lifetime',maxDevices:1,days:0},tokenA);
+assert.equal(r.response.status,403,'Lifetime key when allowLifetime=false must fail');
+r=await resellerReq('/api/reseller/create-license',{label:'Too Many Devices',maxDevices:5,days:30},tokenA);
+assert.equal(r.response.status,400,'Devices above reseller maxDevicesPerKey must fail');
+
+// Reseller A issues 2 valid CD- customer keys -> 3rd attempt blocked by exhausted quota
+r=await resellerReq('/api/reseller/create-license',{label:'Client One',maxDevices:2,days:30},tokenA);
+assert.equal(r.response.status,200);
+assert.match(r.parsed.key,/^CD-[A-Za-z0-9_-]{32}$/);
+assert.equal(r.parsed.reseller.creditsRemaining,1);
+const rslCust1=r.parsed;
+
+r=await resellerReq('/api/reseller/create-license',{label:'Client Two',maxDevices:1,days:60},tokenA);
+assert.equal(r.response.status,200);
+assert.equal(r.parsed.reseller.creditsRemaining,0);
+
+r=await resellerReq('/api/reseller/create-license',{label:'Client Three Over Quota',maxDevices:1,days:30},tokenA);
+assert.equal(r.response.status,403,'Exhausted reseller credits must block new customer key creation');
+
+// Reseller-issued CD- key validates cleanly on customer app with Ed25519 proof
+r=await request('/api/validate',{key:rslCust1.key,deviceId:one,nonce:'11112222333344445555666677778888'},{ip:'198.51.100.73'});
+assert.equal(r.response.status,200);
+assert.equal(r.parsed.status,'active');
+assert.ok(r.parsed.proof,'Reseller-issued customer key must produce valid Ed25519 proof');
+
+// Customer submits reset request on Reseller A's key
+r=await request('/api/reset-request',{key:rslCust1.key,deviceId:one,reason:'Upgraded my editing workstation'},{ip:'198.51.100.73'});
+assert.equal(r.response.status,200);
+const rslResetId=r.parsed.resetRequest.id;
+
+// Strict cross-tenant isolation: Reseller B cannot view, edit, remove devices, or resolve resets on Reseller A's or Admin's keys
+r=await resellerReq('/api/reseller/dashboard',{},tokenB);
+assert.equal(r.response.status,200);
+assert.equal(r.parsed.licenses.length,0,'Reseller B must not see Reseller A or Admin licenses');
+assert.equal(r.parsed.resetRequests.length,0,'Reseller B must not see other reset requests');
+
+r=await resellerReq('/api/reseller/edit-license',{id:rslCust1.id,enabled:false,maxDevices:1,days:30,message:'hack'},tokenB);
+assert.equal(r.response.status,404,'Reseller B must not edit Reseller A customer key');
+r=await resellerReq('/api/reseller/edit-license',{id:batchA.parsed.id,enabled:false,maxDevices:1,days:30,message:'hack'},tokenB);
+assert.equal(r.response.status,404,'Reseller B must not edit Admin customer key');
+r=await resellerReq('/api/reseller/remove-device',{id:rslCust1.id,deviceId:one},tokenB);
+assert.equal(r.response.status,404,'Reseller B must not remove device from Reseller A key');
+r=await resellerReq('/api/reseller/resolve-reset',{requestId:rslResetId,decision:'approved',note:'nope'},tokenB);
+assert.equal(r.response.status,404,'Reseller B must not resolve Reseller A reset request');
+
+// Reseller A sees their own 2 keys + 1 reset request, approves reset (clears devices)
+r=await resellerReq('/api/reseller/dashboard',{},tokenA);
+assert.equal(r.response.status,200);
+assert.equal(r.parsed.licenses.length,2);
+assert.equal(r.parsed.resetRequests.length,1);
+r=await resellerReq('/api/reseller/resolve-reset',{requestId:rslResetId,decision:'approved',note:'Approved by Partner Studio A'},tokenA);
+assert.equal(r.response.status,200);
+assert.equal(r.parsed.status,'approved');
+r=await request('/api/license-info',{key:rslCust1.key,deviceId:one},{ip:'198.51.100.73'});
+assert.equal(r.parsed.activeDevices,0,'Reseller approval must clear customer devices');
+assert.equal(r.parsed.resetRequest.adminNote,'Approved by Partner Studio A');
+
+// Admin rotates Reseller A's RS- key -> old key & old Bearer session instantly rejected (401), new key works
+r=await request('/api/admin/resellers-rotate-key',{id:rslA.id});
+assert.equal(r.response.status,200);
+const rotatedKeyA=r.parsed.key;
+assert.notEqual(rotatedKeyA,rslA.key);
+r=await resellerReq('/api/reseller/dashboard',{},tokenA);
+assert.equal(r.response.status,401,'Old reseller Bearer session must be invalidated on key rotation');
+r=await resellerReq('/api/reseller/login',{key:rslA.key},'',{ip:'198.51.100.74'});
+assert.equal(r.response.status,401,'Old RS- key must stop working after rotation');
+r=await resellerReq('/api/reseller/login',{key:rotatedKeyA},'',{ip:'198.51.100.74'});
+assert.equal(r.response.status,200);
+tokenA=r.parsed.token;
+
+// Admin disables Reseller A -> active Bearer token immediately rejected (401)
+r=await request('/api/admin/resellers-edit',{id:rslA.id,name:'Partner Studio A',contact:'@studioA',creditsTotal:2,maxDaysPerKey:90,allowLifetime:false,maxDevicesPerKey:2,days:365,enabled:false,message:'Paused for billing review'});
+assert.equal(r.response.status,200);
+r=await resellerReq('/api/reseller/dashboard',{},tokenA);
+assert.equal(r.response.status,401,'Disabled reseller session must be rejected immediately');
+
 delete env.LICENSE_SIGNING_PRIVATE_KEY;
-console.log('PASS login rate limiting, secure cookie, CSRF, hashed keys, expiry, device limits/concurrency/reset, IP, revocation, unlimited keys, referrals, Ed25519 proofs and tamper rejection');
+console.log('PASS login rate limiting, secure cookie, CSRF, hashed keys, expiry, device limits/concurrency/reset, IP, revocation, unlimited keys, referrals, separate RS- reseller keys/isolation/rotation, Ed25519 proofs and tamper rejection');

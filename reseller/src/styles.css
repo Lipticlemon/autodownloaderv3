@@ -1,0 +1,82 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background-color: #0B0D13;
+    color: #F1F3F9;
+    overflow-x: clip;
+  }
+
+  body {
+    margin: 0;
+    min-height: 100dvh;
+    background-color: #0B0D13;
+    overflow-x: clip;
+  }
+
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible {
+    outline: 2px solid #10B981;
+    outline-offset: 2px;
+  }
+
+  [hidden] {
+    display: none !important;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.surface-panel {
+  background-color: #131622;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.surface-subtle {
+  background-color: #0F121B;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.field-input {
+  width: 100%;
+  min-width: 0;
+  background-color: #0D1018;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #F1F3F9;
+  border-radius: 0.5rem;
+  padding: 0.625rem 0.75rem;
+  font-size: 0.875rem;
+  line-height: 1.4;
+  transition: border-color 150ms ease, background-color 150ms ease;
+}
+
+.field-input::placeholder {
+  color: #6B748C;
+}
+
+.field-input:hover {
+  border-color: rgba(255, 255, 255, 0.22);
+}
+
+.field-input:focus {
+  border-color: #10B981;
+  background-color: #0E121C;
+}
+
+@media (max-width: 639px) {
+  .field-input {
+    font-size: 16px;
+    min-height: 44px;
+  }
+}

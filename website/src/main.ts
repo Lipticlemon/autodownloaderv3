@@ -678,6 +678,16 @@ function renderPage(): void {
             <a href="#pricing" class="inline-flex min-h-[44px] sm:min-h-0 items-center hover:text-white">Pricing</a>
             <a href="#faq" class="inline-flex min-h-[44px] sm:min-h-0 items-center hover:text-white">FAQ</a>
             <a href="${escapeHtml(safeDownloadHref)}" class="inline-flex min-h-[44px] sm:min-h-0 items-center hover:text-white">Windows Installer</a>
+            <a
+              href="${
+                window.location.hostname === 'localhost' ||
+                window.location.hostname === '127.0.0.1' ||
+                window.location.hostname.endsWith('.run.app')
+                  ? '/reseller/'
+                  : 'https://clip-downloader-reseller.digital-world-9896a4.workers.dev'
+              }"
+              class="inline-flex min-h-[44px] sm:min-h-0 items-center hover:text-white"
+            >Reseller Portal</a>
           </div>
         </div>
       </footer>
