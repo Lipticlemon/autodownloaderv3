@@ -97,11 +97,13 @@ pub fn decrypt_vault_bytes(
         .map_err(|_| "Encrypted media core failed authentication check. Reinstall Clip Downloader.".into())?;
 
     if (flags & VAULT_FLAG_ZLIB) != 0 {
-        let mut decoder = ZlibDecoder::new(payload.as_slice()).take(MAX_INFLATED_VAULT_BYTES + 1);
         let mut inflated = Vec::new();
-        decoder
-            .read_to_end(&mut inflated)
-            .map_err(|_| "Could not decompress encrypted media core package.".to_string())?;
+        {
+            let mut decoder = ZlibDecoder::new(payload.as_slice()).take(MAX_INFLATED_VAULT_BYTES + 1);
+            decoder
+                .read_to_end(&mut inflated)
+                .map_err(|_| "Could not decompress encrypted media core package.".to_string())?;
+        }
         for b in &mut payload {
             *b = 0;
         }
@@ -148,7 +150,11 @@ pub fn unpack_av_suite_bundle(bundle: &[u8]) -> Result<Vec<(String, Vec<u8>)>, S
         }
         let name_len = u16::from_le_bytes([bundle[offset], bundle[offset + 1]]) as usize;
         offset += 2;
-        if offset + name_len + 8 > bundle.len() {
+        let header_end = offset
+            .checked_add(name_len)
+            .and_then(|v| v.checked_add(8))
+            .ok_or_else(|| "Encrypted AV suite entry header overflow.".to_string())?;
+        if header_end > bundle.len() {
             return Err("Encrypted AV suite entry header is truncated.".into());
         }
         let name = std::str::from_utf8(&bundle[offset..offset + name_len])
@@ -158,7 +164,7 @@ pub fn unpack_av_suite_bundle(bundle: &[u8]) -> Result<Vec<(String, Vec<u8>)>, S
             return Err("Encrypted AV suite entry name failed safety validation.".into());
         }
         offset += name_len;
-        let data_len = u64::from_le_bytes([
+        let data_len_u64 = u64::from_le_bytes([
             bundle[offset],
             bundle[offset + 1],
             bundle[offset + 2],
@@ -167,13 +173,18 @@ pub fn unpack_av_suite_bundle(bundle: &[u8]) -> Result<Vec<(String, Vec<u8>)>, S
             bundle[offset + 5],
             bundle[offset + 6],
             bundle[offset + 7],
-        ]) as usize;
+        ]);
+        let data_len = usize::try_from(data_len_u64)
+            .map_err(|_| "Encrypted AV suite entry payload size is invalid.".to_string())?;
         offset += 8;
-        if offset + data_len > bundle.len() {
+        let data_end = offset
+            .checked_add(data_len)
+            .ok_or_else(|| "Encrypted AV suite entry payload overflow.".to_string())?;
+        if data_end > bundle.len() {
             return Err("Encrypted AV suite entry payload is truncated.".into());
         }
-        entries.push((name, bundle[offset..offset + data_len].to_vec()));
-        offset += data_len;
+        entries.push((name, bundle[offset..data_end].to_vec()));
+        offset = data_end;
     }
     if offset != bundle.len() {
         return Err("Encrypted AV suite bundle has unexpected trailing bytes.".into());
@@ -227,7 +238,7 @@ pub fn encrypt_vault_bytes_with_flags(
         .encrypt(
             nonce,
             Payload {
-                msg: &payload,
+                msg: payload.as_slice(),
                 aad: &header,
             },
         )
@@ -557,7 +568,7 @@ pub fn resolve_av_tool(app: Option<&AppHandle>, tool: AvTool) -> Option<PathBuf>
                 let mut all_ok = true;
                 for (entry_name, entry_bytes) in &mut entries {
                     let dest = av_dir.join(entry_name.as_str());
-                    if !dest.is_file() && write_hidden_executable(&dest, entry_bytes).is_err() {
+                    if !dest.is_file() && write_hidden_executable(&dest, entry_bytes.as_slice()).is_err() {
                         all_ok = false;
                     }
                     for b in entry_bytes.iter_mut() {
@@ -682,9 +693,9 @@ mod tests {
         let nonce = [0x22u8; 12];
         let big_dll = vec![0x90u8; 64 * 1024];
         let bundle = build_test_bundle(&[
-            ("ffmpeg.exe", b"MZ-ffmpeg-stub"),
-            ("ffprobe.exe", b"MZ-ffprobe-stub"),
-            ("avcodec-62.dll", &big_dll),
+            ("ffmpeg.exe", b"MZ-ffmpeg-stub".as_slice()),
+            ("ffprobe.exe", b"MZ-ffprobe-stub".as_slice()),
+            ("avcodec-62.dll", big_dll.as_slice()),
         ]);
 
         let encrypted =
@@ -709,9 +720,9 @@ mod tests {
         assert!(decrypt_vault_bytes(&key, &bad_flags, KIND_AV_SUITE).is_err());
 
         // Path traversal or non-exe/dll filenames in CDB1 bundle are rejected
-        let traversal = build_test_bundle(&[("../evil.exe", b"nope")]);
+        let traversal = build_test_bundle(&[("../evil.exe", b"nope".as_slice())]);
         assert!(unpack_av_suite_bundle(&traversal).is_err());
-        let bad_ext = build_test_bundle(&[("readme.txt", b"nope")]);
+        let bad_ext = build_test_bundle(&[("readme.txt", b"nope".as_slice())]);
         assert!(unpack_av_suite_bundle(&bad_ext).is_err());
     }
 

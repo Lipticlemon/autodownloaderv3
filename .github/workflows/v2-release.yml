@@ -150,7 +150,7 @@ jobs:
             throw 'Failed to locate ffmpeg.exe and ffprobe.exe in downloaded shared archive.'
           }
           $avBinDir = $ffmpegSrc.DirectoryName
-          $dllCount = (Get-ChildItem -Path $avBinDir -Filter '*.dll').Count
+          $dllCount = @(Get-ChildItem -Path $avBinDir -Filter '*.dll').Count
           if ($dllCount -lt 1) {
             throw "Expected shared FFmpeg DLLs in $avBinDir, found none."
           }
