@@ -22,15 +22,20 @@ import hashlib
 import os
 import re
 import secrets
+import struct
 import subprocess
 import sys
 import tempfile
+import zlib
 from pathlib import Path
 
 VAULT_MAGIC = b"CDV1"
+BUNDLE_MAGIC = b"CDB1"
+VAULT_FLAG_ZLIB = 0x01
 KIND_MEDIA_CORE = 1
 KIND_AV_MUX = 2
 KIND_AV_PROBE = 3
+KIND_AV_SUITE = 4
 
 
 def format_py_tuple(data: bytes) -> str:
@@ -69,17 +74,77 @@ def seal_handshake_in_source(source: str, handshake_key: bytes, require_host: bo
     return patched
 
 
-def encrypt_vault_bytes(vault_key: bytes, kind: int, plaintext: bytes) -> bytes:
+def pack_av_suite_bundle(av_bin_dir: Path) -> bytes:
+    """Packs ffmpeg.exe, ffprobe.exe, and shared *.dll libraries into a flat CDB1 bundle (excludes ffplay)."""
+    entries: list[tuple[str, bytes]] = []
+    for p in sorted(av_bin_dir.iterdir(), key=lambda x: x.name.lower()):
+        if not p.is_file():
+            continue
+        low = p.name.lower()
+        if low in ("ffmpeg.exe", "ffprobe.exe") or low.endswith(".dll"):
+            entries.append((p.name, p.read_bytes()))
+
+    names_lower = {name.lower() for name, _ in entries}
+    if "ffmpeg.exe" not in names_lower or "ffprobe.exe" not in names_lower:
+        raise RuntimeError(f"AV bin directory {av_bin_dir} must contain ffmpeg.exe and ffprobe.exe")
+
+    chunks = [BUNDLE_MAGIC, struct.pack("<I", len(entries))]
+    for name, data in entries:
+        name_bytes = name.encode("utf-8")
+        if not name_bytes or len(name_bytes) > 255 or "/" in name or "\\" in name or ".." in name:
+            raise ValueError(f"Invalid AV bundle entry name: {name!r}")
+        chunks.append(struct.pack("<H", len(name_bytes)))
+        chunks.append(name_bytes)
+        chunks.append(struct.pack("<Q", len(data)))
+        chunks.append(data)
+    return b"".join(chunks)
+
+
+def unpack_av_suite_bundle(bundle: bytes) -> dict[str, bytes]:
+    if len(bundle) < 8 or bundle[:4] != BUNDLE_MAGIC:
+        raise ValueError("Invalid AV suite bundle header")
+    (count,) = struct.unpack_from("<I", bundle, 4)
+    offset = 8
+    out: dict[str, bytes] = {}
+    for _ in range(count):
+        if offset + 2 > len(bundle):
+            raise ValueError("Truncated AV bundle entry name length")
+        (name_len,) = struct.unpack_from("<H", bundle, offset)
+        offset += 2
+        if offset + name_len + 8 > len(bundle):
+            raise ValueError("Truncated AV bundle entry header")
+        name = bundle[offset : offset + name_len].decode("utf-8")
+        offset += name_len
+        (data_len,) = struct.unpack_from("<Q", bundle, offset)
+        offset += 8
+        if offset + data_len > len(bundle):
+            raise ValueError("Truncated AV bundle entry data")
+        out[name] = bundle[offset : offset + data_len]
+        offset += data_len
+    if offset != len(bundle):
+        raise ValueError("Unexpected trailing bytes in AV suite bundle")
+    return out
+
+
+def encrypt_vault_bytes(vault_key: bytes, kind: int, plaintext: bytes, compress: bool = True) -> bytes:
     if len(vault_key) != 32:
         raise ValueError("vault_key must be exactly 32 bytes")
-    if kind not in (KIND_MEDIA_CORE, KIND_AV_MUX, KIND_AV_PROBE):
+    if kind not in (KIND_MEDIA_CORE, KIND_AV_MUX, KIND_AV_PROBE, KIND_AV_SUITE):
         raise ValueError(f"Invalid vault kind: {kind}")
 
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-    header = VAULT_MAGIC + bytes([kind, 0, 0, 0])
+    flags = 0
+    payload = plaintext
+    if compress:
+        compressed = zlib.compress(plaintext, level=9)
+        if len(compressed) + 64 < len(plaintext):
+            payload = compressed
+            flags = VAULT_FLAG_ZLIB
+
+    header = VAULT_MAGIC + bytes([kind, flags, 0, 0])
     nonce = secrets.token_bytes(12)
-    ciphertext = AESGCM(vault_key).encrypt(nonce, plaintext, header)
+    ciphertext = AESGCM(vault_key).encrypt(nonce, payload, header)
     return header + nonce + ciphertext
 
 
@@ -89,11 +154,17 @@ def decrypt_vault_bytes(vault_key: bytes, blob: bytes, expected_kind: int) -> by
     header = blob[:8]
     if header[:4] != VAULT_MAGIC or header[4] != expected_kind:
         raise ValueError("Invalid vault header or kind")
+    flags = header[5]
+    if flags not in (0, VAULT_FLAG_ZLIB):
+        raise ValueError(f"Unsupported vault flags: {flags}")
     nonce = blob[8:20]
     ciphertext = blob[20:]
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-    return AESGCM(vault_key).decrypt(nonce, ciphertext, header)
+    payload = AESGCM(vault_key).decrypt(nonce, ciphertext, header)
+    if flags & VAULT_FLAG_ZLIB:
+        return zlib.decompress(payload)
+    return payload
 
 
 def scrub_installed_package(site_packages_pkg_dir: Path) -> int:
@@ -235,8 +306,9 @@ def audit_pak_file(pak_path: Path, expected_kind: int) -> str:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Build encrypted Clip Downloader core vault")
     parser.add_argument("--out-dir", required=True, help="Output directory for encrypted .pak files")
-    parser.add_argument("--ffmpeg", required=True, help="Path to ffmpeg.exe to encrypt")
-    parser.add_argument("--ffprobe", required=True, help="Path to ffprobe.exe to encrypt")
+    parser.add_argument("--av-bin-dir", default="", help="Directory containing shared ffmpeg.exe, ffprobe.exe, and *.dll")
+    parser.add_argument("--ffmpeg", default="", help="Optional legacy path to standalone ffmpeg.exe")
+    parser.add_argument("--ffprobe", default="", help="Optional legacy path to standalone ffprobe.exe")
     parser.add_argument("--icon", required=True, help="Path to Clip Downloader icon.ico")
     parser.add_argument("--app-version", default="2.1.0", help="App version for PE metadata")
     parser.add_argument("--sha-out", default="", help="Optional file to write media-core.pak SHA-256")
@@ -250,15 +322,25 @@ def main() -> int:
     vault_key = bytes.fromhex(vault_key_hex)
     handshake_key = bytes.fromhex(handshake_hex)
 
-    ffmpeg_path = Path(args.ffmpeg).resolve()
-    ffprobe_path = Path(args.ffprobe).resolve()
     icon_path = Path(args.icon).resolve()
     out_dir = Path(args.out_dir).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
+    if not icon_path.is_file():
+        raise FileNotFoundError(f"Required icon file not found: {icon_path}")
 
-    for p in (ffmpeg_path, ffprobe_path, icon_path):
-        if not p.is_file():
-            raise FileNotFoundError(f"Required input file not found: {p}")
+    av_bin_dir = Path(args.av_bin_dir).resolve() if args.av_bin_dir else None
+    ffmpeg_path = Path(args.ffmpeg).resolve() if args.ffmpeg else None
+    ffprobe_path = Path(args.ffprobe).resolve() if args.ffprobe else None
+
+    if av_bin_dir is not None:
+        if not av_bin_dir.is_dir():
+            raise FileNotFoundError(f"AV bin directory not found: {av_bin_dir}")
+    elif ffmpeg_path is not None and ffprobe_path is not None:
+        for p in (ffmpeg_path, ffprobe_path):
+            if not p.is_file():
+                raise FileNotFoundError(f"Required input file not found: {p}")
+    else:
+        raise RuntimeError("Provide either --av-bin-dir or both --ffmpeg and --ffprobe.")
 
     # 1. Scrub installed extraction package inside the active CI Python environment
     pkg_mod_name = "".join(chr(c) for c in (121, 116, 95, 100, 108, 112))
@@ -362,16 +444,23 @@ def main() -> int:
         verify_worker_blocks_bypass(worker_exe)
         print("[vault] PASS: Worker silently blocks CLI args, --help, direct URLs, and forged IPC.")
 
-        # Encrypt all 3 components into opaque AES-256-GCM .pak files
-        artifacts = [
+        # Compress-then-encrypt into opaque AES-256-GCM .pak files
+        artifacts: list[tuple[str, int, bytes]] = [
             ("media-core.pak", KIND_MEDIA_CORE, worker_exe.read_bytes()),
-            ("av-mux.pak", KIND_AV_MUX, ffmpeg_path.read_bytes()),
-            ("av-probe.pak", KIND_AV_PROBE, ffprobe_path.read_bytes()),
         ]
+        if av_bin_dir is not None:
+            bundle_bytes = pack_av_suite_bundle(av_bin_dir)
+            unpacked = unpack_av_suite_bundle(bundle_bytes)
+            print(f"[vault] Packed shared AV suite ({len(unpacked)} files, {len(bundle_bytes):,} bytes raw).")
+            artifacts.append(("av-suite.pak", KIND_AV_SUITE, bundle_bytes))
+        else:
+            assert ffmpeg_path is not None and ffprobe_path is not None
+            artifacts.append(("av-mux.pak", KIND_AV_MUX, ffmpeg_path.read_bytes()))
+            artifacts.append(("av-probe.pak", KIND_AV_PROBE, ffprobe_path.read_bytes()))
 
         core_sha = ""
         for fname, kind, raw_bytes in artifacts:
-            encrypted = encrypt_vault_bytes(vault_key, kind, raw_bytes)
+            encrypted = encrypt_vault_bytes(vault_key, kind, raw_bytes, compress=True)
             # Round-trip sanity verify before writing
             rt = decrypt_vault_bytes(vault_key, encrypted, kind)
             if len(rt) != len(raw_bytes):
@@ -379,7 +468,12 @@ def main() -> int:
             dest = out_dir / fname
             dest.write_bytes(encrypted)
             digest = audit_pak_file(dest, kind)
-            print(f"[vault] Sealed {fname} ({len(encrypted):,} bytes, SHA-256: {digest[:16]}...)")
+            flag_label = "zlib+AES-GCM" if (encrypted[5] & VAULT_FLAG_ZLIB) else "raw+AES-GCM"
+            print(
+                f"[vault] Sealed {fname} [{flag_label}] "
+                f"({len(raw_bytes) / (1024 * 1024):.1f} MiB -> {len(encrypted) / (1024 * 1024):.1f} MiB, "
+                f"SHA-256: {digest[:16]}...)"
+            )
             if kind == KIND_MEDIA_CORE:
                 core_sha = digest
 

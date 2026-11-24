@@ -2,22 +2,27 @@ use aes_gcm::{
     aead::{Aead, KeyInit, Payload},
     Aes256Gcm, Nonce,
 };
+use flate2::read::ZlibDecoder;
 use hmac::{Hmac, Mac};
 use obfstr::obfstring;
 use serde::Serialize;
 use sha2::Sha256;
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Manager};
 
 pub const VAULT_MAGIC: &[u8; 4] = b"CDV1";
+pub const BUNDLE_MAGIC: &[u8; 4] = b"CDB1";
+pub const VAULT_FLAG_ZLIB: u8 = 0x01;
 pub const KIND_MEDIA_CORE: u8 = 1;
 pub const KIND_AV_MUX: u8 = 2;
 pub const KIND_AV_PROBE: u8 = 3;
+pub const KIND_AV_SUITE: u8 = 4;
 
+const MAX_INFLATED_VAULT_BYTES: u64 = 512 * 1024 * 1024;
 const EPHEMERAL_CORE_PREFIX: &str = ".cd-rt-";
 const EPHEMERAL_AV_PREFIX: &str = ".cd-av-";
 
@@ -58,7 +63,8 @@ struct SignedCoreEnvelope {
     mac: String,
 }
 
-/// Decrypts an authenticated AES-256-GCM `.pak` vault blob and validates header & kind.
+/// Decrypts an authenticated AES-256-GCM `.pak` vault blob, validates header & kind,
+/// and transparently inflates zlib-compressed payloads (`VAULT_FLAG_ZLIB`).
 pub fn decrypt_vault_bytes(
     vault_key: &[u8; 32],
     blob: &[u8],
@@ -71,12 +77,16 @@ pub fn decrypt_vault_bytes(
     if &header[..4] != VAULT_MAGIC || header[4] != expected_kind {
         return Err("Encrypted media core package header mismatch.".into());
     }
+    let flags = header[5];
+    if flags != 0 && flags != VAULT_FLAG_ZLIB {
+        return Err("Encrypted media core package uses unsupported format flags.".into());
+    }
     let nonce = Nonce::from_slice(&blob[8..20]);
     let ciphertext = &blob[20..];
 
     let cipher = Aes256Gcm::new_from_slice(vault_key)
         .map_err(|_| "Could not initialize vault cipher.".to_string())?;
-    cipher
+    let mut payload = cipher
         .decrypt(
             nonce,
             Payload {
@@ -84,7 +94,91 @@ pub fn decrypt_vault_bytes(
                 aad: header,
             },
         )
-        .map_err(|_| "Encrypted media core failed authentication check. Reinstall Clip Downloader.".into())
+        .map_err(|_| "Encrypted media core failed authentication check. Reinstall Clip Downloader.".into())?;
+
+    if (flags & VAULT_FLAG_ZLIB) != 0 {
+        let mut decoder = ZlibDecoder::new(payload.as_slice()).take(MAX_INFLATED_VAULT_BYTES + 1);
+        let mut inflated = Vec::new();
+        decoder
+            .read_to_end(&mut inflated)
+            .map_err(|_| "Could not decompress encrypted media core package.".to_string())?;
+        for b in &mut payload {
+            *b = 0;
+        }
+        if inflated.len() as u64 > MAX_INFLATED_VAULT_BYTES {
+            return Err("Encrypted media core package exceeds maximum size.".into());
+        }
+        return Ok(inflated);
+    }
+
+    Ok(payload)
+}
+
+fn is_safe_bundle_entry_name(name: &str) -> bool {
+    if name.is_empty() || name.len() > 128 || name == "." || name == ".." {
+        return false;
+    }
+    if name.contains('/') || name.contains('\\') || name.contains("..") || name.contains('\0') {
+        return false;
+    }
+    if !name
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b'+'))
+    {
+        return false;
+    }
+    let lower = name.to_ascii_lowercase();
+    lower.ends_with(".exe") || lower.ends_with(".dll")
+}
+
+/// Unpacks a decrypted `CDB1` AV suite bundle into `(filename, bytes)` pairs with strict path validation.
+pub fn unpack_av_suite_bundle(bundle: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
+    if bundle.len() < 8 || &bundle[..4] != BUNDLE_MAGIC {
+        return Err("Encrypted AV suite bundle header is invalid.".into());
+    }
+    let count = u32::from_le_bytes([bundle[4], bundle[5], bundle[6], bundle[7]]) as usize;
+    if count == 0 || count > 128 {
+        return Err("Encrypted AV suite bundle entry count is invalid.".into());
+    }
+    let mut offset = 8usize;
+    let mut entries = Vec::with_capacity(count);
+    for _ in 0..count {
+        if offset + 2 > bundle.len() {
+            return Err("Encrypted AV suite bundle is truncated.".into());
+        }
+        let name_len = u16::from_le_bytes([bundle[offset], bundle[offset + 1]]) as usize;
+        offset += 2;
+        if offset + name_len + 8 > bundle.len() {
+            return Err("Encrypted AV suite entry header is truncated.".into());
+        }
+        let name = std::str::from_utf8(&bundle[offset..offset + name_len])
+            .map_err(|_| "Encrypted AV suite entry name is invalid UTF-8.".to_string())?
+            .to_string();
+        if !is_safe_bundle_entry_name(&name) {
+            return Err("Encrypted AV suite entry name failed safety validation.".into());
+        }
+        offset += name_len;
+        let data_len = u64::from_le_bytes([
+            bundle[offset],
+            bundle[offset + 1],
+            bundle[offset + 2],
+            bundle[offset + 3],
+            bundle[offset + 4],
+            bundle[offset + 5],
+            bundle[offset + 6],
+            bundle[offset + 7],
+        ]) as usize;
+        offset += 8;
+        if offset + data_len > bundle.len() {
+            return Err("Encrypted AV suite entry payload is truncated.".into());
+        }
+        entries.push((name, bundle[offset..offset + data_len].to_vec()));
+        offset += data_len;
+    }
+    if offset != bundle.len() {
+        return Err("Encrypted AV suite bundle has unexpected trailing bytes.".into());
+    }
+    Ok(entries)
 }
 
 #[cfg(test)]
@@ -94,7 +188,38 @@ pub fn encrypt_vault_bytes(
     plaintext: &[u8],
     nonce_bytes: &[u8; 12],
 ) -> Result<Vec<u8>, String> {
-    let header = [VAULT_MAGIC[0], VAULT_MAGIC[1], VAULT_MAGIC[2], VAULT_MAGIC[3], kind, 0, 0, 0];
+    encrypt_vault_bytes_with_flags(vault_key, kind, 0, plaintext, nonce_bytes)
+}
+
+#[cfg(test)]
+pub fn encrypt_vault_bytes_with_flags(
+    vault_key: &[u8; 32],
+    kind: u8,
+    flags: u8,
+    plaintext: &[u8],
+    nonce_bytes: &[u8; 12],
+) -> Result<Vec<u8>, String> {
+    let payload: Vec<u8> = if (flags & VAULT_FLAG_ZLIB) != 0 {
+        let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+        encoder
+            .write_all(plaintext)
+            .map_err(|_| "Zlib compression failed.".to_string())?;
+        encoder
+            .finish()
+            .map_err(|_| "Zlib compression finish failed.".to_string())?
+    } else {
+        plaintext.to_vec()
+    };
+    let header = [
+        VAULT_MAGIC[0],
+        VAULT_MAGIC[1],
+        VAULT_MAGIC[2],
+        VAULT_MAGIC[3],
+        kind,
+        flags,
+        0,
+        0,
+    ];
     let cipher = Aes256Gcm::new_from_slice(vault_key)
         .map_err(|_| "Could not initialize vault cipher.".to_string())?;
     let nonce = Nonce::from_slice(nonce_bytes);
@@ -102,7 +227,7 @@ pub fn encrypt_vault_bytes(
         .encrypt(
             nonce,
             Payload {
-                msg: plaintext,
+                msg: &payload,
                 aad: &header,
             },
         )
@@ -370,11 +495,11 @@ pub fn materialize_engine_for_job(
     })
 }
 
-/// Lazily decrypts `core/av-mux.pak` (FFmpeg) and `core/av-probe.pak` (FFprobe) once per app
-/// session into a hidden ephemeral directory (wiped cleanly on exit). Falls back to dev local
-/// binaries only in debug builds or when `.pak` assets are absent during local development.
+/// Lazily decrypts `core/av-suite.pak` (compressed shared FFmpeg + FFprobe + DLLs) — or
+/// fallback `av-mux.pak` / `av-probe.pak` — once per app session into a hidden ephemeral
+/// directory (wiped cleanly on exit).
 pub fn resolve_av_tool(app: Option<&AppHandle>, tool: AvTool) -> Option<PathBuf> {
-    let (pak_name, kind, target_name) = match tool {
+    let (legacy_pak_name, legacy_kind, target_name) = match tool {
         AvTool::Ffmpeg => (
             obfstring!("av-mux.pak"),
             KIND_AV_MUX,
@@ -387,7 +512,15 @@ pub fn resolve_av_tool(app: Option<&AppHandle>, tool: AvTool) -> Option<PathBuf>
         ),
     };
 
-    if let Some(pak_path) = resolve_vault_pak(app, &pak_name) {
+    let suite_pak_name = obfstring!("av-suite.pak");
+    let suite_pak_path = resolve_vault_pak(app, &suite_pak_name);
+    let legacy_pak_path = if suite_pak_path.is_none() {
+        resolve_vault_pak(app, &legacy_pak_name)
+    } else {
+        None
+    };
+
+    if suite_pak_path.is_some() || legacy_pak_path.is_some() {
         let mut session_guard = SESSION_AV_DIR.lock().ok()?;
         let av_dir = match session_guard.as_ref() {
             Some(dir) if dir.is_dir() => dir.clone(),
@@ -410,14 +543,43 @@ pub fn resolve_av_tool(app: Option<&AppHandle>, tool: AvTool) -> Option<PathBuf>
         }
 
         let vault_key = crate::security::unseal_vault_key_bytes()?;
-        let encrypted = fs::read(&pak_path).ok()?;
-        let mut plaintext = decrypt_vault_bytes(&vault_key, &encrypted, kind).ok()?;
-        let ok = write_hidden_executable(&target_path, &plaintext).is_ok();
-        for b in &mut plaintext {
-            *b = 0;
-        }
-        if ok {
-            return Some(target_path);
+
+        if let Some(suite_path) = suite_pak_path {
+            let encrypted = fs::read(&suite_path).ok()?;
+            let mut bundle_bytes = decrypt_vault_bytes(&vault_key, &encrypted, KIND_AV_SUITE).ok()?;
+            let unpacked = unpack_av_suite_bundle(&bundle_bytes);
+            for b in &mut bundle_bytes {
+                *b = 0;
+            }
+            drop(bundle_bytes);
+
+            if let Ok(mut entries) = unpacked {
+                let mut all_ok = true;
+                for (entry_name, entry_bytes) in &mut entries {
+                    let dest = av_dir.join(entry_name.as_str());
+                    if !dest.is_file() && write_hidden_executable(&dest, entry_bytes).is_err() {
+                        all_ok = false;
+                    }
+                    for b in entry_bytes.iter_mut() {
+                        *b = 0;
+                    }
+                }
+                if all_ok && target_path.is_file() {
+                    return Some(target_path);
+                }
+                let _ = fs::remove_file(av_dir.join(if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" }));
+                let _ = fs::remove_file(av_dir.join(if cfg!(windows) { "ffprobe.exe" } else { "ffprobe" }));
+            }
+        } else if let Some(pak_path) = legacy_pak_path {
+            let encrypted = fs::read(&pak_path).ok()?;
+            let mut plaintext = decrypt_vault_bytes(&vault_key, &encrypted, legacy_kind).ok()?;
+            let ok = write_hidden_executable(&target_path, &plaintext).is_ok();
+            for b in &mut plaintext {
+                *b = 0;
+            }
+            if ok {
+                return Some(target_path);
+            }
         }
     }
 
@@ -473,6 +635,19 @@ pub fn cleanup_all_ephemeral_dirs() {
 mod tests {
     use super::*;
 
+    fn build_test_bundle(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(BUNDLE_MAGIC);
+        out.extend_from_slice(&(entries.len() as u32).to_le_bytes());
+        for (name, data) in entries {
+            out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            out.extend_from_slice(name.as_bytes());
+            out.extend_from_slice(&(data.len() as u64).to_le_bytes());
+            out.extend_from_slice(data);
+        }
+        out
+    }
+
     #[test]
     fn aes_gcm_vault_round_trips_and_rejects_tampering() {
         let key = [0x42u8; 32];
@@ -499,6 +674,45 @@ mod tests {
         // Wrong key rejected
         let wrong_key = [0x99u8; 32];
         assert!(decrypt_vault_bytes(&wrong_key, &encrypted, KIND_MEDIA_CORE).is_err());
+    }
+
+    #[test]
+    fn zlib_compressed_av_suite_vault_round_trips_and_blocks_traversal() {
+        let key = [0x55u8; 32];
+        let nonce = [0x22u8; 12];
+        let big_dll = vec![0x90u8; 64 * 1024];
+        let bundle = build_test_bundle(&[
+            ("ffmpeg.exe", b"MZ-ffmpeg-stub"),
+            ("ffprobe.exe", b"MZ-ffprobe-stub"),
+            ("avcodec-62.dll", &big_dll),
+        ]);
+
+        let encrypted =
+            encrypt_vault_bytes_with_flags(&key, KIND_AV_SUITE, VAULT_FLAG_ZLIB, &bundle, &nonce)
+                .unwrap();
+        assert_eq!(encrypted[5], VAULT_FLAG_ZLIB);
+        assert!(encrypted.len() < bundle.len() / 10);
+
+        let decrypted = decrypt_vault_bytes(&key, &encrypted, KIND_AV_SUITE).unwrap();
+        assert_eq!(decrypted, bundle);
+
+        let entries = unpack_av_suite_bundle(&decrypted).unwrap();
+        assert_eq!(entries.len(), 3);
+        assert_eq!(entries[0].0, "ffmpeg.exe");
+        assert_eq!(entries[1].0, "ffprobe.exe");
+        assert_eq!(entries[2].0, "avcodec-62.dll");
+        assert_eq!(entries[2].1.len(), 64 * 1024);
+
+        // Flipping flags byte in header fails AAD authentication
+        let mut bad_flags = encrypted.clone();
+        bad_flags[5] = 0;
+        assert!(decrypt_vault_bytes(&key, &bad_flags, KIND_AV_SUITE).is_err());
+
+        // Path traversal or non-exe/dll filenames in CDB1 bundle are rejected
+        let traversal = build_test_bundle(&[("../evil.exe", b"nope")]);
+        assert!(unpack_av_suite_bundle(&traversal).is_err());
+        let bad_ext = build_test_bundle(&[("readme.txt", b"nope")]);
+        assert!(unpack_av_suite_bundle(&bad_ext).is_err());
     }
 
     #[test]
