@@ -294,4 +294,9 @@ export const api = {
     }
     return null;
   },
+
+  setFloatingMode: (enabled: boolean): Promise<boolean> =>
+    isTauriRuntime()
+      ? invoke<boolean>('set_floating_mode', { enabled })
+      : webRuntime.setFloatingMode(enabled),
 };

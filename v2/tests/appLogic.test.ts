@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   compareSemver,
   evaluateMandatoryUpdate,
+  extractFirstDownloadableUrl,
   filterAndSortLibrary,
   formatBytes,
   formatDuration,
@@ -176,6 +177,33 @@ test('normalizeUiPreferences preserves valid booleans and fills missing defaults
   assert.equal(prefs.showHistoryTab, true);
   assert.equal(prefs.autoSyncExplorer, true);
   assert.equal(prefs.confirmBeforeDelete, true);
+  assert.equal(prefs.showFloatingGuide, true);
+  assert.equal(prefs.floatingAutoDownload, true);
+
+  const customFloat = normalizeUiPreferences({ showFloatingGuide: false, floatingAutoDownload: false });
+  assert.equal(customFloat.showFloatingGuide, false);
+  assert.equal(customFloat.floatingAutoDownload, false);
+});
+
+test('extractFirstDownloadableUrl extracts clean video links from pasted share text and rejects unsafe inputs', () => {
+  assert.equal(
+    extractFirstDownloadableUrl('Check this clip out! https://www.youtube.com/watch?v=dQw4w9WgXcQ!'),
+    'https://www.youtube.com/watch?v=dQw4w9WgXcQ'
+  );
+  assert.equal(
+    extractFirstDownloadableUrl('Shared from TikTok (https://www.tiktok.com/@creator/video/739182736451).'),
+    'https://www.tiktok.com/@creator/video/739182736451'
+  );
+  assert.equal(extractFirstDownloadableUrl('file:///C:/Windows/win.ini'), null);
+  assert.equal(extractFirstDownloadableUrl('https://user:pass@example.com/video'), null);
+  assert.equal(extractFirstDownloadableUrl('no links here'), null);
+});
+
+test('webRuntime setFloatingMode toggles floating state cleanly in browser preview', async () => {
+  assert.equal(await webRuntime.setFloatingMode(true), true);
+  assert.equal(webRuntime.isFloatingMode(), true);
+  assert.equal(await webRuntime.setFloatingMode(false), false);
+  assert.equal(webRuntime.isFloatingMode(), false);
 });
 
 test('generatePosterDataUri returns a valid SVG data URI for fallback video thumbnails', () => {

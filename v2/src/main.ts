@@ -14,6 +14,7 @@ import {
 import {
   CURRENT_APP_VERSION,
   detectPlatformFromUrl,
+  extractFirstDownloadableUrl,
   formatBytes,
   formatDuration,
   generatePosterDataUri,
@@ -21,6 +22,11 @@ import {
   normalizeComparePath,
   validateSlotName,
 } from './appLogic';
+import {
+  bindFloatingWebDrag,
+  renderFloatingFeatureCallout,
+  renderFloatingWindow,
+} from './floatingWindow';
 import { renderLibraryView } from './libraryView';
 import { openLicenseModal } from './licenseModal';
 import { openReferralModal } from './referralModal';
@@ -96,6 +102,13 @@ let lastSyncMessage = 'Synced with File Explorer';
 // Settings UI state
 let slotEditError = '';
 let settingsSavedNotice = '';
+
+// Floating Quick-Paste Window state
+let floatingMode = false;
+let floatingDraftUrl = '';
+let floatingLastSavedFolder: string | null = null;
+let floatingWebPosition: { x: number; y: number } | null = null;
+let unbindFloatingDrag: (() => void) | null = null;
 
 let progressState = {
   stage: 'Ready',
@@ -250,6 +263,7 @@ function captureCurrentInputs() {
 }
 
 function updateProgressDOM() {
+  const pctWidth = `${Math.min(100, Math.max(0, progressState.percent))}%`;
   const s = document.getElementById('statusText');
   const d = document.getElementById('detailText');
   const pct = document.getElementById('percentText');
@@ -257,7 +271,92 @@ function updateProgressDOM() {
   if (s) s.textContent = progressState.stage;
   if (d) d.textContent = progressState.detail;
   if (pct) pct.textContent = progressState.percentLabel;
-  if (fill) fill.style.width = `${Math.min(100, Math.max(0, progressState.percent))}%`;
+  if (fill) fill.style.width = pctWidth;
+
+  const fs = document.getElementById('floatingStatusText');
+  const fd = document.getElementById('floatingDetailText');
+  const fpct = document.getElementById('floatingPercentText');
+  const ffill = document.getElementById('floatingProgressFill') as HTMLElement | null;
+  if (fs) fs.textContent = progressState.stage;
+  if (fd) {
+    fd.textContent = progressState.detail;
+    fd.setAttribute('title', progressState.detail);
+  }
+  if (fpct) fpct.textContent = progressState.percentLabel;
+  if (ffill) ffill.style.width = pctWidth;
+}
+
+async function toggleFloatingMode(enable: boolean) {
+  if (isUpdateLockoutActive()) return;
+  if (enable) {
+    captureCurrentInputs();
+  }
+  try {
+    floatingMode = await api.setFloatingMode(enable);
+  } catch (err) {
+    showToast(err instanceof Error ? err.message : 'Could not switch Floating Window mode.', true);
+    return;
+  }
+  if (floatingMode) {
+    if (progressState.stage === 'Ready') {
+      progressState.detail = 'Paste or drop a link above to download straight to your active folder.';
+    }
+  }
+  renderMain();
+  if (floatingMode) {
+    const input = document.getElementById('floatingUrlInput') as HTMLInputElement | null;
+    if (input) {
+      input.focus();
+      input.select();
+    }
+  }
+}
+
+async function submitFloatingUrl(rawText: string) {
+  const cleanUrl = extractFirstDownloadableUrl(rawText);
+  if (!cleanUrl) {
+    progressState.stage = 'Paste a valid link';
+    progressState.detail = 'Copy a full http:// or https:// video link from YouTube, TikTok, Instagram, X, or Twitch.';
+    progressState.percent = 0;
+    progressState.percentLabel = '';
+    updateProgressDOM();
+    return;
+  }
+
+  const slotIndex = settings.SelectedFolderSlot;
+  const slotName = settings.FolderSlotNames[slotIndex] || `Slot ${slotIndex + 1}`;
+  const quality = QUALITY_VALUES[settings.QualityIndex] ?? 'Best';
+
+  const item: QueueItem = {
+    id: crypto.randomUUID(),
+    url: cleanUrl,
+    folder: settings.DownloadFolder,
+    slotIndex,
+    slotName,
+    quality,
+    audioOnly: audioOnlyChecked,
+    playlist: false,
+    fileName: null,
+    trimStart: null,
+    trimEnd: null,
+    editorReady: !audioOnlyChecked && editorReadyChecked,
+    status: 'queued',
+    progress: 0,
+    detail: summarizeUrlLabel(cleanUrl),
+    addedAt: new Date().toISOString(),
+  };
+
+  queueItems = [...queueItems, item];
+  floatingDraftUrl = '';
+
+  if (currentJobId || queueRunning) {
+    progressState.detail = `Queued ${summarizeUrlLabel(cleanUrl)} — will save after current clip.`;
+    showToast('Added link to queue.');
+    renderMain();
+    return;
+  }
+
+  await runSingleItem(item);
 }
 
 function openBrowserFolderDialog(slotIndex: number) {
@@ -1134,6 +1233,7 @@ async function runSingleItem(item: QueueItem) {
   if (queueRunning || currentJobId) return;
   const ok = await executeDownloadItem(item);
   if (ok) {
+    floatingLastSavedFolder = item.folder;
     progressState.stage = 'Completed';
     progressState.detail = `Saved to ${item.folder}`;
     progressState.percent = 100;
@@ -1188,6 +1288,7 @@ function renderDownloaderView(): string {
   const prefs = settings.UiPreferences;
 
   return `
+    ${prefs.showFloatingGuide ? renderFloatingFeatureCallout() : ''}
     <section class="surface-panel">
       ${
         prefs.showPlatformTabs
@@ -1318,6 +1419,32 @@ function renderDownloaderView(): string {
 
 function renderMain() {
   document.documentElement.setAttribute('data-theme', settings.Theme);
+  if (unbindFloatingDrag) {
+    unbindFloatingDrag();
+    unbindFloatingDrag = null;
+  }
+
+  const busy = Boolean(currentJobId) || queueRunning;
+  const queuedCount = queueItems.filter((item) => item.status === 'queued').length;
+
+  if (floatingMode && api.isDesktop()) {
+    app.innerHTML = renderFloatingWindow({
+      settings,
+      audioOnly: audioOnlyChecked,
+      draftUrl: floatingDraftUrl,
+      busy,
+      queuedCount,
+      progress: progressState,
+      accessMode,
+      referralStatus,
+      isDesktop: true,
+      lastSavedFolder: floatingLastSavedFolder,
+      webPosition: null,
+    });
+    bindFloatingHandlers();
+    return;
+  }
+
   const unreadNotif = accessMode === 'licensed' && hasUnreadResetNotification(licenseDetails);
   const unreadDeclined = unreadNotif && licenseDetails?.resetRequest?.status === 'declined';
   const remainingClips = referralStatus?.remainingClips ?? 0;
@@ -1443,6 +1570,18 @@ function renderMain() {
             <span class="topbar-sub">${escapeHtml(viewSubtitle)}</span>
           </div>
           <div class="topbar-actions">
+            <button
+              id="floatingWindowBtn"
+              class="btn sm ${floatingMode ? 'primary' : ''}"
+              type="button"
+              title="Open compact always-on-top Floating Quick-Paste window to paste links while browsing"
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                <rect x="3" y="4" width="18" height="16" rx="2"/>
+                <rect x="11" y="10" width="8" height="7" rx="1"/>
+              </svg>
+              <span>${floatingMode ? 'Floating Active' : 'Floating Window'}</span>
+            </button>
             ${
               accessMode === 'licensed'
                 ? `
@@ -1471,9 +1610,192 @@ function renderMain() {
         </main>
       </div>
     </div>
+    ${
+      floatingMode && !api.isDesktop()
+        ? renderFloatingWindow({
+            settings,
+            audioOnly: audioOnlyChecked,
+            draftUrl: floatingDraftUrl,
+            busy,
+            queuedCount,
+            progress: progressState,
+            accessMode,
+            referralStatus,
+            isDesktop: false,
+            lastSavedFolder: floatingLastSavedFolder,
+            webPosition: floatingWebPosition,
+          })
+        : ''
+    }
   `;
 
   bindMainHandlers();
+  if (floatingMode && !api.isDesktop()) {
+    bindFloatingHandlers();
+  }
+}
+
+function bindFloatingHandlers() {
+  const cardEl = document.getElementById('floatingWindowCard');
+  const handleEl = document.getElementById('floatingDragHandle');
+  if (cardEl && handleEl && !api.isDesktop()) {
+    unbindFloatingDrag = bindFloatingWebDrag(cardEl, handleEl, (pos) => {
+      floatingWebPosition = pos;
+    });
+  }
+
+  document.getElementById('exitFloatingBtn')?.addEventListener('click', () => {
+    void toggleFloatingMode(false);
+  });
+
+  const urlInput = document.getElementById('floatingUrlInput') as HTMLInputElement | null;
+  if (urlInput) {
+    urlInput.addEventListener('input', () => {
+      floatingDraftUrl = urlInput.value;
+    });
+
+    urlInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        void submitFloatingUrl(urlInput.value);
+      }
+    });
+
+    urlInput.addEventListener('paste', (e) => {
+      const pasted = e.clipboardData?.getData('text') ?? '';
+      const cleanUrl = extractFirstDownloadableUrl(pasted);
+      if (!cleanUrl) return;
+      if (settings.UiPreferences.floatingAutoDownload) {
+        e.preventDefault();
+        urlInput.value = cleanUrl;
+        floatingDraftUrl = cleanUrl;
+        void submitFloatingUrl(cleanUrl);
+      }
+    });
+  }
+
+  const dropZone = document.getElementById('floatingDropZone');
+  if (dropZone && cardEl) {
+    const onDragOver = (e: DragEvent) => {
+      e.preventDefault();
+      dropZone.classList.add('drag-over');
+    };
+    const onDragLeave = (e: DragEvent) => {
+      const related = e.relatedTarget as Node | null;
+      if (!related || !cardEl.contains(related)) {
+        dropZone.classList.remove('drag-over');
+      }
+    };
+    const onDrop = (e: DragEvent) => {
+      e.preventDefault();
+      dropZone.classList.remove('drag-over');
+      const droppedText =
+        e.dataTransfer?.getData('text/uri-list') ||
+        e.dataTransfer?.getData('text/plain') ||
+        '';
+      const cleanUrl = extractFirstDownloadableUrl(droppedText);
+      if (!cleanUrl) {
+        progressState.stage = 'Unrecognized drop';
+        progressState.detail = 'Drop a video link from your browser address bar or share menu.';
+        updateProgressDOM();
+        return;
+      }
+      floatingDraftUrl = cleanUrl;
+      if (urlInput) urlInput.value = cleanUrl;
+      if (settings.UiPreferences.floatingAutoDownload) {
+        void submitFloatingUrl(cleanUrl);
+      } else {
+        progressState.stage = 'Link ready';
+        progressState.detail = 'Click Download or press Enter to save this clip.';
+        updateProgressDOM();
+      }
+    };
+
+    cardEl.addEventListener('dragover', onDragOver);
+    cardEl.addEventListener('dragleave', onDragLeave);
+    cardEl.addEventListener('drop', onDrop);
+  }
+
+  document.getElementById('floatingPasteDownloadBtn')?.addEventListener('click', async () => {
+    try {
+      const clipText = await navigator.clipboard.readText();
+      const cleanUrl = extractFirstDownloadableUrl(clipText);
+      if (cleanUrl) {
+        floatingDraftUrl = cleanUrl;
+        if (urlInput) urlInput.value = cleanUrl;
+        await submitFloatingUrl(cleanUrl);
+        return;
+      }
+      progressState.stage = 'No video link in clipboard';
+      progressState.detail = 'Copy a YouTube, TikTok, Instagram, X, or Twitch link first, then click Paste & Download.';
+      updateProgressDOM();
+    } catch {
+      if (urlInput) {
+        urlInput.focus();
+        urlInput.select();
+      }
+      progressState.stage = 'Press Ctrl+V to paste';
+      progressState.detail = 'Clipboard shortcut was blocked — press Ctrl+V directly inside the link box above.';
+      updateProgressDOM();
+    }
+  });
+
+  document.getElementById('floatingDownloadBtn')?.addEventListener('click', () => {
+    const val = urlInput ? urlInput.value : floatingDraftUrl;
+    void submitFloatingUrl(val);
+  });
+
+  document.getElementById('floatingCancelBtn')?.addEventListener('click', async () => {
+    stopQueueRequested = true;
+    if (currentJobId) await api.cancelDownload(currentJobId);
+  });
+
+  document.getElementById('floatingSlotSel')?.addEventListener('change', async (e) => {
+    const idx = Number((e.target as HTMLSelectElement).value);
+    if (Number.isInteger(idx) && idx >= 0 && idx < 5) {
+      settings.SelectedFolderSlot = idx;
+      if (settings.FolderSlots[idx]) {
+        settings.DownloadFolder = settings.FolderSlots[idx];
+      }
+      await api.saveSettings(settings);
+      renderMain();
+    }
+  });
+
+  document.getElementById('floatingQualitySel')?.addEventListener('change', async (e) => {
+    const val = (e.target as HTMLSelectElement).value;
+    if (val === 'MP3') {
+      audioOnlyChecked = true;
+    } else {
+      audioOnlyChecked = false;
+      const idx = QUALITY_VALUES.indexOf(val as (typeof QUALITY_VALUES)[number]);
+      if (idx >= 0) {
+        settings.QualityIndex = idx;
+        await api.saveSettings(settings);
+      }
+    }
+    renderMain();
+  });
+
+  document.getElementById('floatingAutoDownloadChk')?.addEventListener('change', async (e) => {
+    settings.UiPreferences.floatingAutoDownload = (e.target as HTMLInputElement).checked;
+    await api.saveSettings(settings);
+  });
+
+  document.getElementById('floatingOpenFolderBtn')?.addEventListener('click', () => {
+    void handleOpenFolder(floatingLastSavedFolder || settings.DownloadFolder);
+  });
+
+  document.getElementById('floatingReferralBtn')?.addEventListener('click', async () => {
+    await toggleFloatingMode(false);
+    showReferralDialog();
+  });
+
+  document.getElementById('floatingViewQueueBtn')?.addEventListener('click', async () => {
+    currentView = 'downloader';
+    lowerTab = 'queue';
+    await toggleFloatingMode(false);
+  });
 }
 
 function bindMainHandlers() {
@@ -1491,6 +1813,10 @@ function bindMainHandlers() {
         renderMain();
       }
     };
+  });
+
+  document.getElementById('floatingWindowBtn')?.addEventListener('click', () => {
+    void toggleFloatingMode(!floatingMode);
   });
 
   document.getElementById('topSettingsBtn')?.addEventListener('click', () => {
@@ -1569,6 +1895,18 @@ function bindMainHandlers() {
 
   // ---------- Downloader view bindings ----------
   if (currentView === 'downloader') {
+    document.getElementById('calloutOpenFloatingBtn')?.addEventListener('click', () => {
+      void toggleFloatingMode(true);
+    });
+
+    document.getElementById('calloutHideFloatingBtn')?.addEventListener('click', async () => {
+      captureCurrentInputs();
+      settings.UiPreferences.showFloatingGuide = false;
+      await api.saveSettings(settings);
+      showToast('Guide hidden — you can still open Floating Window from the top bar or Settings.');
+      renderMain();
+    });
+
     document.querySelectorAll('[data-tab]').forEach((el) => {
       (el as HTMLButtonElement).onclick = () => {
         captureCurrentInputs();
@@ -1995,6 +2333,10 @@ async function runMandatoryUpdateCheck(isBackground: boolean): Promise<boolean> 
     const info = await api.checkMandatoryUpdate();
     if (info.updateRequired) {
       updateStatusText = info.reason;
+      if (floatingMode) {
+        floatingMode = false;
+        void api.setFloatingMode(false);
+      }
       activateMandatoryUpdateLockout(info);
       return true;
     }
@@ -2137,6 +2479,10 @@ async function startMain(initialStatus?: LicenseStatus | null, mode: AccessMode 
     // Bind mandatory update lockout and runtime security listeners immediately at boot
     await api.onUpdateLockout((info) => {
       if (info.updateRequired) {
+        if (floatingMode) {
+          floatingMode = false;
+          void api.setFloatingMode(false);
+        }
         activateMandatoryUpdateLockout(info);
       }
     });

@@ -74,6 +74,7 @@ export interface PreviewState {
   running: boolean;
   progress: number;
   completed: boolean;
+  floatingPreviewOpen: boolean;
 }
 
 export function renderAppPreviewStage(state: PreviewState, releaseVersion: string): string {
@@ -120,29 +121,47 @@ export function renderAppPreviewStage(state: PreviewState, releaseVersion: strin
             <span class="font-mono text-[11px] text-[#7D859B]">${escapeHtml(releaseVersion)}</span>
           </div>
 
-          <div
-            role="tablist"
-            aria-label="Preview source presets"
-            class="grid grid-cols-4 gap-1 rounded-lg bg-white/[0.03] p-1 sm:flex sm:items-center sm:bg-transparent sm:p-0"
-          >
-            ${PREVIEW_PRESETS.map((tab) => {
-              const active = tab.id === preset.id;
-              return `
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected="${active ? 'true' : 'false'}"
-                  data-preview-tab="${tab.id}"
-                  class="min-h-[38px] sm:min-h-0 min-w-0 truncate whitespace-nowrap rounded-md px-1 py-1.5 text-[11px] sm:px-2.5 sm:py-1 sm:text-xs font-medium cursor-pointer text-center ${
-                    active
-                      ? 'bg-[#6C52E8] text-white'
-                      : 'text-[#9EA5B8] hover:bg-white/6 hover:text-white'
-                  }"
-                >
-                  ${escapeHtml(tab.label)}
-                </button>
-              `;
-            }).join('')}
+          <div class="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              data-preview-floating="true"
+              aria-pressed="${state.floatingPreviewOpen ? 'true' : 'false'}"
+              class="min-h-[38px] sm:min-h-0 inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border px-2.5 py-1 text-xs font-medium cursor-pointer ${
+                state.floatingPreviewOpen
+                  ? 'border-[#8C77F7] bg-[#6C52E8] text-white'
+                  : 'border-white/12 bg-white/[0.04] text-[#CBD2E4] hover:bg-white/10 hover:text-white'
+              }"
+            >
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                <rect x="3" y="4" width="18" height="16" rx="2"/>
+                <rect x="11" y="10" width="8" height="7" rx="1"/>
+              </svg>
+              <span>${state.floatingPreviewOpen ? 'Exit Float' : 'Floating Window'}</span>
+            </button>
+            <div
+              role="tablist"
+              aria-label="Preview source presets"
+              class="grid grid-cols-4 gap-1 rounded-lg bg-white/[0.03] p-1 sm:flex sm:items-center sm:bg-transparent sm:p-0"
+            >
+              ${PREVIEW_PRESETS.map((tab) => {
+                const active = tab.id === preset.id;
+                return `
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected="${active ? 'true' : 'false'}"
+                    data-preview-tab="${tab.id}"
+                    class="min-h-[38px] sm:min-h-0 min-w-0 truncate whitespace-nowrap rounded-md px-1 py-1.5 text-[11px] sm:px-2.5 sm:py-1 sm:text-xs font-medium cursor-pointer text-center ${
+                      active
+                        ? 'bg-[#6C52E8] text-white'
+                        : 'text-[#9EA5B8] hover:bg-white/6 hover:text-white'
+                    }"
+                  >
+                    ${escapeHtml(tab.label)}
+                  </button>
+                `;
+              }).join('')}
+            </div>
           </div>
         </div>
 
@@ -227,6 +246,40 @@ export function renderAppPreviewStage(state: PreviewState, releaseVersion: strin
             </div>
           </div>
         </div>
+
+        ${
+          state.floatingPreviewOpen
+            ? `
+              <div class="border-t border-white/10 bg-[#0B0E17] px-3.5 py-3.5 sm:px-6 sm:py-4">
+                <div class="mx-auto max-w-md rounded-xl border border-[#6C52E8]/55 bg-[#121626] p-3.5 shadow-[0_18px_40px_rgba(0,0,0,0.55)]">
+                  <div class="flex items-center justify-between gap-2 border-b border-white/8 pb-2.5">
+                    <div>
+                      <div class="text-xs font-semibold text-white">Floating Quick-Paste Window</div>
+                      <div class="text-[11px] text-[#9EA5B8]">Pinned always on top over your browser</div>
+                    </div>
+                    <button
+                      type="button"
+                      data-preview-floating="true"
+                      class="rounded border border-white/12 bg-white/5 px-2 py-1 text-[11px] font-medium text-[#E4E9F5] hover:bg-white/10 cursor-pointer"
+                    >Full window</button>
+                  </div>
+                  <p class="mt-2.5 text-xs leading-relaxed text-[#A3ABC0]">
+                    Keep this compact drop box over YouTube, TikTok, Instagram, or X — copy any link while browsing and paste or drop it straight here to save immediately.
+                  </p>
+                  <div class="mt-2.5 flex items-center gap-2 rounded-lg border border-dashed border-white/16 bg-[#0B0E16] px-2.5 py-2">
+                    <span class="min-w-0 flex-1 truncate font-mono text-[11px] text-[#E4E9F5]">${escapeHtml(preset.url)}</span>
+                    <button
+                      type="button"
+                      data-preview-run="true"
+                      ${state.running ? 'disabled' : ''}
+                      class="shrink-0 rounded bg-[#6C52E8] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#7D65F0] disabled:opacity-60 cursor-pointer"
+                    >${state.running ? `${progressWidth}%` : 'Paste & Save'}</button>
+                  </div>
+                </div>
+              </div>
+            `
+            : ''
+        }
       </div>
     </div>
   `;

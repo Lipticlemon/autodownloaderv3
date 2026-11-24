@@ -9,6 +9,8 @@ export interface UiPreferences {
   confirmBeforeDelete: boolean;
   autoSyncExplorer: boolean;
   compactLayout: boolean;
+  showFloatingGuide: boolean;
+  floatingAutoDownload: boolean;
 }
 
 export interface LibraryVideo {
@@ -67,6 +69,8 @@ export function defaultUiPreferences(): UiPreferences {
     confirmBeforeDelete: true,
     autoSyncExplorer: true,
     compactLayout: false,
+    showFloatingGuide: true,
+    floatingAutoDownload: true,
   };
 }
 
@@ -86,6 +90,8 @@ export function normalizeUiPreferences(
     confirmBeforeDelete: typeof input.confirmBeforeDelete === 'boolean' ? input.confirmBeforeDelete : base.confirmBeforeDelete,
     autoSyncExplorer: typeof input.autoSyncExplorer === 'boolean' ? input.autoSyncExplorer : base.autoSyncExplorer,
     compactLayout: typeof input.compactLayout === 'boolean' ? input.compactLayout : base.compactLayout,
+    showFloatingGuide: typeof input.showFloatingGuide === 'boolean' ? input.showFloatingGuide : base.showFloatingGuide,
+    floatingAutoDownload: typeof input.floatingAutoDownload === 'boolean' ? input.floatingAutoDownload : base.floatingAutoDownload,
   };
 }
 
@@ -216,6 +222,30 @@ export function detectPlatformFromUrl(url: string): string {
   } catch {
     return 'Web';
   }
+}
+
+export function extractFirstDownloadableUrl(raw: string): string | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const matches = raw.match(/https?:\/\/[^\s<>"']+/gi);
+  if (!matches) return null;
+  for (const candidate of matches) {
+    const cleaned = candidate.replace(/[),.;!?]+$/g, '').trim();
+    if (!cleaned || cleaned.startsWith('-')) continue;
+    try {
+      const parsed = new URL(cleaned);
+      if (
+        (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+        !parsed.username &&
+        !parsed.password &&
+        parsed.hostname.includes('.')
+      ) {
+        return parsed.toString();
+      }
+    } catch {
+      // Try next match
+    }
+  }
+  return null;
 }
 
 export function normalizeComparePath(path: string): string {

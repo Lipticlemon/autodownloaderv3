@@ -25,6 +25,10 @@ pub struct UiPreferences {
     pub auto_sync_explorer: bool,
     #[serde(default)]
     pub compact_layout: bool,
+    #[serde(default = "default_true")]
+    pub show_floating_guide: bool,
+    #[serde(default = "default_true")]
+    pub floating_auto_download: bool,
 }
 
 impl Default for UiPreferences {
@@ -40,6 +44,8 @@ impl Default for UiPreferences {
             confirm_before_delete: true,
             auto_sync_explorer: true,
             compact_layout: false,
+            show_floating_guide: true,
+            floating_auto_download: true,
         }
     }
 }
@@ -192,12 +198,16 @@ mod tests {
         assert_eq!(fallback.theme, "dark");
         assert!(fallback.ui_preferences.show_thumbnails);
         assert!(fallback.ui_preferences.auto_sync_explorer);
+        assert!(fallback.ui_preferences.show_floating_guide);
+        assert!(fallback.ui_preferences.floating_auto_download);
 
         fs::write(&file, r#"{"DownloadFolder":"D:\\Clips","QualityIndex":1,"SelectedFolderSlot":2,"FolderSlotNames":["A","B","C","D","E"]}"#).unwrap();
         let migrated = load_or_migrate(&file);
         assert_eq!(migrated.download_folder, r"D:\Clips");
         assert_eq!(migrated.quality_index, 1);
         assert_eq!(migrated.folder_slot_names[2], "C");
+        assert!(migrated.ui_preferences.show_floating_guide);
+        assert!(migrated.ui_preferences.floating_auto_download);
         let _ = fs::remove_dir_all(&dir);
     }
 }

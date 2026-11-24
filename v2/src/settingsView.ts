@@ -52,9 +52,19 @@ const VISIBILITY_TOGGLES: ToggleSpec[] = [
     label: 'Engine details tab',
     description: 'Show raw download engine output tab in the activity panel.',
   },
+  {
+    key: 'showFloatingGuide',
+    label: 'Floating Window guide card',
+    description: 'Show the Floating Quick-Paste explainer card above the Downloader (always reachable from the top bar).',
+  },
 ];
 
 const BEHAVIOR_TOGGLES: ToggleSpec[] = [
+  {
+    key: 'floatingAutoDownload',
+    label: 'Auto-download on paste (Floating Window)',
+    description: 'Start downloading immediately when you paste or drop a video link into the Floating Window.',
+  },
   {
     key: 'confirmBeforeDelete',
     label: 'Confirm before deleting files',

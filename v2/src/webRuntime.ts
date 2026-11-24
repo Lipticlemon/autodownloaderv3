@@ -904,6 +904,7 @@ const updateLockoutListeners = new Set<UpdateLockoutListener>();
 const activeJobs = new Map<string, { cancelled: boolean; timer: ReturnType<typeof setTimeout> | null }>();
 
 let webUpdateLockout: MandatoryUpdateInfo | null = null;
+let webFloatingMode = false;
 
 function emitProgress(payload: ProgressPayload) {
   progressListeners.forEach((cb) => cb(payload));
@@ -1334,5 +1335,14 @@ export const webRuntime = {
   async onUpdateLockout(cb: UpdateLockoutListener): Promise<() => void> {
     updateLockoutListeners.add(cb);
     return () => { updateLockoutListeners.delete(cb); };
+  },
+
+  async setFloatingMode(enabled: boolean): Promise<boolean> {
+    webFloatingMode = Boolean(enabled);
+    return webFloatingMode;
+  },
+
+  isFloatingMode(): boolean {
+    return webFloatingMode;
   },
 };

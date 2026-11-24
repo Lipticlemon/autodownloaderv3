@@ -56,6 +56,7 @@ const state: AppState = {
     running: false,
     progress: 0,
     completed: false,
+    floatingPreviewOpen: false,
   },
   selectedPlanId: null,
 };
@@ -444,26 +445,26 @@ function renderPage(): void {
             <!-- Feature 02 (Compact) -->
             <article class="hairline-panel md:col-span-5 rounded-2xl p-5 sm:p-8 flex flex-col justify-between">
               <div>
-                <div class="font-mono text-xs text-[#8D96AE]">02. BATCH QUEUE &amp; HISTORY</div>
+                <div class="font-mono text-xs text-[#8D96AE]">02. FLOATING WINDOW &amp; BATCH QUEUE</div>
                 <h3 class="mt-2.5 font-display text-xl font-semibold tracking-tight text-white sm:mt-3 sm:text-2xl">
-                  Queue multiple links and organize folders in one click
+                  Paste directly into a floating always-on-top window
                 </h3>
                 <p class="mt-2 text-sm leading-relaxed text-[#9EA5B8] sm:mt-2.5">
-                  Paste a whole list of links into the sequential batch queue, route clips into five pinned folder slots, and reopen or re-queue past saves from your local Download History.
+                  Pin the compact Floating Quick-Paste window above YouTube, TikTok, Instagram, or X to paste or drop links without leaving your browser — or queue full lists into five named folder slots.
                 </p>
               </div>
               <div class="mt-6 space-y-2.5 border-t border-white/8 pt-4 font-mono text-xs sm:mt-8 sm:pt-5">
                 <div class="flex min-w-0 items-center justify-between gap-3 text-[#E6EBF7]">
+                  <span class="min-w-0 truncate">Floating Mode · Always on top</span>
+                  <span class="shrink-0 text-[#9A89F4]">Paste &amp; Save</span>
+                </div>
+                <div class="flex min-w-0 items-center justify-between gap-3 text-[#8891A8]">
                   <span class="min-w-0 truncate">01 · D:\\Projects\\Client-A\\B-Roll</span>
-                  <span class="shrink-0 text-[#9A89F4]">Queued (3)</span>
+                  <span class="shrink-0">Queued (3)</span>
                 </div>
                 <div class="flex min-w-0 items-center justify-between gap-3 text-[#8891A8]">
                   <span class="min-w-0 truncate">02 · D:\\Audio\\Soundbeds</span>
                   <span class="shrink-0">Saved</span>
-                </div>
-                <div class="flex min-w-0 items-center justify-between gap-3 text-[#8891A8]">
-                  <span class="min-w-0 truncate">03 · C:\\Users\\Studio\\References</span>
-                  <span class="shrink-0">History</span>
                 </div>
               </div>
             </article>
@@ -739,12 +740,23 @@ function openOrderModal(plan: PricingPlan): void {
 }
 
 function bindPreviewEvents(): void {
+  document.querySelectorAll<HTMLButtonElement>('[data-preview-floating]').forEach((button) => {
+    button.addEventListener('click', () => {
+      state.preview = {
+        ...state.preview,
+        floatingPreviewOpen: !state.preview.floatingPreviewOpen,
+      };
+      rerenderPreviewOnly();
+    });
+  });
+
   document.querySelectorAll<HTMLButtonElement>('[data-preview-tab]').forEach((button) => {
     button.addEventListener('click', () => {
       const nextId = button.dataset.previewTab as PreviewPreset['id'] | undefined;
       if (!nextId || !PREVIEW_PRESETS.some((p) => p.id === nextId)) return;
       stopPreviewTimer();
       state.preview = {
+        ...state.preview,
         activePresetId: nextId,
         running: false,
         progress: 0,
@@ -754,36 +766,37 @@ function bindPreviewEvents(): void {
     });
   });
 
-  const runButton = document.querySelector<HTMLButtonElement>('[data-preview-run]');
-  runButton?.addEventListener('click', () => {
-    if (state.preview.running) return;
-    stopPreviewTimer();
-    state.preview = {
-      ...state.preview,
-      running: true,
-      completed: false,
-      progress: 12,
-    };
-    rerenderPreviewOnly();
-
-    previewTimer = window.setInterval(() => {
-      const next = Math.min(100, state.preview.progress + 22);
-      if (next >= 100) {
-        stopPreviewTimer();
-        state.preview = {
-          ...state.preview,
-          running: false,
-          completed: true,
-          progress: 100,
-        };
-      } else {
-        state.preview = {
-          ...state.preview,
-          progress: next,
-        };
-      }
+  document.querySelectorAll<HTMLButtonElement>('[data-preview-run]').forEach((runButton) => {
+    runButton.addEventListener('click', () => {
+      if (state.preview.running) return;
+      stopPreviewTimer();
+      state.preview = {
+        ...state.preview,
+        running: true,
+        completed: false,
+        progress: 12,
+      };
       rerenderPreviewOnly();
-    }, 180);
+
+      previewTimer = window.setInterval(() => {
+        const next = Math.min(100, state.preview.progress + 22);
+        if (next >= 100) {
+          stopPreviewTimer();
+          state.preview = {
+            ...state.preview,
+            running: false,
+            completed: true,
+            progress: 100,
+          };
+        } else {
+          state.preview = {
+            ...state.preview,
+            progress: next,
+          };
+        }
+        rerenderPreviewOnly();
+      }, 180);
+    });
   });
 }
 

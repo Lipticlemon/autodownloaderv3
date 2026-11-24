@@ -16,11 +16,55 @@ use settings::AppSettings;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{
+    AppHandle, Emitter, LogicalSize, PhysicalPosition, PhysicalSize, Position, Size, State,
+    WebviewWindow,
+};
 use updater_guard::MandatoryUpdateInfo;
+
+const FLOATING_WIDTH: f64 = 400.0;
+const FLOATING_HEIGHT: f64 = 420.0;
+const FLOATING_MIN_WIDTH: f64 = 340.0;
+const FLOATING_MIN_HEIGHT: f64 = 320.0;
+const NORMAL_DEFAULT_WIDTH: f64 = 1080.0;
+const NORMAL_DEFAULT_HEIGHT: f64 = 800.0;
+const NORMAL_MIN_WIDTH: f64 = 760.0;
+const NORMAL_MIN_HEIGHT: f64 = 560.0;
+
+#[derive(Clone, Copy)]
+struct SavedWindowBounds {
+    size: PhysicalSize<u32>,
+    position: PhysicalPosition<i32>,
+    was_maximized: bool,
+}
 
 struct AppState {
     active_pids: Arc<Mutex<HashMap<String, u32>>>,
+    floating_bounds: Mutex<Option<SavedWindowBounds>>,
+}
+
+fn compute_floating_position(
+    work_x: i32,
+    work_y: i32,
+    work_w: u32,
+    work_h: u32,
+    float_w_logical: f64,
+    float_h_logical: f64,
+    scale_factor: f64,
+) -> PhysicalPosition<i32> {
+    let scale = if scale_factor.is_finite() && scale_factor > 0.25 {
+        scale_factor
+    } else {
+        1.0
+    };
+    let float_w = (float_w_logical * scale).round() as i32;
+    let float_h = (float_h_logical * scale).round() as i32;
+    let margin = (20.0 * scale).round() as i32;
+    let max_x = work_x + (work_w as i32) - float_w - margin;
+    let max_y = work_y + (work_h as i32) - float_h - margin;
+    let x = max_x.max(work_x + margin);
+    let y = (work_y + margin).min(max_y.max(work_y + margin));
+    PhysicalPosition::new(x, y)
 }
 
 #[tauri::command]
@@ -146,6 +190,102 @@ fn cancel_download(state: State<'_, AppState>, id: String) -> bool {
     ActiveDownloads { pids: Arc::clone(&state.active_pids) }.cancel(&id)
 }
 
+#[tauri::command]
+fn set_floating_mode(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    enabled: bool,
+) -> Result<bool, String> {
+    if enabled {
+        let mut bounds_guard = state
+            .floating_bounds
+            .lock()
+            .map_err(|_| "Could not access window bounds state.".to_string())?;
+        if bounds_guard.is_none() {
+            let was_maximized = window.is_maximized().unwrap_or(false);
+            if was_maximized {
+                let _ = window.unmaximize();
+            }
+            if let (Ok(size), Ok(position)) = (window.inner_size(), window.outer_position()) {
+                *bounds_guard = Some(SavedWindowBounds {
+                    size,
+                    position,
+                    was_maximized,
+                });
+            }
+        }
+        drop(bounds_guard);
+
+        window
+            .set_min_size(Some(Size::Logical(LogicalSize::new(
+                FLOATING_MIN_WIDTH,
+                FLOATING_MIN_HEIGHT,
+            ))))
+            .map_err(|e| format!("Could not update floating minimum size: {e}"))?;
+        window
+            .set_size(Size::Logical(LogicalSize::new(
+                FLOATING_WIDTH,
+                FLOATING_HEIGHT,
+            )))
+            .map_err(|e| format!("Could not resize floating window: {e}"))?;
+
+        if let Ok(Some(monitor)) = window.current_monitor() {
+            let work = monitor.work_area();
+            let scale = window.scale_factor().unwrap_or(1.0);
+            let pos = compute_floating_position(
+                work.position.x,
+                work.position.y,
+                work.size.width,
+                work.size.height,
+                FLOATING_WIDTH,
+                FLOATING_HEIGHT,
+                scale,
+            );
+            let _ = window.set_position(Position::Physical(pos));
+        }
+
+        window
+            .set_always_on_top(true)
+            .map_err(|e| format!("Could not pin floating window on top: {e}"))?;
+        let _ = window.set_title("Clip Downloader — Floating Quick Paste");
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+        Ok(true)
+    } else {
+        window
+            .set_always_on_top(false)
+            .map_err(|e| format!("Could not unpin floating window: {e}"))?;
+        let _ = window.set_title("Clip Downloader");
+        window
+            .set_min_size(Some(Size::Logical(LogicalSize::new(
+                NORMAL_MIN_WIDTH,
+                NORMAL_MIN_HEIGHT,
+            ))))
+            .map_err(|e| format!("Could not restore minimum window size: {e}"))?;
+
+        let saved = state
+            .floating_bounds
+            .lock()
+            .ok()
+            .and_then(|mut guard| guard.take());
+
+        if let Some(bounds) = saved {
+            let _ = window.set_size(Size::Physical(bounds.size));
+            let _ = window.set_position(Position::Physical(bounds.position));
+            if bounds.was_maximized {
+                let _ = window.maximize();
+            }
+        } else {
+            let _ = window.set_size(Size::Logical(LogicalSize::new(
+                NORMAL_DEFAULT_WIDTH,
+                NORMAL_DEFAULT_HEIGHT,
+            )));
+        }
+        let _ = window.set_focus();
+        Ok(false)
+    }
+}
+
 fn main() {
     security::harden_webview_environment();
     security::initialize_integrity_baseline();
@@ -154,7 +294,10 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .manage(AppState { active_pids: Arc::new(Mutex::new(HashMap::new())) })
+        .manage(AppState {
+            active_pids: Arc::new(Mutex::new(HashMap::new())),
+            floating_bounds: Mutex::new(None),
+        })
         .setup(|app| {
             // Background File-Explorer deletion watcher: keeps Library & History synchronized with disk
             let sync_handle = app.handle().clone();
@@ -233,8 +376,29 @@ fn main() {
             check_mandatory_update,
             get_update_lockout,
             start_download,
-            cancel_download
+            cancel_download,
+            set_floating_mode
         ])
         .run(tauri::generate_context!())
         .expect("error while running Clip Downloader");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn computes_top_right_floating_position_with_scale_and_clamping() {
+        let pos = compute_floating_position(0, 0, 1920, 1080, 400.0, 420.0, 1.0);
+        assert_eq!(pos.x, 1500);
+        assert_eq!(pos.y, 20);
+
+        let hidpi = compute_floating_position(0, 0, 2880, 1620, 400.0, 420.0, 1.5);
+        assert_eq!(hidpi.x, 2250);
+        assert_eq!(hidpi.y, 30);
+
+        let tiny = compute_floating_position(100, 50, 320, 300, 400.0, 420.0, 1.0);
+        assert_eq!(tiny.x, 120);
+        assert_eq!(tiny.y, 70);
+    }
 }
