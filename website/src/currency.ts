@@ -175,9 +175,9 @@ export const DEFAULT_SITE_CONFIG: SiteConfig = {
   heroTitle: 'Save any clip in original quality, without the clutter.',
   heroSubtitle:
     'Paste a link from YouTube, Instagram, or TikTok and save crisp MP4 video or MP3 audio straight to your folders. Native Windows app with signed automatic updates.',
-  releaseVersion: 'v2.0.1',
+  releaseVersion: 'v2.1.0',
   downloadUrl:
-    'https://autodownloader-r2.digital-world-9896a4.workers.dev/v2/packages/Clip-Downloader_2.0.0_x64-setup.exe',
+    'https://autodownloader-r2.digital-world-9896a4.workers.dev/v2/packages/Clip-Downloader_2.1.0_x64-setup.exe',
   downloadLabel: 'Download for Windows',
   purchaseUrl: '',
   supportNote:
