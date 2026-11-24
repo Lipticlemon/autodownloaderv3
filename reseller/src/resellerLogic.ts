@@ -61,6 +61,8 @@ export interface CustomerLicense {
   enabled: number | boolean;
   message: string;
   reseller_id?: string | null;
+  download_count?: number;
+  last_download_at?: string | null;
 }
 
 export interface CustomerDevice {
@@ -414,6 +416,7 @@ export interface DashboardMetrics {
   activeLicenses: number;
   activeDevices: number;
   pendingResets: number;
+  totalDownloads: number;
 }
 
 export function computeDashboardMetrics(data: ResellerDashboardData, nowMs = Date.now()): DashboardMetrics {
@@ -421,6 +424,10 @@ export function computeDashboardMetrics(data: ResellerDashboardData, nowMs = Dat
   const pointsUtilizationPct = pts.total > 0 ? Math.min(100, Math.round((pts.used / pts.total) * 100)) : 0;
   const activeLicenses = data.licenses.filter((lic) => getLicenseStatus(lic, nowMs) === 'active').length;
   const pendingResets = data.resetRequests.filter((req) => req.status === 'pending').length;
+  const totalDownloads = data.licenses.reduce(
+    (sum, lic) => sum + Math.max(0, Math.floor(Number(lic.download_count || 0))),
+    0
+  );
 
   return {
     pointsRemaining: pts.remaining,
@@ -435,6 +442,7 @@ export function computeDashboardMetrics(data: ResellerDashboardData, nowMs = Dat
     activeLicenses,
     activeDevices: data.devices.length,
     pendingResets,
+    totalDownloads,
   };
 }
 
@@ -461,6 +469,11 @@ export function formatDateTimeShort(value: string | null | undefined, fallback =
 export function formatDurationDays(days: number): string {
   if (days === 0) return 'Lifetime';
   return days === 1 ? '1 day' : `${days} days`;
+}
+
+export function formatDownloadCount(count: number | null | undefined): string {
+  const safe = Math.max(0, Math.floor(Number(count || 0)));
+  return `${safe.toLocaleString('en-US')} ${safe === 1 ? 'clip' : 'clips'}`;
 }
 
 export function formatTimeRemaining(
@@ -575,6 +588,8 @@ export function createDemoStore(nowMs = Date.now()): DemoStore {
       enabled: 1,
       message: '',
       reseller_id: resellerId,
+      download_count: 42,
+      last_download_at: isoOffset(0.25),
     },
     {
       id: 'L-1002a2b3-4c5d-4e6f-8a9b-010203040502',
@@ -589,6 +604,8 @@ export function createDemoStore(nowMs = Date.now()): DemoStore {
       enabled: 1,
       message: '',
       reseller_id: resellerId,
+      download_count: 118,
+      last_download_at: isoOffset(0.1),
     },
     {
       id: 'L-1003a2b3-4c5d-4e6f-8a9b-010203040503',
@@ -603,6 +620,8 @@ export function createDemoStore(nowMs = Date.now()): DemoStore {
       enabled: 1,
       message: '',
       reseller_id: resellerId,
+      download_count: 0,
+      last_download_at: null,
     },
     {
       id: 'L-1004a2b3-4c5d-4e6f-8a9b-010203040504',
@@ -617,6 +636,8 @@ export function createDemoStore(nowMs = Date.now()): DemoStore {
       enabled: 1,
       message: '',
       reseller_id: resellerId,
+      download_count: 64,
+      last_download_at: isoOffset(0.5),
     },
     {
       id: 'L-1005a2b3-4c5d-4e6f-8a9b-010203040505',
@@ -631,6 +652,8 @@ export function createDemoStore(nowMs = Date.now()): DemoStore {
       enabled: 0,
       message: 'Paused pending payment confirmation.',
       reseller_id: resellerId,
+      download_count: 9,
+      last_download_at: isoOffset(12),
     },
     {
       id: 'L-1006a2b3-4c5d-4e6f-8a9b-010203040506',
@@ -645,6 +668,8 @@ export function createDemoStore(nowMs = Date.now()): DemoStore {
       enabled: 1,
       message: '',
       reseller_id: resellerId,
+      download_count: 14,
+      last_download_at: isoOffset(11),
     },
   ];
 
@@ -783,6 +808,8 @@ export function createDemoStore(nowMs = Date.now()): DemoStore {
         enabled: 1,
         message: '',
         reseller_id: reseller.id,
+        download_count: 0,
+        last_download_at: null,
       });
       syncBalance(pointsCharged);
       return { id, key, createdAt: nowIso, pointsCharged, reseller: { ...reseller } };

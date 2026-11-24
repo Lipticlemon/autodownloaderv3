@@ -11,6 +11,7 @@ import {
   DEFAULT_POINTS_CONFIG,
   escapeHtml,
   filterLicenses,
+  formatDownloadCount,
   formatTimeRemaining,
   getLicenseStatus,
   isValidResellerSessionToken,
@@ -175,6 +176,13 @@ test('getLicenseStatus, filterLicenses, and computeDashboardMetrics work accurat
   assert.equal(metrics.totalIssued, 6);
   assert.equal(metrics.activeDevices, 6);
   assert.equal(metrics.pendingResets, 1);
+  // 42 + 118 + 0 + 64 + 9 + 14 = 247 clips downloaded across demo licenses
+  assert.equal(metrics.totalDownloads, 247);
+  assert.equal(formatDownloadCount(0), '0 clips');
+  assert.equal(formatDownloadCount(1), '1 clip');
+  assert.equal(formatDownloadCount(1240), '1,240 clips');
+  assert.equal(formatDownloadCount(undefined), '0 clips');
+  assert.equal(formatDownloadCount(-5), '0 clips');
 });
 
 test('DemoStore deducts dynamic points on create, charges upgrade deltas on edit, and clears devices on reset', () => {
@@ -192,6 +200,8 @@ test('DemoStore deducts dynamic points on create, charges upgrade deltas on edit
   assert.equal(afterCreate.licenses[0].label, 'Client Studio Alpha');
   assert.equal(afterCreate.licenses[0].license_key, created.key);
   assert.equal(afterCreate.licenses[0].points_cost, 38);
+  assert.equal(afterCreate.licenses[0].download_count, 0);
+  assert.equal(afterCreate.licenses[0].last_download_at, null);
   assert.equal(
     filterLicenses(afterCreate.licenses, created.key.slice(0, 12), 'all').length,
     1,
@@ -331,6 +341,8 @@ test('formatTimeRemaining and DemoStore.regenerateLicenseKey preserve remaining 
   assert.ok(updated);
   assert.equal(updated.license_key, regen.key);
   assert.equal(updated.expires_at, target.expires_at);
+  assert.equal(updated.download_count, target.download_count, 'Regenerate must preserve clip download count');
+  assert.equal(updated.last_download_at, target.last_download_at, 'Regenerate must preserve last_download_at');
   assert.equal(regen.deviceCount, before.devices.filter((d) => d.license_id === target.id).length);
   assert.equal(regen.devicesCleared, false);
   assert.equal(after.reseller.pointsRemaining, before.reseller.pointsRemaining, 'Regenerate must charge 0 points');

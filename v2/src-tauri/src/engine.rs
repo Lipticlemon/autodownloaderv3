@@ -681,6 +681,9 @@ pub fn run_download(app: AppHandle, active: Arc<Mutex<HashMap<String, u32>>>, re
     let capped_single_free_ok =
         !is_licensed && completed_files_count == 1 && status.code() == Some(101);
     if status.success() || capped_single_free_ok {
+        if is_licensed {
+            crate::license::record_licensed_download_bg(completed_files_count.max(1));
+        }
         let output_path = last_completed_item
             .as_ref()
             .map(|v| v.file_path.clone())

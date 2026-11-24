@@ -180,6 +180,10 @@ pub fn session_heartbeat_endpoint() -> String {
     obfstring!("https://autodownloader-license.digital-world-9896a4.workers.dev/api/session/heartbeat")
 }
 
+pub fn download_event_endpoint() -> String {
+    obfstring!("https://autodownloader-license.digital-world-9896a4.workers.dev/api/download-event")
+}
+
 pub fn license_info_endpoint() -> String {
     obfstring!("https://autodownloader-license.digital-world-9896a4.workers.dev/api/license-info")
 }
@@ -1304,6 +1308,44 @@ pub async fn refresh_session_heartbeat() -> Result<bool, String> {
     Ok(true)
 }
 
+pub fn clamp_reported_clip_count(raw: u32) -> u32 {
+    raw.clamp(1, 50)
+}
+
+pub async fn report_licensed_download(clip_count: u32) -> Result<(), String> {
+    let Some((key, dev)) = current_credentials() else {
+        return Ok(());
+    };
+    let count = clamp_reported_clip_count(clip_count);
+    let endpoint = download_event_endpoint();
+    crate::security::assert_allowed_security_url(&endpoint)?;
+    let client = crate::security::build_hardened_http_client(10)?;
+    let resp = client
+        .post(&endpoint)
+        .json(&serde_json::json!({
+            "key": key,
+            "deviceId": dev,
+            "count": count,
+        }))
+        .send()
+        .await
+        .map_err(|_| "Could not report licensed clip download.".to_string())?;
+    if !resp.status().is_success() {
+        return Err(format!(
+            "Download count event rejected with status {}.",
+            resp.status()
+        ));
+    }
+    Ok(())
+}
+
+pub fn record_licensed_download_bg(clip_count: u32) {
+    let count = clamp_reported_clip_count(clip_count);
+    tauri::async_runtime::spawn(async move {
+        let _ = report_licensed_download(count).await;
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1481,5 +1523,16 @@ mod tests {
         assert!(take_referral_download_permit(clip_url).is_ok());
         // Second take (replay) fails
         assert!(take_referral_download_permit(clip_url).is_err());
+    }
+
+    #[test]
+    fn download_event_endpoint_and_count_clamping_are_valid() {
+        let ep = download_event_endpoint();
+        assert!(ep.ends_with("/api/download-event"));
+        assert!(crate::security::assert_allowed_security_url(&ep).is_ok());
+        assert_eq!(clamp_reported_clip_count(0), 1);
+        assert_eq!(clamp_reported_clip_count(1), 1);
+        assert_eq!(clamp_reported_clip_count(7), 7);
+        assert_eq!(clamp_reported_clip_count(999), 50);
     }
 }

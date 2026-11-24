@@ -9,8 +9,8 @@ const records=new Map(),devices=new Map(),attempts=new Map(),rates=new Map(),pre
 class Sql {
   exec(q,...a){
     if(q.startsWith('CREATE TABLE')||q.startsWith('CREATE INDEX')||q.startsWith('ALTER TABLE'))return [];
-    if(q.startsWith('INSERT INTO licenses')&&q.includes('null,0,?')){const [id,hash,label,max,days,created,key_cipher='']=a;records.set(id,{id,key_hash:hash,label,max_devices:max,days,created_at:created,activated_at:null,expires_at:null,enabled:1,message:'',reseller_id:null,points_cost:0,key_cipher});return [];}
-    if(q.startsWith('INSERT INTO licenses')){const [id,hash,label,max,days,created,reseller_id=null,points_cost=0,key_cipher='']=a;records.set(id,{id,key_hash:hash,label,max_devices:max,days,created_at:created,activated_at:null,expires_at:null,enabled:1,message:'',reseller_id,points_cost,key_cipher});return [];}
+    if(q.startsWith('INSERT INTO licenses')&&q.includes('null,0,?')){const [id,hash,label,max,days,created,key_cipher='']=a;records.set(id,{id,key_hash:hash,label,max_devices:max,days,created_at:created,activated_at:null,expires_at:null,enabled:1,message:'',reseller_id:null,points_cost:0,key_cipher,download_count:0,last_download_at:null});return [];}
+    if(q.startsWith('INSERT INTO licenses')){const [id,hash,label,max,days,created,reseller_id=null,points_cost=0,key_cipher='']=a;records.set(id,{id,key_hash:hash,label,max_devices:max,days,created_at:created,activated_at:null,expires_at:null,enabled:1,message:'',reseller_id,points_cost,key_cipher,download_count:0,last_download_at:null});return [];}
     if(q.startsWith('SELECT * FROM licenses WHERE key_hash='))return [...records.values()].filter(x=>x.key_hash===a[0]).map(x=>({...x}));
     if(q.startsWith('SELECT revision,quality,names FROM license_preferences'))return preferences.has(a[0])?[{...preferences.get(a[0])}]:[];
     if(q.startsWith('INSERT INTO license_preferences')){preferences.set(a[0],{revision:a[1],quality:a[2],names:a[3]});return [];}
@@ -24,6 +24,7 @@ class Sql {
     if(q.startsWith('UPDATE licenses SET activated_at')){Object.assign(records.get(a[2]),{activated_at:a[0],expires_at:a[1]});return [];}
     if(q.startsWith('INSERT INTO devices')){const [license_id,device_id,last_ip,last_seen]=a;devices.set(license_id+'|'+device_id,{license_id,device_id,last_ip,last_seen});return [];}
     if(q.startsWith('UPDATE licenses SET key_hash=?,key_cipher=?')){Object.assign(records.get(a[2]),{key_hash:a[0],key_cipher:a[1]});return [];}
+    if(q.startsWith('UPDATE licenses SET download_count=')){const rec=records.get(a[2]);rec.download_count=Number(rec.download_count||0)+Number(a[0]);rec.last_download_at=a[1];return [];}
     if(q.startsWith('UPDATE licenses SET max_devices=?,enabled=?,message=?,days=?,expires_at=?,points_cost=?')){Object.assign(records.get(a[6]),{max_devices:a[0],enabled:a[1],message:a[2],days:a[3],expires_at:a[4],points_cost:a[5]});return [];}
     if(q.startsWith('UPDATE licenses SET max_devices')){Object.assign(records.get(a[5]),{max_devices:a[0],enabled:a[1],message:a[2],days:a[3],expires_at:a[4]});return [];}
     if(q.startsWith('DELETE FROM devices WHERE license_id=? AND')){devices.delete(a[0]+'|'+a[1]);return [];}
@@ -159,6 +160,7 @@ r=await request('/api/admin/list',{}, {headers:{origin:'https://evil.example'}})
 const saved=cookie;const dot=cookie.lastIndexOf('.');cookie=cookie.slice(0,dot+1)+(cookie[dot+1]==='a'?'b':'a')+cookie.slice(dot+2);r=await request('/api/admin/list');assert.equal(r.response.status,401);cookie=saved;
 const html=await (await worker.fetch(new Request(origin+'/'),env)).text();
 assert.match(html,/id="save-all"/,'Admin portal must expose single Save all changes button');
+assert.match(html,/id="stat-downloads"/,'Admin portal must expose Clips downloaded summary stat');
 const batchA=await request('/api/admin/create',{label:'Batch A',maxDevices:2,days:30});assert.equal(batchA.response.status,200);
 const batchB=await request('/api/admin/create',{label:'Batch B',maxDevices:2,days:30});assert.equal(batchB.response.status,200);
 r=await request('/api/admin/edit-batch',{edits:[{id:batchA.parsed.id,enabled:true,maxDevices:5,days:90,message:'Updated A'},{id:batchB.parsed.id,enabled:false,maxDevices:3,days:0,message:'Paused B'}]});
@@ -567,6 +569,50 @@ assert.equal(r.response.status,200);
 assert.equal(r.parsed.expiresAt,originalExpiresAt);
 assert.equal(r.parsed.deviceCount,0);
 assert.equal(r.parsed.devicesCleared,true);
+
+// Per-license clip download tracking: valid increments, playlist batch counts, access/bounds checks, Admin & Reseller visibility, and preservation across key regeneration
+const dlKeyBefore=r.parsed.key;
+r=await request('/api/validate',{key:dlKeyBefore,deviceId:one},{ip:'198.51.100.76'});
+assert.equal(r.parsed.status,'active');
+// Initial count is 0 on both Admin list and Reseller dashboard
+assert.equal((await request('/api/admin/list')).parsed.licenses.find(x=>x.id===rslCust1.id).download_count,0);
+assert.equal((await resellerReq('/api/reseller/dashboard',{},tokenA)).parsed.licenses.find(x=>x.id===rslCust1.id).download_count,0);
+// Invalid counts (0, 51, non-integer) rejected with 400
+assert.equal((await request('/api/download-event',{key:dlKeyBefore,deviceId:one,count:0},{ip:'198.51.100.76'})).response.status,400,'Zero download count must be rejected');
+assert.equal((await request('/api/download-event',{key:dlKeyBefore,deviceId:one,count:51},{ip:'198.51.100.76'})).response.status,400,'Count above 50 must be rejected');
+assert.equal((await request('/api/download-event',{key:dlKeyBefore,deviceId:one,count:1.5},{ip:'198.51.100.76'})).response.status,400,'Fractional count must be rejected');
+// Unregistered device rejected with 403
+assert.equal((await request('/api/download-event',{key:dlKeyBefore,deviceId:two,count:1},{ip:'198.51.100.76'})).response.status,403,'Unregistered device must not increment download count');
+// Default single clip download increments by 1
+r=await request('/api/download-event',{key:dlKeyBefore,deviceId:one},{ip:'198.51.100.76'});
+assert.equal(r.response.status,200);
+assert.equal(r.parsed.ok,true);
+assert.equal(r.parsed.downloadCount,1);
+assert.ok(r.parsed.lastDownloadAt,'lastDownloadAt must be recorded');
+// Playlist download of 4 clips increments to 5
+r=await request('/api/download-event',{key:dlKeyBefore,deviceId:one,count:4},{ip:'198.51.100.76'});
+assert.equal(r.response.status,200);
+assert.equal(r.parsed.downloadCount,5);
+const expectedLastDownloadAt=r.parsed.lastDownloadAt;
+// Visible in both Admin list and Reseller dashboard
+const adminDlLic=(await request('/api/admin/list')).parsed.licenses.find(x=>x.id===rslCust1.id);
+assert.equal(adminDlLic.download_count,5,'Admin panel API must expose per-license download_count');
+assert.equal(adminDlLic.last_download_at,expectedLastDownloadAt);
+const resellerDlLic=(await resellerReq('/api/reseller/dashboard',{},tokenA)).parsed.licenses.find(x=>x.id===rslCust1.id);
+assert.equal(resellerDlLic.download_count,5,'Reseller dashboard API must expose per-license download_count');
+assert.equal(resellerDlLic.last_download_at,expectedLastDownloadAt);
+// Regenerating key preserves download_count and last_download_at
+const afterDlRegen=await resellerReq('/api/reseller/regenerate-key',{id:rslCust1.id},tokenA);
+assert.equal(afterDlRegen.response.status,200);
+const postRegenDlLic=(await resellerReq('/api/reseller/dashboard',{},tokenA)).parsed.licenses.find(x=>x.id===rslCust1.id);
+assert.equal(postRegenDlLic.download_count,5,'Regenerating license key must preserve download_count');
+assert.equal(postRegenDlLic.last_download_at,expectedLastDownloadAt);
+// Disabled license cannot increment download_count
+r=await request('/api/admin/edit',{id:rslCust1.id,enabled:false,maxDevices:2,days:90,message:'Paused'});
+assert.equal(r.response.status,200);
+assert.equal((await request('/api/download-event',{key:afterDlRegen.parsed.key,deviceId:one,count:1},{ip:'198.51.100.76'})).response.status,403,'Disabled license must not record downloads');
+r=await request('/api/admin/edit',{id:rslCust1.id,enabled:true,maxDevices:2,days:90,message:''});
+assert.equal(r.response.status,200);
 
 // Admin disables Reseller A -> active Bearer token immediately rejected (401)
 r=await request('/api/admin/resellers-edit',{id:rslA.id,name:'Partner Studio A',contact:'@studioA',pointsTotal:100,maxDaysPerKey:90,allowLifetime:false,maxDevicesPerKey:2,days:365,enabled:false,message:'Paused for billing review'});

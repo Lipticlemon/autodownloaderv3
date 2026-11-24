@@ -6,6 +6,7 @@ import {
   filterLicenses,
   formatDateShort,
   formatDateTimeShort,
+  formatDownloadCount,
   formatDurationDays,
   formatPoints,
   formatTimeRemaining,
@@ -583,6 +584,8 @@ function renderLicenseRow(props: DashboardViewProps, lic: CustomerLicense): stri
             <span aria-hidden="true">·</span>
             <span>Devices: <strong class="font-medium text-[#DCE2F0]">${licDevices.length} / ${lic.max_devices}</strong></span>
             <span aria-hidden="true">·</span>
+            <span${lic.last_download_at ? ` title="Last download: ${escapeHtml(formatDateTimeShort(lic.last_download_at))}"` : ''}>Clips downloaded: <strong data-license-downloads="${escapeHtml(lic.id)}" class="font-medium text-sky-300">${escapeHtml(formatDownloadCount(lic.download_count))}</strong></span>
+            <span aria-hidden="true">·</span>
             <span>Cost: <strong class="font-mono font-medium text-emerald-300">${formatPoints(paidPts)}</strong></span>
             <span aria-hidden="true">·</span>
             <span>${
@@ -682,6 +685,7 @@ function renderLicenseRow(props: DashboardViewProps, lic: CustomerLicense): stri
                     <span>Time remaining: <strong class="text-emerald-200">${escapeHtml(timeRemaining)}</strong></span>
                     <span>Expires: <strong class="text-white">${escapeHtml(expiresLabel)}</strong></span>
                     <span>Devices: <strong class="text-white">${licDevices.length} / ${lic.max_devices}</strong></span>
+                    <span>Clips downloaded: <strong class="text-sky-200">${escapeHtml(formatDownloadCount(lic.download_count))}</strong></span>
                     <span>Duration: <strong class="text-white">${escapeHtml(formatDurationDays(lic.days))}</strong></span>
                     <span>Status: <strong class="text-white">${statusLabel}</strong></span>
                     <span>Points: <strong class="text-emerald-200">0 pts charged</strong></span>
@@ -1372,7 +1376,7 @@ export function renderDashboardView(props: DashboardViewProps): string {
                 ${metrics.totalIssued}
               </div>
               <div class="mt-1 text-[11px] text-[#77819A] tabular-nums">
-                ${metrics.activeLicenses} active
+                ${metrics.activeLicenses} active · ${escapeHtml(formatDownloadCount(metrics.totalDownloads))} downloaded
               </div>
             </div>
 
