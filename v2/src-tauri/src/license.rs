@@ -1,6 +1,6 @@
 use base64::Engine;
 use ed25519_dalek::{Signature, VerifyingKey};
-use obfstr::{obfstr, obfstring};
+use obfstr::obfstring;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
@@ -549,8 +549,8 @@ pub fn take_referral_download_permit(clean_url: &str) -> Result<(), String> {
 pub fn license_path() -> PathBuf {
     dirs::data_local_dir()
         .unwrap_or_else(|| PathBuf::from("."))
-        .join(obfstr!("Clip Downloader"))
-        .join(obfstr!("license.dat"))
+        .join(obfstring!("Clip Downloader"))
+        .join(obfstring!("license.dat"))
 }
 
 pub fn is_session_verified() -> bool {
@@ -680,41 +680,41 @@ fn read_hklm_string(subkey_str: &str, value_str: &str) -> Option<String> {
 #[cfg(windows)]
 fn read_machine_guid() -> Option<String> {
     read_hklm_string(
-        obfstr!("SOFTWARE\\Microsoft\\Cryptography"),
-        obfstr!("MachineGuid"),
+        obfstring!("SOFTWARE\\Microsoft\\Cryptography").as_str(),
+        obfstring!("MachineGuid").as_str(),
     )
 }
 
 #[cfg(windows)]
 fn collect_hardware_signals() -> String {
     let hw_id = read_hklm_string(
-        obfstr!("SYSTEM\\CurrentControlSet\\Control\\SystemInformation"),
-        obfstr!("ComputerHardwareId"),
+        obfstring!("SYSTEM\\CurrentControlSet\\Control\\SystemInformation").as_str(),
+        obfstring!("ComputerHardwareId").as_str(),
     )
     .unwrap_or_default();
     let bios_vendor = read_hklm_string(
-        obfstr!("HARDWARE\\DESCRIPTION\\System\\BIOS"),
-        obfstr!("BIOSVendor"),
+        obfstring!("HARDWARE\\DESCRIPTION\\System\\BIOS").as_str(),
+        obfstring!("BIOSVendor").as_str(),
     )
     .unwrap_or_default();
     let sys_prod = read_hklm_string(
-        obfstr!("HARDWARE\\DESCRIPTION\\System\\BIOS"),
-        obfstr!("SystemProductName"),
+        obfstring!("HARDWARE\\DESCRIPTION\\System\\BIOS").as_str(),
+        obfstring!("SystemProductName").as_str(),
     )
     .unwrap_or_default();
     let board_prod = read_hklm_string(
-        obfstr!("HARDWARE\\DESCRIPTION\\System\\BIOS"),
-        obfstr!("BaseBoardProduct"),
+        obfstring!("HARDWARE\\DESCRIPTION\\System\\BIOS").as_str(),
+        obfstring!("BaseBoardProduct").as_str(),
     )
     .unwrap_or_default();
     let board_mfr = read_hklm_string(
-        obfstr!("HARDWARE\\DESCRIPTION\\System\\BIOS"),
-        obfstr!("BaseBoardManufacturer"),
+        obfstring!("HARDWARE\\DESCRIPTION\\System\\BIOS").as_str(),
+        obfstring!("BaseBoardManufacturer").as_str(),
     )
     .unwrap_or_default();
     let cpu_name = read_hklm_string(
-        obfstr!("HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0"),
-        obfstr!("ProcessorNameString"),
+        obfstring!("HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0").as_str(),
+        obfstring!("ProcessorNameString").as_str(),
     )
     .unwrap_or_default();
     let combined = format!("{hw_id}|{bios_vendor}|{sys_prod}|{board_mfr}|{board_prod}|{cpu_name}");

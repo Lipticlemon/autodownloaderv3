@@ -82,6 +82,7 @@ function formatRemainingMs(expiresAt){
   if(h>=1)return m>0?h+'h '+m+'m left':h+'h left';
   return totalMins<=1?'< 1m left':totalMins+'m left';
 }
+function formatClipsCount(n){const c=Math.max(0,Math.floor(Number(n||0)));return c.toLocaleString()+(c===1?' clip':' clips')}
 function formatLicenseRemaining(lic){
   const days=Number(lic.days||0);
   if(days===0)return 'Lifetime';
@@ -167,7 +168,7 @@ function renderResetRequests(){
 }
 function render(){
   renderResetRequests();
-  $('stat-total').textContent=String(currentLicenses.length);$('stat-enabled').textContent=String(currentLicenses.filter(x=>!!x.enabled).length);$('stat-disabled').textContent=String(currentLicenses.filter(x=>!x.enabled).length);$('stat-devices').textContent=String(currentDevices.length);
+  $('stat-total').textContent=String(currentLicenses.length);$('stat-enabled').textContent=String(currentLicenses.filter(x=>!!x.enabled).length);$('stat-disabled').textContent=String(currentLicenses.filter(x=>!x.enabled).length);$('stat-devices').textContent=String(currentDevices.length);if($('stat-downloads'))$('stat-downloads').textContent=currentLicenses.reduce((sum,x)=>sum+Math.max(0,Number(x.download_count||0)),0).toLocaleString();
   const validIds=new Set(currentLicenses.map(x=>x.id));for(const id of [...drafts.keys()]){if(!validIds.has(id))drafts.delete(id)}
   const query=$('search').value.trim().toLowerCase();const list=$('licenses');list.replaceChildren();const matches=currentLicenses.filter(x=>(x.label+' '+x.id+' '+(x.license_key||'')).toLowerCase().includes(query));
   if(!matches.length){const empty=node('div',undefined,'empty');empty.append(node('strong',query?'No matching licenses':'No licenses yet'),node('span',query?'Try a different label, key, or ID.':'Create your first license to give someone access.'));list.append(empty);updateSaveBar();return}
@@ -233,7 +234,7 @@ function render(){
       confirmActions.append(doRegen,cancelRegen);
       topRow.append(msg,confirmActions);
       const detailsBar=node('div',undefined,'regen-details');
-      for(const pair of [['Time remaining',remainingLabel],['Expires',expiresLabel],['Devices',activated.length+' / '+license.max_devices],['Duration',durationLabel],['Status',status[0]],['App settings','Preserved']]){
+      for(const pair of [['Time remaining',remainingLabel],['Expires',expiresLabel],['Devices',activated.length+' / '+license.max_devices],['Clips downloaded',formatClipsCount(license.download_count)],['Duration',durationLabel],['Status',status[0]],['App settings','Preserved']]){
         const item=node('span');item.append(document.createTextNode(pair[0]+': '),node('strong',pair[1]));detailsBar.append(item);
       }
       confirmBox.append(topRow,detailsBar);
@@ -246,7 +247,8 @@ function render(){
       }
       article.append(confirmBox);
     }
-    const stats=node('div',undefined,'license-stats');for(const pair of [['Time remaining',remainingLabel],['Devices',activated.length+' / '+license.max_devices],['Duration',durationLabel],['Expires',expiresLabel]]){const x=node('span');x.append(document.createTextNode(pair[0]+' '),node('strong',pair[1]));stats.append(x)}article.append(stats);
+    const clipsCountLabel=formatClipsCount(license.download_count)+(license.last_download_at?' · last '+date(license.last_download_at,''):'');
+    const stats=node('div',undefined,'license-stats');for(const pair of [['Time remaining',remainingLabel],['Devices',activated.length+' / '+license.max_devices],['Clips downloaded',clipsCountLabel],['Duration',durationLabel],['Expires',expiresLabel]]){const x=node('span');x.append(document.createTextNode(pair[0]+' '),node('strong',pair[1]));stats.append(x)}article.append(stats);
     const grid=node('div',undefined,'edit-grid');
     const max=document.createElement('input');max.type='number';max.min='1';max.max='10000';max.value=savedDraft?savedDraft.maxDevices:String(license.max_devices);max.required=true;
     const days=document.createElement('input');days.type='number';days.min='0';days.max='36500';days.value=savedDraft?savedDraft.days:String(license.days);days.required=true;

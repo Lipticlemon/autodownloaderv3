@@ -1,7 +1,7 @@
 use crate::library::{self, LibraryVideo};
 use crate::license::{is_session_verified, take_referral_download_permit};
 use crate::updater_guard;
-use obfstr::{obfstr, obfstring};
+use obfstr::obfstring;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -77,12 +77,15 @@ impl ActiveDownloads {
 }
 
 pub fn sanitize_engine_text(text: &str) -> String {
-    let url_re = Regex::new(obfstr!("(?i)https?://\\S*yt[-_]?dlp\\S*")).unwrap();
-    let exe_re = Regex::new(obfstr!("(?i)yt[-_]?dlp\\.exe")).unwrap();
-    let name_re = Regex::new(obfstr!("(?i)yt[-_]?dlp")).unwrap();
-    let step1 = url_re.replace_all(text, obfstr!("the update server"));
-    let step2 = exe_re.replace_all(&step1, obfstr!("clip-engine.exe"));
-    name_re.replace_all(&step2, obfstr!("download engine")).into_owned()
+    let url_re = Regex::new(obfstring!("(?i)https?://\\S*yt[-_]?dlp\\S*").as_str()).unwrap();
+    let exe_re = Regex::new(obfstring!("(?i)yt[-_]?dlp\\.exe").as_str()).unwrap();
+    let name_re = Regex::new(obfstring!("(?i)yt[-_]?dlp").as_str()).unwrap();
+    let rep_server = obfstring!("the update server");
+    let rep_exe = obfstring!("clip-engine.exe");
+    let rep_engine = obfstring!("download engine");
+    let step1 = url_re.replace_all(text, rep_server.as_str());
+    let step2 = exe_re.replace_all(&step1, rep_exe.as_str());
+    name_re.replace_all(&step2, rep_engine.as_str()).into_owned()
 }
 
 pub fn validate_url(raw: &str) -> Result<String, String> {
@@ -234,9 +237,9 @@ pub fn reserve_custom_name(folder: &Path, requested: &str) -> Result<(String, Op
 pub fn runtime_engine_path() -> PathBuf {
     dirs::data_local_dir()
         .unwrap_or_else(|| PathBuf::from("."))
-        .join(obfstr!("ClipDownloader"))
-        .join(obfstr!("runtime"))
-        .join(obfstr!("clip-engine.exe"))
+        .join(obfstring!("ClipDownloader"))
+        .join(obfstring!("runtime"))
+        .join(obfstring!("clip-engine.exe"))
 }
 
 pub fn extract_clean_error_detail(last_stderr: Option<&str>) -> String {

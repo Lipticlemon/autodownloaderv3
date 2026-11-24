@@ -1,6 +1,6 @@
 use base64::Engine;
 use ed25519_dalek::VerifyingKey;
-use obfstr::{obfstr, obfstring};
+use obfstr::obfstring;
 use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::Read;
@@ -89,17 +89,17 @@ pub fn harden_webview_environment() {
     #[cfg(all(windows, not(debug_assertions)))]
     {
         for key in [
-            obfstr!("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"),
-            obfstr!("EDGE_WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"),
+            obfstring!("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"),
+            obfstring!("EDGE_WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"),
         ] {
-            if let Ok(val) = std::env::var(key) {
+            if let Ok(val) = std::env::var(key.as_str()) {
                 let lower = val.to_ascii_lowercase();
                 if lower.contains("remote-debugging")
                     || lower.contains("inspect")
                     || lower.contains("proxy-server")
                     || lower.contains("ignore-certificate-errors")
                 {
-                    std::env::remove_var(key);
+                    std::env::remove_var(key.as_str());
                 }
             }
         }
@@ -330,7 +330,7 @@ pub fn hide_current_thread_from_debugger() {
         use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
         use windows_sys::Win32::System::Threading::GetCurrentThread;
 
-        let ntdll: Vec<u16> = obfstr!("ntdll.dll\0").encode_utf16().collect();
+        let ntdll: Vec<u16> = obfstring!("ntdll.dll\0").encode_utf16().collect();
         let hmod = GetModuleHandleW(ntdll.as_ptr());
         if hmod.is_null() {
             return;
@@ -367,7 +367,7 @@ fn detect_debugger() -> bool {
             return true;
         }
 
-        let ntdll: Vec<u16> = obfstr!("ntdll.dll\0").encode_utf16().collect();
+        let ntdll: Vec<u16> = obfstring!("ntdll.dll\0").encode_utf16().collect();
         let hmod = GetModuleHandleW(ntdll.as_ptr());
         if !hmod.is_null() {
             let proc_name = obfstring!("NtQueryInformationProcess\0");
@@ -437,20 +437,20 @@ fn detect_analysis_tool_process() -> Option<&'static str> {
                     .position(|&c| c == 0)
                     .unwrap_or(entry.szExeFile.len());
                 let name = String::from_utf16_lossy(&entry.szExeFile[..nul]).to_ascii_lowercase();
-                if name == obfstr!("x64dbg.exe") || name == obfstr!("x32dbg.exe") {
+                if name == obfstring!("x64dbg.exe") || name == obfstring!("x32dbg.exe") {
                     found = Some("debugger");
                     break;
                 }
-                if name.starts_with(obfstr!("cheatengine")) {
+                if name.starts_with(obfstring!("cheatengine").as_str()) {
                     found = Some("memory editor");
                     break;
                 }
-                if name == obfstr!("ollydbg.exe")
-                    || name == obfstr!("ida64.exe")
-                    || name == obfstr!("ida.exe")
-                    || name == obfstr!("frida-server.exe")
-                    || name == obfstr!("httpdebuggerui.exe")
-                    || name == obfstr!("fiddler.exe")
+                if name == obfstring!("ollydbg.exe")
+                    || name == obfstring!("ida64.exe")
+                    || name == obfstring!("ida.exe")
+                    || name == obfstring!("frida-server.exe")
+                    || name == obfstring!("httpdebuggerui.exe")
+                    || name == obfstring!("fiddler.exe")
                 {
                     found = Some("inspection tool");
                     break;
@@ -543,7 +543,8 @@ fn verify_windows_authenticode(path: &Path) -> bool {
     use std::ffi::c_void;
     use std::os::windows::ffi::OsStrExt;
     use std::ptr;
-    use windows_sys::Win32::System::LibraryLoader::{FreeLibrary, GetProcAddress, LoadLibraryW};
+    use windows_sys::Win32::Foundation::FreeLibrary;
+    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 
     #[repr(C)]
     struct Guid {
@@ -579,7 +580,7 @@ fn verify_windows_authenticode(path: &Path) -> bool {
     }
 
     unsafe {
-        let dll_name: Vec<u16> = obfstr!("wintrust.dll\0").encode_utf16().collect();
+        let dll_name: Vec<u16> = obfstring!("wintrust.dll\0").encode_utf16().collect();
         let hmod = LoadLibraryW(dll_name.as_ptr());
         if hmod.is_null() {
             return false;
