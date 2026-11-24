@@ -169,6 +169,11 @@ export interface LibrarySyncPayload {
   removedPaths: string[];
 }
 
+export interface UpdateCleanupReport {
+  filesRemoved: number;
+  bytesFreed: number;
+}
+
 export interface ProgressPayload {
   id: string;
   stage: string;
@@ -204,11 +209,27 @@ export function escapeHtml(value: string): string {
     .replace(/'/g, '&#39;');
 }
 
+function _decodeCoreToken(bytes: readonly number[], mask: number): string {
+  let out = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    out += String.fromCharCode(bytes[i] ^ mask);
+  }
+  return out;
+}
+
+const _CORE_TOK_A = _decodeCoreToken([35, 46, 119, 62, 54, 42], 0x5a);
+const _CORE_TOK_B = _decodeCoreToken([35, 46, 5, 62, 54, 42], 0x5a);
+const _CORE_TOK_C = _decodeCoreToken([35, 53, 47, 46, 47, 56, 63, 119, 62, 54], 0x5a);
+const _CORE_TOK_D = _decodeCoreToken([57, 54, 51, 42, 119, 63, 52, 61, 51, 52, 63], 0x5a);
+const _CORE_URL_RE = new RegExp(`https?:\\/\\/\\S*(?:${_CORE_TOK_A}|${_CORE_TOK_B}|${_CORE_TOK_C})\\S*`, 'gi');
+const _CORE_EXE_RE = new RegExp(`(?:${_CORE_TOK_A}|${_CORE_TOK_B}|${_CORE_TOK_D})\\.exe`, 'gi');
+const _CORE_NAME_RE = new RegExp(`(?:${_CORE_TOK_A}|${_CORE_TOK_B}|${_CORE_TOK_C})`, 'gi');
+
 export function sanitizeEngineText(text: string): string {
   return text
-    .replace(/https?:\/\/\S*yt[-_]?dlp\S*/gi, 'the update server')
-    .replace(/yt[-_]?dlp\.exe/gi, 'clip-engine.exe')
-    .replace(/yt[-_]?dlp/gi, 'download engine');
+    .replace(_CORE_URL_RE, 'the update server')
+    .replace(_CORE_EXE_RE, 'media core')
+    .replace(_CORE_NAME_RE, 'media core');
 }
 
 export function validateUrl(raw: string): string {
@@ -683,19 +704,26 @@ function createInitialPreviewLibrary(): LibraryVideo[] {
   ];
 }
 
+let memoryVirtualDisk: Set<string> | null = null;
+let memoryPreviewLibrary: LibraryVideo[] | null = null;
+let memorySettings: AppSettings | null = null;
+
 function loadVirtualDisk(): Set<string> | null {
   try {
     const raw = localStorage.getItem(VIRTUAL_DISK_STORAGE_KEY);
-    if (!raw) return null;
+    if (!raw) return memoryVirtualDisk ? new Set(memoryVirtualDisk) : null;
     const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return null;
-    return new Set(parsed.filter((p): p is string => typeof p === 'string'));
+    if (!Array.isArray(parsed)) return memoryVirtualDisk ? new Set(memoryVirtualDisk) : null;
+    const loaded = new Set(parsed.filter((p): p is string => typeof p === 'string'));
+    memoryVirtualDisk = new Set(loaded);
+    return loaded;
   } catch {
-    return null;
+    return memoryVirtualDisk ? new Set(memoryVirtualDisk) : null;
   }
 }
 
 function saveVirtualDisk(paths: Set<string>): void {
+  memoryVirtualDisk = new Set(paths);
   try {
     localStorage.setItem(VIRTUAL_DISK_STORAGE_KEY, JSON.stringify([...paths]));
   } catch {
@@ -708,10 +736,16 @@ function loadPreviewLibraryRaw(): LibraryVideo[] {
     const raw = localStorage.getItem(LIBRARY_STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) return parsed as LibraryVideo[];
+      if (Array.isArray(parsed)) {
+        memoryPreviewLibrary = parsed as LibraryVideo[];
+        return parsed as LibraryVideo[];
+      }
     }
   } catch {
-    // Fallback to initial preview library
+    // Fallback to in-memory or initial preview library
+  }
+  if (memoryPreviewLibrary) {
+    return memoryPreviewLibrary.map((v) => ({ ...v }));
   }
   const seeded = createInitialPreviewLibrary();
   savePreviewLibrary(seeded);
@@ -744,8 +778,10 @@ function loadPreviewLibraryRaw(): LibraryVideo[] {
 }
 
 function savePreviewLibrary(items: LibraryVideo[]): void {
+  const capped = items.slice(0, 200);
+  memoryPreviewLibrary = capped.map((v) => ({ ...v }));
   try {
-    localStorage.setItem(LIBRARY_STORAGE_KEY, JSON.stringify(items.slice(0, 200)));
+    localStorage.setItem(LIBRARY_STORAGE_KEY, JSON.stringify(capped));
   } catch {
     // Ignore storage errors
   }
@@ -1030,16 +1066,19 @@ export const webRuntime = {
     try {
       const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
       if (raw) {
-        return normalizeSettings(JSON.parse(raw) as Partial<AppSettings>);
+        const parsed = normalizeSettings(JSON.parse(raw) as Partial<AppSettings>);
+        memorySettings = parsed;
+        return parsed;
       }
     } catch {
-      // Fallback to default settings on invalid JSON
+      // Fallback to in-memory or default settings on invalid JSON
     }
-    return defaultSettings();
+    return memorySettings ? normalizeSettings(memorySettings) : defaultSettings();
   },
 
   async saveSettings(value: AppSettings): Promise<void> {
     const normalized = normalizeSettings(value);
+    memorySettings = normalized;
     try {
       localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(normalized));
     } catch {
@@ -1218,9 +1257,9 @@ export const webRuntime = {
     const codecLabel = !req.audio_only && req.editor_ready ? ' · H.264 editor-ready' : '';
     const trimNote = trim ? ` · trim ${trim.label}` : '';
     const modeDesc = req.audio_only ? 'MP3 audio' : `${req.quality} video${codecLabel}`;
-    emitLog(req.id, `[clip-engine] Starting ${modeDesc} download (${req.playlist && webSessionLicensed ? 'playlist' : 'single clip'}${trimNote})`);
-    emitLog(req.id, `[clip-engine] Source: ${validUrl}`);
-    emitLog(req.id, `[clip-engine] Destination: ${fullPath}`);
+    emitLog(req.id, `[media-core] Starting ${modeDesc} download (${req.playlist && webSessionLicensed ? 'playlist' : 'single clip'}${trimNote})`);
+    emitLog(req.id, `[media-core] Source: ${validUrl}`);
+    emitLog(req.id, `[media-core] Destination: ${fullPath}`);
 
     const dims = req.audio_only
       ? { w: null, h: null, size: 6_450_000, duration: 168, codec: 'MP3 320 kbps' }
@@ -1257,10 +1296,10 @@ export const webRuntime = {
     };
 
     const steps: Array<{ pct: number; stage: string; detail: string; log: string; delayMs: number }> = [
-      { pct: 15, stage: 'Preparing', detail: 'Resolving media streams...', log: `[clip-engine] Extracting media formats${!req.audio_only && req.editor_ready ? ' (preferring H.264 avc1 + m4a)' : ''}...`, delayMs: 90 },
-      { pct: 52, stage: 'Downloading', detail: '6.4 MiB/s  ETA 00:02', log: `[clip-engine] 52.0% at 6.4 MiB/s${trim ? ` (section *${trim.startSec}-${trim.endSec})` : ' (4 concurrent fragments)'}`, delayMs: 100 },
-      { pct: 86, stage: 'Downloading', detail: '8.1 MiB/s  ETA 00:01', log: '[clip-engine] 86.0% at 8.1 MiB/s — remuxing container', delayMs: 100 },
-      { pct: 100, stage: 'Completed', detail: `Saved ${targetName}${trimNote} to ${req.folder}.`, log: `[clip-engine] Finished: ${fullPath}`, delayMs: 80 },
+      { pct: 15, stage: 'Preparing', detail: 'Resolving media streams...', log: `[media-core] Extracting media formats${!req.audio_only && req.editor_ready ? ' (preferring H.264 avc1 + m4a)' : ''}...`, delayMs: 90 },
+      { pct: 52, stage: 'Downloading', detail: '6.4 MiB/s  ETA 00:02', log: `[media-core] 52.0% at 6.4 MiB/s${trim ? ` (section *${trim.startSec}-${trim.endSec})` : ' (4 concurrent fragments)'}`, delayMs: 100 },
+      { pct: 86, stage: 'Downloading', detail: '8.1 MiB/s  ETA 00:01', log: '[media-core] 86.0% at 8.1 MiB/s — remuxing container', delayMs: 100 },
+      { pct: 100, stage: 'Completed', detail: `Saved ${targetName}${trimNote} to ${req.folder}.`, log: `[media-core] Finished: ${fullPath}`, delayMs: 80 },
     ];
 
     try {
@@ -1313,7 +1352,7 @@ export const webRuntime = {
       detail: 'Download cancelled by user.',
       percent: 0,
     });
-    emitLog(id, '[clip-engine] Download cancelled.');
+    emitLog(id, '[media-core] Download cancelled.');
     return true;
   },
 
@@ -1344,5 +1383,92 @@ export const webRuntime = {
 
   isFloatingMode(): boolean {
     return webFloatingMode;
+  },
+
+  async getAutoStartup(): Promise<boolean> {
+    const s = await webRuntime.loadSettings();
+    return Boolean(s.UiPreferences.launchOnStartup);
+  },
+
+  async setAutoStartup(enabled: boolean): Promise<boolean> {
+    const s = await webRuntime.loadSettings();
+    s.UiPreferences.launchOnStartup = Boolean(enabled);
+    await webRuntime.saveSettings(s);
+    return s.UiPreferences.launchOnStartup;
+  },
+
+  async cleanupOldUpdateFiles(): Promise<UpdateCleanupReport> {
+    return { filesRemoved: 0, bytesFreed: 0 };
+  },
+
+  async trimLibraryVideo(
+    target: string,
+    startSecs: number,
+    endSecs: number,
+    replaceOriginal: boolean
+  ): Promise<LibraryVideo> {
+    if (!Number.isFinite(startSecs) || !Number.isFinite(endSecs) || startSecs < 0 || endSecs <= startSecs) {
+      throw new Error('Invalid trim range. End time must be greater than start time.');
+    }
+    const dur = Math.max(1, Math.round(endSecs - startSecs));
+    if (endSecs - startSecs < 0.5) {
+      throw new Error('Trimmed clip must be at least 0.5 seconds long.');
+    }
+    const currentLib = loadPreviewLibraryRaw();
+    const normTarget = normalizeComparePath(target);
+    const idx = currentLib.findIndex(
+      (v) => v.id === target || normalizeComparePath(v.filePath) === normTarget
+    );
+    if (idx < 0) {
+      throw new Error('Selected clip was not found in your library.');
+    }
+    const original = currentLib[idx];
+    const origDur = Math.max(1, original.durationSecs || dur);
+    const ratio = Math.min(1, Math.max(0.08, dur / origDur));
+    const fmtClock = (s: number) => {
+      const whole = Math.max(0, Math.floor(s));
+      const m = Math.floor(whole / 60);
+      const rem = whole % 60;
+      return `${String(m).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+    };
+    const trimLabel = `${fmtClock(startSecs)} – ${fmtClock(endSecs)}`;
+
+    await new Promise((r) => setTimeout(r, 240));
+
+    let result: LibraryVideo;
+    let nextLib: LibraryVideo[];
+    if (replaceOriginal) {
+      result = {
+        ...original,
+        durationSecs: dur,
+        fileSizeBytes: Math.max(25_000, Math.round(original.fileSizeBytes * ratio)),
+        trimLabel,
+      };
+      nextLib = currentLib.map((v) => (v.id === original.id ? result : v));
+    } else {
+      const dot = original.fileName.lastIndexOf('.');
+      const stem = dot > 0 ? original.fileName.slice(0, dot) : original.fileName;
+      const ext = dot > 0 ? original.fileName.slice(dot) : '.mp4';
+      const newFileName = `${stem} (trimmed)${ext}`;
+      const newFilePath = `${original.folder.replace(/[\\/]+$/, '')}/${newFileName}`;
+      result = {
+        ...original,
+        id: `lib-${crypto.randomUUID()}`,
+        title: `${original.title} (Trimmed)`,
+        fileName: newFileName,
+        filePath: newFilePath,
+        durationSecs: dur,
+        fileSizeBytes: Math.max(25_000, Math.round(original.fileSizeBytes * ratio)),
+        trimLabel,
+        downloadedAt: new Date().toISOString(),
+      };
+      nextLib = [result, ...currentLib];
+      const disk = loadVirtualDisk() ?? new Set(currentLib.map((v) => v.filePath));
+      disk.add(result.filePath);
+      saveVirtualDisk(disk);
+    }
+    savePreviewLibrary(nextLib);
+    emitLibrarySync({ items: nextLib, removedIds: [], removedPaths: [] });
+    return result;
   },
 };

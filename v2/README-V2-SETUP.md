@@ -2,7 +2,7 @@
 
 This bundle contains all 5 tasks from the v2.0 implementation plan:
 - `cloudflare/r2-updates/` + `.github/workflows/r2-updates.yml` (R2 Worker bound to bucket `autodownloader`)
-- `v2/src-tauri/` (Native stripped Rust x64 backend with DPAPI licensing, `MachineGuid` device ID, v1 settings migration, hidden `clip-engine.exe`, 4x parallel fragments, atomic `.clip-reserve` F1 lock, and log sanitizer)
+- `v2/src-tauri/` (Native stripped Rust x64 backend with DPAPI licensing, `MachineGuid` device ID, v1 settings migration, AES-256-GCM encrypted Media Core vault, 4x parallel fragments, atomic `.clip-reserve` F1 lock, and log sanitizer)
 - `v2/src/` (Modern dark/light WebView2 TypeScript + Vite UI)
 - `.github/workflows/v2-release.yml` (GitHub Actions `windows-latest` build, test, Ed25519 signing, and R2 upload)
 

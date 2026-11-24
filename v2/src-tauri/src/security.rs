@@ -36,6 +36,16 @@ pub fn has_sealed_pubkey() -> bool {
     sealed::HAS_SEALED_PUBKEY
 }
 
+#[inline(never)]
+pub fn unseal_vault_key_bytes() -> Option<[u8; 32]> {
+    sealed::unseal_vault_key_bytes()
+}
+
+#[inline(never)]
+pub fn unseal_handshake_key_bytes() -> Option<[u8; 32]> {
+    sealed::unseal_handshake_key_bytes()
+}
+
 #[allow(dead_code)]
 pub fn require_authenticode() -> bool {
     sealed::REQUIRE_AUTHENTICODE
@@ -142,10 +152,10 @@ pub fn check_engine_hash_matches(actual: &str, expected_signed_sha256: Option<&s
     Ok(())
 }
 
-/// Verifies `clip-engine.exe` before every download launch:
+/// Verifies `core/media-core.pak` before every download launch:
 /// 1. Rejects symlinks or non-regular files.
 /// 2. Enforces exact SHA-256 match whenever a server-signed hash is active.
-/// 3. Pins the first verified engine SHA-256 in memory to block mid-session binary swaps.
+/// 3. Pins the first verified engine SHA-256 in memory to block mid-session vault swaps.
 pub fn verify_engine_binary(path: &Path, expected_signed_sha256: Option<&str>) -> Result<String, String> {
     let actual = sha256_file_hex(path)?;
 
@@ -214,6 +224,9 @@ pub fn initialize_integrity_baseline() {
     if has_sealed_pubkey() && unseal_ed25519_pubkey_bytes().is_none() {
         record_tamper("Embedded cryptographic verification key failed integrity check.");
     }
+    if unseal_vault_key_bytes().is_none() || unseal_handshake_key_bytes().is_none() {
+        record_tamper("Embedded media vault key failed integrity check.");
+    }
 }
 
 /// Runs anti-debugging, analysis-tool detection, and self-integrity verification.
@@ -225,6 +238,10 @@ pub fn verify_runtime_integrity() -> Result<(), String> {
 
     if has_sealed_pubkey() && unseal_ed25519_pubkey_bytes().is_none() {
         record_tamper("Embedded cryptographic verification key was tampered with.");
+        return Err(tamper_user_message());
+    }
+    if unseal_vault_key_bytes().is_none() || unseal_handshake_key_bytes().is_none() {
+        record_tamper("Embedded media vault key was tampered with.");
         return Err(tamper_user_message());
     }
 
@@ -451,6 +468,7 @@ fn detect_analysis_tool_process() -> Option<&'static str> {
                     || name == obfstring!("frida-server.exe")
                     || name == obfstring!("httpdebuggerui.exe")
                     || name == obfstring!("fiddler.exe")
+                    || name == obfstring!("pestudio.exe")
                 {
                     found = Some("inspection tool");
                     break;
@@ -680,14 +698,17 @@ mod tests {
     fn verifies_engine_sha256_and_blocks_swapped_binary() {
         let dir = std::env::temp_dir().join(format!("clip-sec-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).unwrap();
-        let fake_engine = dir.join("clip-engine.exe");
-        std::fs::write(&fake_engine, b"legitimate-engine-binary-v1").unwrap();
+        let fake_vault = dir.join("media-core.pak");
+        std::fs::write(&fake_vault, b"CDV1\x01\x00\x00\x00encrypted-payload").unwrap();
 
-        let expected = sha256_file_hex(&fake_engine).unwrap();
+        let expected = sha256_file_hex(&fake_vault).unwrap();
         assert!(check_engine_hash_matches(&expected, Some(&expected)).is_ok());
 
         let wrong_hash = "0".repeat(64);
         assert!(check_engine_hash_matches(&expected, Some(&wrong_hash)).is_err());
+
+        assert!(unseal_vault_key_bytes().is_some());
+        assert!(unseal_handshake_key_bytes().is_some());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

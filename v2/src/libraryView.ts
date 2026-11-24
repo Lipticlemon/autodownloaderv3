@@ -146,10 +146,13 @@ export function renderLibraryView(state: LibraryViewState): string {
           ${
             showThumbnails
               ? `
-                <div class="media-thumb library-thumb">
+                <button class="media-thumb library-thumb library-thumb-btn" type="button" data-lib-open="${escapeHtml(item.id)}" aria-label="Play ${escapeHtml(item.title)}">
                   <img src="${escapeHtml(thumb)}" alt="${escapeHtml(item.title)}" loading="lazy" />
+                  <span class="thumb-play-overlay" aria-hidden="true">
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><polygon points="7,4 20,12 7,20"/></svg>
+                  </span>
                   <span class="thumb-duration mono">${escapeHtml(durationStr)}</span>
-                </div>
+                </button>
               `
               : ''
           }
@@ -167,7 +170,7 @@ export function renderLibraryView(state: LibraryViewState): string {
                 </div>
               </div>
               <div class="library-row-actions">
-                <button class="btn sm" type="button" data-lib-open="${escapeHtml(item.id)}">Play</button>
+                <button class="btn sm primary" type="button" data-lib-open="${escapeHtml(item.id)}">Play &amp; Trim</button>
                 <button class="btn sm" type="button" data-lib-folder="${escapeHtml(item.id)}">Show in folder</button>
                 <button class="btn sm danger-ghost" type="button" data-lib-delete="${escapeHtml(item.id)}" ${isDeleting ? 'disabled' : ''}>
                   ${isDeleting ? 'Deleting...' : 'Delete'}

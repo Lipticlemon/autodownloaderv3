@@ -15,6 +15,7 @@ import {
   CURRENT_APP_VERSION,
   detectPlatformFromUrl,
   extractFirstDownloadableUrl,
+  filterAndSortLibrary,
   formatBytes,
   formatDuration,
   generatePosterDataUri,
@@ -29,8 +30,10 @@ import {
 } from './floatingWindow';
 import { renderLibraryView } from './libraryView';
 import { openLicenseModal } from './licenseModal';
+import { closeLibraryMediaPlayer, openLibraryMediaPlayer } from './mediaPlayer';
 import { openReferralModal } from './referralModal';
 import { renderSettingsView } from './settingsView';
+import { playDownloadCompleteSound } from './soundEffects';
 import { activateMandatoryUpdateLockout, isUpdateLockoutActive } from './updateOverlay';
 import {
   escapeHtml,
@@ -548,7 +551,7 @@ async function handleRevealInExplorer(filePath: string | null | undefined, fallb
   await handleOpenFolder(fallbackFolder);
 }
 
-async function handleOpenMediaFile(item: LibraryVideo) {
+async function handleOpenExternalMediaFile(item: LibraryVideo) {
   const res = await api.openMediaFile(item.filePath);
   if (!res.ok) {
     if (res.error) {
@@ -556,9 +559,36 @@ async function handleOpenMediaFile(item: LibraryVideo) {
       // If file went missing on disk, trigger sync immediately
       void syncLibraryFromDisk(true);
     } else {
-      showToast(`Ready to play: ${item.fileName} (${item.resolution}, ${formatBytes(item.fileSizeBytes)})`);
+      showToast(`External player: ${item.fileName} (${item.resolution}, ${formatBytes(item.fileSizeBytes)})`);
     }
   }
+}
+
+function handleOpenMediaFile(item: LibraryVideo) {
+  const activePlaylist = filterAndSortLibrary(libraryItems, libraryFilter);
+  const playlist = activePlaylist.some((v) => v.id === item.id) ? activePlaylist : libraryItems;
+  openLibraryMediaPlayer({
+    item,
+    playlist,
+    onRevealFolder: (clip) => {
+      void handleRevealInExplorer(clip.filePath, clip.folder);
+    },
+    onOpenExternal: (clip) => {
+      void handleOpenExternalMediaFile(clip);
+    },
+    onClipUpdated: (updated, replacedOriginal) => {
+      if (replacedOriginal) {
+        libraryItems = libraryItems.map((v) => (v.id === updated.id ? updated : v));
+      } else {
+        libraryItems = [updated, ...libraryItems.filter((v) => v.id !== updated.id)];
+      }
+      syncHistoryMetadataFromLibrary(libraryItems);
+      renderMain();
+    },
+    onNotify: (message, isError) => {
+      showToast(message, Boolean(isError));
+    },
+  });
 }
 
 function libraryFingerprint(items: LibraryVideo[]): string {
@@ -673,6 +703,7 @@ async function syncLibraryFromDisk(silent = false) {
 }
 
 async function handleDeleteVideo(idOrPath: string, titleHint?: string) {
+  closeLibraryMediaPlayer();
   deletingId = idOrPath;
   confirmDeleteId = null;
   renderMain();
@@ -1235,6 +1266,9 @@ async function executeDownloadItem(item: QueueItem): Promise<boolean> {
       editorReady: item.editorReady,
       completedItem,
     });
+    if (settings.UiPreferences.downloadCompleteSound) {
+      playDownloadCompleteSound();
+    }
     return true;
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -1409,10 +1443,16 @@ function renderDownloaderView(): string {
         </div>
       </div>
 
-      <div class="row" style="margin-bottom:0;">
-        <button id="downloadBtn" class="btn primary" type="button" ${busy ? 'disabled' : ''}>Download clip</button>
-        <button id="addToQueueBtn" class="btn" type="button">Add to queue</button>
-        <button id="cancelBtn" class="btn" type="button" ${busy ? '' : 'disabled'}>Cancel</button>
+      <div class="row downloader-action-row" style="margin-bottom:0;">
+        <div class="downloader-action-btns">
+          <button id="downloadBtn" class="btn primary" type="button" ${busy ? 'disabled' : ''}>Download clip</button>
+          <button id="addToQueueBtn" class="btn" type="button">Add to queue</button>
+          <button id="cancelBtn" class="btn" type="button" ${busy ? '' : 'disabled'}>Cancel</button>
+        </div>
+        <label class="check-inline downloader-auto-paste-toggle" title="Start downloading automatically as soon as you paste a video link into the box above">
+          <input id="downloaderAutoDownloadChk" type="checkbox" ${prefs.downloaderAutoDownload ? 'checked' : ''} />
+          Auto-download on paste
+        </label>
       </div>
     </section>
 
@@ -1600,7 +1640,7 @@ function renderMain() {
           </div>
           <div class="sidebar-status-line">
             <span>Explorer sync</span>
-            <span class="mono">${prefs.autoSyncExplorer ? 'Live' : 'Manual'}</span>
+            <span class="mono" style="color:var(--success-text);">Automatic</span>
           </div>
         </div>
       </aside>
@@ -1976,6 +2016,27 @@ function bindMainHandlers() {
         drafts[activeTab].url = urlInputEl.value;
         if (linkHintEl) linkHintEl.textContent = getLinkCountHint(urlInputEl.value);
       };
+      const triggerDownloaderAutoSubmit = async () => {
+        captureCurrentInputs();
+        const { valid } = parseBatchUrls(drafts[activeTab].url);
+        if (valid.length === 0) return;
+        const busyNow = Boolean(currentJobId) || queueRunning;
+        if (busyNow) {
+          const added = enqueueFromCurrentInputs(true);
+          if (added.length > 0) {
+            showToast(`Added ${added.length} pasted ${added.length === 1 ? 'clip' : 'clips'} to active queue.`);
+          }
+          return;
+        }
+        if (valid.length > 1) {
+          const added = enqueueFromCurrentInputs(true);
+          if (added.length > 0) await runQueue();
+          return;
+        }
+        const added = enqueueFromCurrentInputs(false);
+        if (added.length === 1) await runSingleItem(added[0]);
+      };
+
       urlInputEl.addEventListener('input', syncLinkHint);
       urlInputEl.addEventListener('keydown', (e) => {
         if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
@@ -1985,18 +2046,45 @@ function bindMainHandlers() {
         }
       });
 
+      urlInputEl.addEventListener('paste', (e) => {
+        if (!settings.UiPreferences.downloaderAutoDownload) return;
+        const pasted = e.clipboardData?.getData('text') ?? '';
+        const { valid } = parseBatchUrls(pasted);
+        if (valid.length === 0) return;
+        e.preventDefault();
+        const existing = urlInputEl.value.trim();
+        urlInputEl.value = existing ? `${existing}\n${valid.join('\n')}` : valid.join('\n');
+        syncLinkHint();
+        void triggerDownloaderAutoSubmit();
+      });
+
       document.getElementById('pasteBtn')?.addEventListener('click', async () => {
         try {
           const text = await navigator.clipboard.readText();
+          const trimmed = text.trim();
+          if (!trimmed) return;
           const existing = urlInputEl.value.trim();
-          urlInputEl.value = existing ? `${existing}\n${text.trim()}` : text.trim();
+          urlInputEl.value = existing ? `${existing}\n${trimmed}` : trimmed;
           syncLinkHint();
+          if (settings.UiPreferences.downloaderAutoDownload) {
+            const { valid } = parseBatchUrls(urlInputEl.value);
+            if (valid.length > 0) {
+              await triggerDownloaderAutoSubmit();
+            }
+          }
         } catch {
           progressState.detail = 'Clipboard access was blocked. Paste directly into the link box.';
           updateProgressDOM();
         }
       });
     }
+
+    document.getElementById('downloaderAutoDownloadChk')?.addEventListener('change', async (e) => {
+      const checked = (e.target as HTMLInputElement).checked;
+      settings.UiPreferences.downloaderAutoDownload = checked;
+      await api.saveSettings(settings);
+      showToast(checked ? 'Auto-download on paste enabled for Downloader.' : 'Auto-download on paste disabled for Downloader.');
+    });
 
     document.getElementById('audioOnly')?.addEventListener('change', () => {
       captureCurrentInputs();
@@ -2274,12 +2362,29 @@ function bindMainHandlers() {
       const input = el as HTMLInputElement;
       input.onchange = async () => {
         const key = input.dataset.uiPref as keyof UiPreferences;
+        if (key === 'launchOnStartup') {
+          try {
+            const applied = await api.setAutoStartup(input.checked);
+            settings.UiPreferences.launchOnStartup = applied;
+            settingsSavedNotice = applied ? 'Startup enabled' : 'Startup disabled';
+            showToast(applied ? 'Clip Downloader will now start automatically with Windows.' : 'Windows auto-startup disabled.');
+          } catch (err) {
+            input.checked = settings.UiPreferences.launchOnStartup;
+            showToast(err instanceof Error ? err.message : 'Could not update Windows startup setting.', true);
+          }
+          renderMain();
+          return;
+        }
         settings.UiPreferences[key] = input.checked;
         await api.saveSettings(settings);
         syncExplorerAutoPoll();
         settingsSavedNotice = 'Saved';
         renderMain();
       };
+    });
+
+    document.getElementById('testCompletionSoundBtn')?.addEventListener('click', () => {
+      playDownloadCompleteSound();
     });
 
     document.querySelectorAll('[data-set-theme]').forEach((el) => {
@@ -2350,6 +2455,23 @@ function bindMainHandlers() {
         settingsSavedNotice = `Active slot set to ${settings.FolderSlotNames[idx]}`;
         renderMain();
       };
+    });
+
+    document.getElementById('settingsCleanupOldFilesBtn')?.addEventListener('click', async () => {
+      try {
+        const report = await api.cleanupOldUpdateFiles();
+        if (report.filesRemoved > 0) {
+          const msg = `Cleaned ${report.filesRemoved} old ${report.filesRemoved === 1 ? 'file' : 'files'} (${formatBytes(report.bytesFreed)} freed).`;
+          updateStatusText = msg;
+          showToast(msg);
+        } else {
+          updateStatusText = 'No old update files or temporary installers found.';
+          showToast('Storage is already clean.');
+        }
+        renderMain();
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Could not clean old files.', true);
+      }
     });
 
     document.getElementById('settingsCheckUpdatesBtn')?.addEventListener('click', () => {

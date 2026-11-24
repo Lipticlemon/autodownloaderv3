@@ -1,4 +1,4 @@
-import { invoke } from '@tauri-apps/api/core';
+import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { open } from '@tauri-apps/plugin-dialog';
 import { openPath, openUrl } from '@tauri-apps/plugin-opener';
@@ -23,6 +23,7 @@ import {
   saveStoredHistory,
   TrimRange,
   UiPreferences,
+  UpdateCleanupReport,
   webRuntime,
 } from './webRuntime';
 
@@ -43,6 +44,7 @@ export type {
   ResetRequestInfo,
   TrimRange,
   UiPreferences,
+  UpdateCleanupReport,
 };
 
 export interface CloudPreferencesPayload {
@@ -139,6 +141,42 @@ export const api = {
     isTauriRuntime()
       ? invoke<LibrarySyncPayload>('delete_library_video', { target: idOrPath })
       : webRuntime.deleteLibraryVideo(idOrPath),
+
+  trimLibraryVideo: (
+    target: string,
+    startSecs: number,
+    endSecs: number,
+    replaceOriginal: boolean
+  ) =>
+    isTauriRuntime()
+      ? invoke<LibraryVideo>('trim_library_video', {
+          target,
+          startSecs,
+          endSecs,
+          replaceOriginal,
+        })
+      : webRuntime.trimLibraryVideo(target, startSecs, endSecs, replaceOriginal),
+
+  getMediaSrc: (filePath: string, cacheBust?: number): string => {
+    if (!isTauriRuntime() || !filePath.trim()) return '';
+    const base = convertFileSrc(filePath);
+    return cacheBust ? `${base}${base.includes('?') ? '&' : '?'}v=${cacheBust}` : base;
+  },
+
+  getAutoStartup: () =>
+    isTauriRuntime()
+      ? invoke<boolean>('get_auto_startup')
+      : webRuntime.getAutoStartup(),
+
+  setAutoStartup: (enabled: boolean) =>
+    isTauriRuntime()
+      ? invoke<boolean>('set_auto_startup', { enabled })
+      : webRuntime.setAutoStartup(enabled),
+
+  cleanupOldUpdateFiles: () =>
+    isTauriRuntime()
+      ? invoke<UpdateCleanupReport>('cleanup_old_update_files')
+      : webRuntime.cleanupOldUpdateFiles(),
 
   simulateExternalExplorerDelete: (filePath: string) =>
     webRuntime.simulateExternalExplorerDelete(filePath),

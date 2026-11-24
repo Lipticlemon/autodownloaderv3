@@ -7,6 +7,7 @@ mod preferences;
 mod security;
 mod settings;
 mod updater_guard;
+mod vault;
 
 use engine::{ActiveDownloads, DownloadRequest};
 use library::{LibrarySyncPayload, LibraryVideo};
@@ -20,7 +21,7 @@ use tauri::{
     AppHandle, Emitter, LogicalSize, PhysicalPosition, PhysicalSize, Position, Size, State,
     WebviewWindow,
 };
-use updater_guard::MandatoryUpdateInfo;
+use updater_guard::{MandatoryUpdateInfo, UpdateCleanupReport};
 
 const FLOATING_WIDTH: f64 = 400.0;
 const FLOATING_HEIGHT: f64 = 420.0;
@@ -114,13 +115,33 @@ async fn consume_referral_credit(url: String) -> Result<ReferralStatus, String> 
 
 #[tauri::command]
 fn load_settings() -> AppSettings {
-    settings::load_or_migrate(&settings::settings_path())
+    let mut loaded = settings::load_or_migrate(&settings::settings_path());
+    #[cfg(windows)]
+    {
+        loaded.ui_preferences.launch_on_startup = settings::get_auto_startup();
+    }
+    loaded
 }
 
 #[tauri::command]
 fn save_settings(mut value: AppSettings) -> Result<(), String> {
     settings::normalize(&mut value);
     settings::save_atomic(&settings::settings_path(), &value)
+}
+
+#[tauri::command]
+fn get_auto_startup() -> bool {
+    settings::get_auto_startup()
+}
+
+#[tauri::command]
+fn set_auto_startup(enabled: bool) -> Result<bool, String> {
+    let applied = settings::apply_auto_startup(enabled)?;
+    let path = settings::settings_path();
+    let mut current = settings::load_or_migrate(&path);
+    current.ui_preferences.launch_on_startup = applied;
+    let _ = settings::save_atomic(&path, &current);
+    Ok(applied)
 }
 
 #[tauri::command]
@@ -144,6 +165,35 @@ fn delete_library_video(app: AppHandle, target: String) -> Result<LibrarySyncPay
     let payload = library::delete_library_video(&target, &current_settings)?;
     let _ = app.emit("library-synced", payload.clone());
     Ok(payload)
+}
+
+#[tauri::command]
+async fn trim_library_video(
+    app: AppHandle,
+    target: String,
+    start_secs: f64,
+    end_secs: f64,
+    replace_original: bool,
+) -> Result<LibraryVideo, String> {
+    updater_guard::ensure_not_locked()?;
+    let current_settings = settings::load_or_migrate(&settings::settings_path());
+    let ffmpeg_path = vault::resolve_av_tool(Some(&app), vault::AvTool::Ffmpeg);
+    let ffprobe_path = vault::resolve_av_tool(Some(&app), vault::AvTool::Ffprobe);
+    let (updated, payload) = tokio::task::spawn_blocking(move || {
+        library::trim_library_video_native(
+            &target,
+            start_secs,
+            end_secs,
+            replace_original,
+            &current_settings,
+            ffmpeg_path.as_deref(),
+            ffprobe_path.as_deref(),
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    let _ = app.emit("library-synced", payload);
+    Ok(updated)
 }
 
 #[tauri::command]
@@ -179,6 +229,11 @@ async fn check_mandatory_update(app: AppHandle) -> Result<MandatoryUpdateInfo, S
 #[tauri::command]
 fn get_update_lockout() -> Option<MandatoryUpdateInfo> {
     updater_guard::current_lockout()
+}
+
+#[tauri::command]
+fn cleanup_old_update_files() -> UpdateCleanupReport {
+    updater_guard::cleanup_old_update_files()
 }
 
 #[tauri::command]
@@ -310,6 +365,20 @@ fn main() {
             floating_bounds: Mutex::new(None),
         })
         .setup(|app| {
+            // Reclaim disk space on launch: purge old unencrypted runtimes, stale update packages, and orphaned ephemeral workspaces
+            std::thread::spawn(|| {
+                vault::sweep_stale_ephemeral_dirs();
+                let _ = updater_guard::cleanup_old_update_files();
+            });
+
+            // Keep Windows startup registry entry aligned with the current executable path if enabled
+            {
+                let loaded = settings::load_or_migrate(&settings::settings_path());
+                if loaded.ui_preferences.launch_on_startup {
+                    let _ = settings::apply_auto_startup(true);
+                }
+            }
+
             // Automatic File-Explorer watcher: keeps Library & History synchronized with disk continuously
             let sync_handle = app.handle().clone();
             std::thread::spawn(move || loop {
@@ -372,22 +441,31 @@ fn main() {
             consume_referral_credit,
             load_settings,
             save_settings,
+            get_auto_startup,
+            set_auto_startup,
             sync_preferences,
             load_library,
             sync_library_with_disk,
             delete_library_video,
+            trim_library_video,
             ensure_folder_exists,
             open_folder,
             reveal_in_explorer,
             open_media_file,
             check_mandatory_update,
             get_update_lockout,
+            cleanup_old_update_files,
             start_download,
             cancel_download,
             set_floating_mode
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Clip Downloader");
+        .build(tauri::generate_context!())
+        .expect("error while building Clip Downloader")
+        .run(|_app_handle, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                vault::cleanup_all_ephemeral_dirs();
+            }
+        });
 }
 
 #[cfg(test)]

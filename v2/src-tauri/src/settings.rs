@@ -29,6 +29,12 @@ pub struct UiPreferences {
     pub show_floating_guide: bool,
     #[serde(default = "default_true")]
     pub floating_auto_download: bool,
+    #[serde(default)]
+    pub downloader_auto_download: bool,
+    #[serde(default = "default_true")]
+    pub download_complete_sound: bool,
+    #[serde(default)]
+    pub launch_on_startup: bool,
 }
 
 impl Default for UiPreferences {
@@ -46,6 +52,9 @@ impl Default for UiPreferences {
             compact_layout: false,
             show_floating_guide: true,
             floating_auto_download: true,
+            downloader_auto_download: false,
+            download_complete_sound: true,
+            launch_on_startup: false,
         }
     }
 }
@@ -182,6 +191,114 @@ pub fn save_atomic(path: &Path, settings: &AppSettings) -> Result<(), String> {
     })
 }
 
+#[cfg(windows)]
+fn encode_wide_null(value: &str) -> Vec<u16> {
+    let mut wide: Vec<u16> = value.encode_utf16().collect();
+    wide.push(0);
+    wide
+}
+
+/// Checks whether Clip Downloader is registered in HKCU\...\Run for Windows startup.
+pub fn get_auto_startup() -> bool {
+    #[cfg(windows)]
+    {
+        use std::ptr;
+        use windows_sys::Win32::System::Registry::{
+            RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ,
+        };
+        let subkey = encode_wide_null(r"Software\Microsoft\Windows\CurrentVersion\Run");
+        let value = encode_wide_null("Clip Downloader");
+        let mut hkey: HKEY = ptr::null_mut();
+        unsafe {
+            if RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_READ, &mut hkey) != 0 {
+                return false;
+            }
+            let mut size: u32 = 0;
+            let rc = RegQueryValueExW(
+                hkey,
+                value.as_ptr(),
+                ptr::null(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                &mut size,
+            );
+            RegCloseKey(hkey);
+            rc == 0 && size > 2
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// Registers or unregisters Clip Downloader for automatic launch at Windows sign-in.
+pub fn apply_auto_startup(enabled: bool) -> Result<bool, String> {
+    #[cfg(windows)]
+    {
+        use std::ptr;
+        use windows_sys::Win32::System::Registry::{
+            RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER,
+            KEY_SET_VALUE, REG_SZ,
+        };
+        let cmd_line_opt = if enabled {
+            let exe = std::env::current_exe()
+                .map_err(|e| format!("Could not resolve app executable path: {e}"))?;
+            let exe_str = exe.to_string_lossy();
+            let clean_exe = exe_str.strip_prefix(r"\\?\").unwrap_or(&exe_str);
+            Some(format!("\"{clean_exe}\""))
+        } else {
+            None
+        };
+        let subkey = encode_wide_null(r"Software\Microsoft\Windows\CurrentVersion\Run");
+        let value = encode_wide_null("Clip Downloader");
+        let mut hkey: HKEY = ptr::null_mut();
+        unsafe {
+            let open_rc = RegOpenKeyExW(
+                HKEY_CURRENT_USER,
+                subkey.as_ptr(),
+                0,
+                KEY_SET_VALUE,
+                &mut hkey,
+            );
+            if open_rc != 0 {
+                return Err(format!("Could not open Windows startup registry key (code {open_rc})."));
+            }
+            let result = if let Some(cmd_line) = cmd_line_opt {
+                let data = encode_wide_null(&cmd_line);
+                let byte_len = (data.len() * std::mem::size_of::<u16>()) as u32;
+                let rc = RegSetValueExW(
+                    hkey,
+                    value.as_ptr(),
+                    0,
+                    REG_SZ,
+                    data.as_ptr() as *const u8,
+                    byte_len,
+                );
+                if rc == 0 {
+                    Ok(true)
+                } else {
+                    Err(format!("Could not enable Windows startup (code {rc})."))
+                }
+            } else {
+                let rc = RegDeleteValueW(hkey, value.as_ptr());
+                // ERROR_SUCCESS (0) or ERROR_FILE_NOT_FOUND (2) both mean disabled cleanly
+                if rc == 0 || rc == 2 {
+                    Ok(false)
+                } else {
+                    Err(format!("Could not disable Windows startup (code {rc})."))
+                }
+            };
+            RegCloseKey(hkey);
+            result
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(enabled)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -200,6 +317,9 @@ mod tests {
         assert!(fallback.ui_preferences.auto_sync_explorer);
         assert!(fallback.ui_preferences.show_floating_guide);
         assert!(fallback.ui_preferences.floating_auto_download);
+        assert!(!fallback.ui_preferences.downloader_auto_download);
+        assert!(fallback.ui_preferences.download_complete_sound);
+        assert!(!fallback.ui_preferences.launch_on_startup);
 
         fs::write(&file, r#"{"DownloadFolder":"D:\\Clips","QualityIndex":1,"SelectedFolderSlot":2,"FolderSlotNames":["A","B","C","D","E"]}"#).unwrap();
         let migrated = load_or_migrate(&file);
@@ -208,6 +328,9 @@ mod tests {
         assert_eq!(migrated.folder_slot_names[2], "C");
         assert!(migrated.ui_preferences.show_floating_guide);
         assert!(migrated.ui_preferences.floating_auto_download);
+        assert!(migrated.ui_preferences.download_complete_sound);
+        assert!(!migrated.ui_preferences.downloader_auto_download);
+        assert!(!migrated.ui_preferences.launch_on_startup);
         let _ = fs::remove_dir_all(&dir);
     }
 }

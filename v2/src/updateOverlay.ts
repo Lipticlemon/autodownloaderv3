@@ -146,6 +146,10 @@ async function triggerAutoInstall() {
   }
 
   try {
+    installMessage = 'Cleaning up old update files to free space...';
+    renderOverlay();
+    await api.cleanupOldUpdateFiles().catch(() => null);
+
     const update = await api.checkAppUpdates();
     if (!update) {
       installState = 'failed';
@@ -156,7 +160,7 @@ async function triggerAutoInstall() {
     }
     installProgress = 55;
     installState = 'installing';
-    installMessage = `Installing Clip Downloader v${update.version}. The app will restart automatically.`;
+    installMessage = `Installing Clip Downloader v${update.version} and clearing old files. The app will restart automatically.`;
     renderOverlay();
     await update.downloadAndInstall();
     installProgress = 100;

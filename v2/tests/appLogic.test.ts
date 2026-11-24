@@ -15,6 +15,7 @@ import {
   validateSlotName,
 } from '../src/appLogic';
 import { webRuntime } from '../src/webRuntime';
+import { parseClockInput } from '../src/mediaPlayer';
 
 test('compareSemver and evaluateMandatoryUpdate enforce strict outdated-version lockouts', () => {
   assert.equal(compareSemver('2.0.1', '2.0.2'), -1);
@@ -179,10 +180,22 @@ test('normalizeUiPreferences preserves valid booleans and fills missing defaults
   assert.equal(prefs.confirmBeforeDelete, true);
   assert.equal(prefs.showFloatingGuide, true);
   assert.equal(prefs.floatingAutoDownload, true);
+  assert.equal(prefs.downloaderAutoDownload, false);
+  assert.equal(prefs.downloadCompleteSound, true);
+  assert.equal(prefs.launchOnStartup, false);
 
-  const customFloat = normalizeUiPreferences({ showFloatingGuide: false, floatingAutoDownload: false });
+  const customFloat = normalizeUiPreferences({
+    showFloatingGuide: false,
+    floatingAutoDownload: false,
+    downloaderAutoDownload: true,
+    downloadCompleteSound: false,
+    launchOnStartup: true,
+  });
   assert.equal(customFloat.showFloatingGuide, false);
   assert.equal(customFloat.floatingAutoDownload, false);
+  assert.equal(customFloat.downloaderAutoDownload, true);
+  assert.equal(customFloat.downloadCompleteSound, false);
+  assert.equal(customFloat.launchOnStartup, true);
 });
 
 test('extractFirstDownloadableUrl extracts clean video links from pasted share text and rejects unsafe inputs', () => {
@@ -231,4 +244,40 @@ test('webRuntime blocks startDownload with SECURITY_LOCKOUT when mandatory updat
   } finally {
     webRuntime.setPreviewUpdateLockout(null);
   }
+});
+
+test('parseClockInput parses seconds, MM:SS.s, and H:MM:SS.s and rejects malformed strings', () => {
+  assert.equal(parseClockInput('12.5'), 12.5);
+  assert.equal(parseClockInput('01:30.5'), 90.5);
+  assert.equal(parseClockInput('1:02:05'), 3725);
+  assert.equal(parseClockInput('00:65'), null);
+  assert.equal(parseClockInput('abc'), null);
+  assert.equal(parseClockInput(''), null);
+});
+
+test('webRuntime supports instant in-place clip trimming, save-as-copy, auto-startup, and old-file cleanup', async () => {
+  const initialLib = await webRuntime.loadLibrary();
+  assert.ok(initialLib.length >= 1);
+  const target = initialLib[0];
+
+  const copy = await webRuntime.trimLibraryVideo(target.id, 5, 25, false);
+  assert.notEqual(copy.id, target.id);
+  assert.equal(copy.durationSecs, 20);
+  assert.match(copy.title, /\(Trimmed\)/);
+  assert.ok(copy.trimLabel?.includes('00:05'));
+
+  const replaced = await webRuntime.trimLibraryVideo(copy.id, 2, 12, true);
+  assert.equal(replaced.id, copy.id);
+  assert.equal(replaced.durationSecs, 10);
+
+  await webRuntime.deleteLibraryVideo(copy.id);
+
+  assert.equal(await webRuntime.setAutoStartup(true), true);
+  assert.equal(await webRuntime.getAutoStartup(), true);
+  assert.equal(await webRuntime.setAutoStartup(false), false);
+  assert.equal(await webRuntime.getAutoStartup(), false);
+
+  const cleanup = await webRuntime.cleanupOldUpdateFiles();
+  assert.ok(cleanup.filesRemoved >= 0);
+  assert.ok(cleanup.bytesFreed >= 0);
 });

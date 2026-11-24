@@ -41,14 +41,14 @@ test('normalizeFileName strips trailing dots/spaces and rejects reserved or ille
   assert.throws(() => normalizeFileName('a'.repeat(121)), /120 characters or fewer/);
 });
 
-test('sanitizeEngineText removes yt-dlp URLs, exe names, and brand strings', () => {
+test('sanitizeEngineText removes upstream URLs, exe names, and brand strings', () => {
   const cleaned = sanitizeEngineText(
     'ERROR: yt-dlp.exe failed at https://github.com/yt-dlp/yt-dlp/releases using yt-dlp'
   );
   assert.equal(cleaned.toLowerCase().includes('yt-dlp'), false);
-  assert.equal(cleaned.includes('clip-engine.exe'), true);
+  assert.equal(cleaned.toLowerCase().includes('clip-engine'), false);
+  assert.equal(cleaned.includes('media core'), true);
   assert.equal(cleaned.includes('the update server'), true);
-  assert.equal(cleaned.includes('download engine'), true);
 });
 
 test('normalizeSettings enforces 5 folder slots, valid theme, and default folder', () => {

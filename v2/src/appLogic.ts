@@ -11,6 +11,9 @@ export interface UiPreferences {
   compactLayout: boolean;
   showFloatingGuide: boolean;
   floatingAutoDownload: boolean;
+  downloaderAutoDownload: boolean;
+  downloadCompleteSound: boolean;
+  launchOnStartup: boolean;
 }
 
 export interface LibraryVideo {
@@ -71,6 +74,9 @@ export function defaultUiPreferences(): UiPreferences {
     compactLayout: false,
     showFloatingGuide: true,
     floatingAutoDownload: true,
+    downloaderAutoDownload: false,
+    downloadCompleteSound: true,
+    launchOnStartup: false,
   };
 }
 
@@ -92,6 +98,9 @@ export function normalizeUiPreferences(
     compactLayout: typeof input.compactLayout === 'boolean' ? input.compactLayout : base.compactLayout,
     showFloatingGuide: typeof input.showFloatingGuide === 'boolean' ? input.showFloatingGuide : base.showFloatingGuide,
     floatingAutoDownload: typeof input.floatingAutoDownload === 'boolean' ? input.floatingAutoDownload : base.floatingAutoDownload,
+    downloaderAutoDownload: typeof input.downloaderAutoDownload === 'boolean' ? input.downloaderAutoDownload : base.downloaderAutoDownload,
+    downloadCompleteSound: typeof input.downloadCompleteSound === 'boolean' ? input.downloadCompleteSound : base.downloadCompleteSound,
+    launchOnStartup: typeof input.launchOnStartup === 'boolean' ? input.launchOnStartup : base.launchOnStartup,
   };
 }
 

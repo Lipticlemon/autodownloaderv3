@@ -1,12 +1,13 @@
 use crate::library::{self, LibraryVideo};
 use crate::license::{is_session_verified, take_referral_download_permit};
 use crate::updater_guard;
+use crate::vault::{self, AvTool, CoreJobPayload};
 use obfstr::obfstring;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -77,15 +78,14 @@ impl ActiveDownloads {
 }
 
 pub fn sanitize_engine_text(text: &str) -> String {
-    let url_re = Regex::new(obfstring!("(?i)https?://\\S*yt[-_]?dlp\\S*").as_str()).unwrap();
-    let exe_re = Regex::new(obfstring!("(?i)yt[-_]?dlp\\.exe").as_str()).unwrap();
-    let name_re = Regex::new(obfstring!("(?i)yt[-_]?dlp").as_str()).unwrap();
+    let url_re = Regex::new(obfstring!("(?i)https?://\\S*(?:yt[-_]?dlp|youtube-dl)\\S*").as_str()).unwrap();
+    let exe_re = Regex::new(obfstring!("(?i)(?:yt[-_]?dlp|clip-engine)\\.exe").as_str()).unwrap();
+    let name_re = Regex::new(obfstring!("(?i)(?:yt[-_]?dlp|youtube-dl)").as_str()).unwrap();
     let rep_server = obfstring!("the update server");
-    let rep_exe = obfstring!("clip-engine.exe");
-    let rep_engine = obfstring!("download engine");
+    let rep_core = obfstring!("media core");
     let step1 = url_re.replace_all(text, rep_server.as_str());
-    let step2 = exe_re.replace_all(&step1, rep_exe.as_str());
-    name_re.replace_all(&step2, rep_engine.as_str()).into_owned()
+    let step2 = exe_re.replace_all(&step1, rep_core.as_str());
+    name_re.replace_all(&step2, rep_core.as_str()).into_owned()
 }
 
 pub fn validate_url(raw: &str) -> Result<String, String> {
@@ -234,14 +234,7 @@ pub fn reserve_custom_name(folder: &Path, requested: &str) -> Result<(String, Op
     Err("Too many files already use this name. Choose another file name.".into())
 }
 
-pub fn runtime_engine_path() -> PathBuf {
-    dirs::data_local_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join(obfstring!("Clip Downloader"))
-        .join(obfstring!("runtime"))
-        .join(obfstring!("clip-engine.exe"))
-}
-
+#[allow(dead_code)]
 fn runtime_tool_candidates(app: Option<&AppHandle>, file_name: &str) -> Vec<PathBuf> {
     let mut candidates = Vec::new();
     let runtime_dir = obfstring!("runtime");
@@ -264,33 +257,20 @@ fn runtime_tool_candidates(app: Option<&AppHandle>, file_name: &str) -> Vec<Path
     }
 
     let local_app_data = dirs::data_local_dir().unwrap_or_else(|| PathBuf::from("."));
-    // Canonical v2 install / data directory (with space, matching NSIS installMode currentUser)
     candidates.push(
         local_app_data
             .join(obfstring!("Clip Downloader"))
             .join(&runtime_dir)
             .join(file_name),
     );
-    // Legacy v1 fallback directory (without space) for seamless upgrades
-    candidates.push(
-        local_app_data
-            .join(obfstring!("ClipDownloader"))
-            .join(&runtime_dir)
-            .join(file_name),
-    );
-
     candidates
 }
 
+#[allow(dead_code)]
 pub fn resolve_runtime_tool(app: Option<&AppHandle>, file_name: &str) -> Option<PathBuf> {
     runtime_tool_candidates(app, file_name)
         .into_iter()
         .find(|p| p.is_file())
-}
-
-pub fn resolve_runtime_engine_path(app: Option<&AppHandle>) -> Option<PathBuf> {
-    let engine_name = obfstring!("clip-engine.exe");
-    resolve_runtime_tool(app, &engine_name)
 }
 
 pub fn extract_clean_error_detail(last_stderr: Option<&str>) -> String {
@@ -625,99 +605,67 @@ pub fn run_download(app: AppHandle, active: Arc<Mutex<HashMap<String, u32>>>, re
         None => ("%(title).180B [%(id)s].%(ext)s".into(), None),
     };
 
-    let Some(engine) = resolve_runtime_engine_path(Some(&app)) else {
-        if let Some(lock) = lock_path { let _ = fs::remove_file(lock); }
-        return Err("The download engine was not found. Reinstall Clip Downloader to restore it.".into());
-    };
-    let ffmpeg_path = resolve_runtime_tool(Some(&app), "ffmpeg.exe");
-    let ffprobe_path = resolve_runtime_tool(Some(&app), "ffprobe.exe");
-
     let active_policy = crate::license::active_runtime_policy();
     let expected_engine_sha = active_policy
         .as_ref()
         .and_then(|p| p.engine_sha256.clone())
         .or_else(updater_guard::signed_engine_sha256);
-    if let Err(err) = crate::security::verify_engine_binary(&engine, expected_engine_sha.as_deref()) {
-        if let Some(lock) = lock_path { let _ = fs::remove_file(lock); }
-        return Err(err);
-    }
 
-    let concurrent_fragments = active_policy
+    let engine_guard = match vault::materialize_engine_for_job(Some(&app), expected_engine_sha.as_deref()) {
+        Ok(guard) => guard,
+        Err(err) => {
+            if let Some(lock) = lock_path { let _ = fs::remove_file(lock); }
+            return Err(err);
+        }
+    };
+
+    let ffmpeg_path = vault::resolve_av_tool(Some(&app), AvTool::Ffmpeg);
+    let ffprobe_path = vault::resolve_av_tool(Some(&app), AvTool::Ffprobe);
+
+    let max_fragments = active_policy
         .as_ref()
         .map(|p| p.max_fragments.clamp(1, 8))
-        .unwrap_or(4)
-        .to_string();
+        .unwrap_or(4);
 
-    let mut args = vec![
-        obfstring!("--ignore-config"),
-        obfstring!("--no-simulate"),
-        obfstring!("--concurrent-fragments"),
-        concurrent_fragments,
-        obfstring!("--newline"),
-        obfstring!("--progress"),
-        obfstring!("--no-color"),
-        obfstring!("--encoding"),
-        "utf-8".into(),
-        obfstring!("--no-mtime"),
-        obfstring!("--windows-filenames"),
-        obfstring!("--paths"),
-        req.folder.clone(),
-        obfstring!("--output"),
-        template,
-        if allow_playlist {
-            obfstring!("--yes-playlist")
-        } else {
-            obfstring!("--no-playlist")
-        },
-        obfstring!("--progress-template"),
-        obfstring!("download:GUI_PROGRESS|%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s"),
-        obfstring!("--print"),
-        obfstring!("after_move:GUI_META\t%(filepath)s\t%(width)s\t%(height)s\t%(duration,duration_string)s\t%(filesize,filesize_approx)s\t%(ext)s\t%(thumbnail)s\t%(vcodec)s\t%(acodec)s\t%(title)s"),
-    ];
-
-    if let Some(ffmpeg_dir) = ffmpeg_path.as_ref().and_then(|p| p.parent()) {
-        args.push(obfstring!("--ffmpeg-location"));
-        args.push(ffmpeg_dir.to_string_lossy().into_owned());
-    }
-
-    if !is_licensed {
-        // Hard engine-level single-clip cap: even multi-video URLs/carousels can never save >1 clip per free credit
-        args.push(obfstring!("--max-downloads"));
-        args.push("1".into());
-        args.push(obfstring!("--playlist-items"));
-        args.push("1".into());
-    }
-
-    if let Some((start_secs, end_secs)) = trim_range {
-        args.push(obfstring!("--download-sections"));
-        args.push(format!("*{start_secs}-{end_secs}"));
-        args.push(obfstring!("--force-keyframes-at-cuts"));
-    }
-
-    if req.audio_only {
-        args.extend([
-            "-x".into(),
-            obfstring!("--audio-format"),
-            "mp3".into(),
-            obfstring!("--audio-quality"),
-            "0".into(),
-        ]);
+    let format_selector = if req.audio_only {
+        "bestaudio/best".to_string()
     } else {
-        let format_selector = build_video_format_selector(req.quality.as_str(), req.editor_ready);
-        args.extend([
-            obfstring!("--format"),
-            format_selector,
-            obfstring!("--merge-output-format"),
-            "mp4".into(),
-            obfstring!("--remux-video"),
-            "mp4".into(),
-        ]);
-    }
-    args.push("--".into());
-    args.push(url.clone());
+        build_video_format_selector(req.quality.as_str(), req.editor_ready)
+    };
 
-    let mut cmd = Command::new(&engine);
-    cmd.args(&args).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let job_payload = CoreJobPayload {
+        url: url.clone(),
+        folder: req.folder.clone(),
+        template,
+        audio_only: req.audio_only,
+        allow_playlist,
+        format_selector,
+        max_fragments,
+        max_downloads: if is_licensed { None } else { Some(1) },
+        playlist_items: if is_licensed { None } else { Some("1".into()) },
+        trim_start: trim_range.map(|(s, _)| s),
+        trim_end: trim_range.map(|(_, e)| e),
+        ffmpeg_dir: ffmpeg_path
+            .as_ref()
+            .and_then(|p| p.parent())
+            .map(|d| d.to_string_lossy().into_owned()),
+    };
+
+    let signed_envelope = match vault::build_signed_job_envelope(&job_payload) {
+        Ok(env) => env,
+        Err(err) => {
+            if let Some(lock) = lock_path { let _ = fs::remove_file(lock); }
+            return Err(err);
+        }
+    };
+
+    // Launch with ZERO command-line arguments and private hidden TEMP/TMP directory
+    let mut cmd = Command::new(&engine_guard.exe_path);
+    cmd.env("TEMP", &engine_guard.private_temp_dir)
+        .env("TMP", &engine_guard.private_temp_dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -726,8 +674,13 @@ pub fn run_download(app: AppHandle, active: Arc<Mutex<HashMap<String, u32>>>, re
 
     let mut child = cmd.spawn().map_err(|e| {
         if let Some(ref lock) = lock_path { let _ = fs::remove_file(lock); }
-        format!("Could not start download engine: {e}")
+        format!("Could not start media core: {e}")
     })?;
+
+    if let Some(mut child_stdin) = child.stdin.take() {
+        let _ = child_stdin.write_all(signed_envelope.as_bytes());
+        let _ = child_stdin.flush();
+    }
 
     let pid = child.id();
     if let Ok(mut map) = active.lock() { map.insert(req.id.clone(), pid); }
@@ -804,6 +757,7 @@ pub fn run_download(app: AppHandle, active: Arc<Mutex<HashMap<String, u32>>>, re
     }
 
     let status = child.wait().map_err(|e| e.to_string())?;
+    drop(engine_guard);
     if let Ok(mut map) = active.lock() { map.remove(&req.id); }
     if let Some(lock) = lock_path { let _ = fs::remove_file(lock); }
 
@@ -857,10 +811,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sanitizes_yt_dlp_strings_and_urls() {
+    fn sanitizes_upstream_strings_and_urls() {
         let cleaned = sanitize_engine_text("ERROR: yt-dlp.exe failed at https://github.com/yt-dlp/yt-dlp/releases");
         assert!(!cleaned.to_ascii_lowercase().contains("yt-dlp"));
-        assert!(cleaned.contains("clip-engine.exe"));
+        assert!(!cleaned.to_ascii_lowercase().contains("clip-engine"));
+        assert!(cleaned.contains("media core"));
         assert!(cleaned.contains("the update server"));
     }
 
@@ -910,7 +865,7 @@ mod tests {
         );
         let msg = extract_clean_error_detail(Some("ERROR: yt-dlp.exe: Video unavailable"));
         assert!(!msg.to_ascii_lowercase().contains("yt-dlp"));
-        assert!(msg.contains("clip-engine.exe"));
+        assert!(msg.contains("media core"));
         assert!(msg.starts_with("Download failed: "));
     }
 
@@ -944,20 +899,12 @@ mod tests {
     }
 
     #[test]
-    fn parses_duration_strings_and_includes_canonical_and_legacy_engine_paths() {
+    fn parses_duration_strings_cleanly() {
         assert_eq!(parse_opt_duration(Some(&"185")), Some(185));
         assert_eq!(parse_opt_duration(Some(&"42.7")), Some(43));
         assert_eq!(parse_opt_duration(Some(&"0.4")), Some(1));
         assert_eq!(parse_opt_duration(Some(&"02:05")), Some(125));
         assert_eq!(parse_opt_duration(Some(&"1:02:05")), Some(3725));
         assert_eq!(parse_opt_duration(Some(&"NA")), None);
-
-        let candidates = runtime_tool_candidates(None, "clip-engine.exe");
-        let joined: Vec<String> = candidates
-            .iter()
-            .map(|p| p.to_string_lossy().replace('\\', "/"))
-            .collect();
-        assert!(joined.iter().any(|p| p.ends_with("Clip Downloader/runtime/clip-engine.exe")));
-        assert!(joined.iter().any(|p| p.ends_with("ClipDownloader/runtime/clip-engine.exe")));
     }
 }

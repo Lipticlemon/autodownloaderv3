@@ -20,7 +20,7 @@ on:
         default: true
         type: boolean
       engine_sha256:
-        description: 'Optional SHA-256 hex digest of clip-engine.exe to pin in latest.json'
+        description: 'Optional SHA-256 hex digest of encrypted core/media-core.pak to pin in latest.json'
         required: false
         default: ''
         type: string
@@ -36,6 +36,11 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
 
       - name: Setup Rust stable
         uses: dtolnay/rust-toolchain@stable
@@ -93,23 +98,91 @@ jobs:
           npm install
           npm run build
 
-      - name: Run Rust unit tests
-        working-directory: v2/src-tauri
-        run: cargo test
-
-      - name: Configure release anti-tampering flags
+      - name: Configure per-release anti-tampering and vault encryption keys
         shell: pwsh
         env:
           WINDOWS_CERT_BASE64: ${{ secrets.WINDOWS_CERT_BASE64 }}
         run: |
           $salt = [Guid]::NewGuid().ToString('N') + '-' + $env:GITHUB_SHA
+          $vaultBytes = [System.Security.Cryptography.RandomNumberGenerator]::GetBytes(32)
+          $handshakeBytes = [System.Security.Cryptography.RandomNumberGenerator]::GetBytes(32)
+          $vaultKeyHex = ([System.BitConverter]::ToString($vaultBytes) -replace '-', '').ToLowerInvariant()
+          $handshakeKeyHex = ([System.BitConverter]::ToString($handshakeBytes) -replace '-', '').ToLowerInvariant()
+
+          Write-Output "::add-mask::$vaultKeyHex"
+          Write-Output "::add-mask::$handshakeKeyHex"
+
           "CLIP_SEAL_SALT=$salt" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "CLIP_VAULT_KEY_HEX=$vaultKeyHex" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "CLIP_CORE_HANDSHAKE_HEX=$handshakeKeyHex" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
           if (-not [string]::IsNullOrWhiteSpace($env:WINDOWS_CERT_BASE64)) {
             "REQUIRE_AUTHENTICODE=1" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
             Write-Host 'Windows Authenticode certificate configured: enforcing strict WinVerifyTrust self-check.'
           } else {
             "REQUIRE_AUTHENTICODE=0" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           }
+
+      - name: Run Rust unit tests
+        working-directory: v2/src-tauri
+        run: cargo test
+
+      - name: Build encrypted Media Core vault (media-core.pak, av-mux.pak, av-probe.pak)
+        shell: pwsh
+        run: |
+          [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+          $coreOutDir = Join-Path (Get-Location) 'v2/src-tauri/core'
+          $legacyRuntimeDir = Join-Path (Get-Location) 'v2/src-tauri/runtime'
+          if (Test-Path $legacyRuntimeDir) { Remove-Item -Recurse -Force $legacyRuntimeDir }
+          if (Test-Path $coreOutDir) { Remove-Item -Recurse -Force $coreOutDir }
+          New-Item -ItemType Directory -Force -Path $coreOutDir | Out-Null
+
+          $ffmpegZip = Join-Path $env:RUNNER_TEMP 'avtools-win64.zip'
+          $ffmpegExtract = Join-Path $env:RUNNER_TEMP 'avtools-win64'
+          Write-Host 'Downloading clean BtbN FFmpeg + FFprobe Windows binaries...'
+          Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip' -OutFile $ffmpegZip
+          if (Test-Path $ffmpegExtract) { Remove-Item -Recurse -Force $ffmpegExtract }
+          Expand-Archive -Path $ffmpegZip -DestinationPath $ffmpegExtract -Force
+
+          $ffmpegSrc = Get-ChildItem -Path $ffmpegExtract -Recurse -Filter 'ffmpeg.exe' | Select-Object -First 1
+          $ffprobeSrc = Get-ChildItem -Path $ffmpegExtract -Recurse -Filter 'ffprobe.exe' | Select-Object -First 1
+          if (-not $ffmpegSrc -or -not $ffprobeSrc) {
+            throw 'Failed to locate ffmpeg.exe and ffprobe.exe in downloaded archive.'
+          }
+
+          $venvDir = Join-Path $env:RUNNER_TEMP 'cd-vault-venv'
+          if (Test-Path $venvDir) { Remove-Item -Recurse -Force $venvDir }
+          python -m venv $venvDir
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $venvPy = Join-Path $venvDir 'Scripts/python.exe'
+          & $venvPy -m pip install --upgrade pip --quiet
+          & $venvPy -m pip install --quiet 'yt-dlp[default]' pyinstaller cryptography
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $conf = Get-Content 'v2/src-tauri/tauri.conf.json' -Raw | ConvertFrom-Json
+          $iconPath = Join-Path (Get-Location) 'v2/src-tauri/icons/icon.ico'
+          $shaOutPath = Join-Path $env:RUNNER_TEMP 'media-core-sha256.txt'
+
+          & $venvPy 'v2/engine-core/build_vault.py' `
+            --out-dir $coreOutDir `
+            --ffmpeg $ffmpegSrc.FullName `
+            --ffprobe $ffprobeSrc.FullName `
+            --icon $iconPath `
+            --app-version $conf.version `
+            --sha-out $shaOutPath
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $coreSha = (Get-Content -Path $shaOutPath -Raw).Trim().ToLowerInvariant()
+          if ($coreSha -notmatch '^[a-f0-9]{64}$') {
+            throw "Invalid media-core.pak SHA-256 generated: '$coreSha'"
+          }
+          "BUNDLED_ENGINE_SHA256=$coreSha" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+          Remove-Item -Force -ErrorAction SilentlyContinue $ffmpegZip, $shaOutPath
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $ffmpegExtract, $venvDir
+
+          Write-Host "Encrypted Media Core vault ready in $coreOutDir (SHA-256: $coreSha)"
+          Get-ChildItem $coreOutDir | Format-Table Name, Length -AutoSize
 
       - name: Compile Tauri v2 release binary (no bundle)
         working-directory: v2
@@ -133,43 +206,6 @@ jobs:
             Write-Host 'VMPROTECT_CLI_PATH not configured — skipping optional native virtualization.'
           }
 
-      - name: Download bundled runtime engine (clip-engine.exe, ffmpeg.exe, ffprobe.exe)
-        shell: pwsh
-        run: |
-          [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-          $runtimeDir = Join-Path (Get-Location) 'v2/src-tauri/runtime'
-          New-Item -ItemType Directory -Force -Path $runtimeDir | Out-Null
-
-          $engineDest = Join-Path $runtimeDir 'clip-engine.exe'
-          Write-Host 'Downloading official yt-dlp Windows binary as clip-engine.exe...'
-          Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe' -OutFile $engineDest
-          $engineItem = Get-Item $engineDest
-          if ($engineItem.Length -lt 1000000) {
-            throw "Downloaded clip-engine.exe is unexpectedly small ($($engineItem.Length) bytes)."
-          }
-
-          $ffmpegZip = Join-Path $env:RUNNER_TEMP 'ffmpeg-win64.zip'
-          $ffmpegExtract = Join-Path $env:RUNNER_TEMP 'ffmpeg-win64'
-          Write-Host 'Downloading FFmpeg + FFprobe Windows binaries...'
-          Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/yt-dlp/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip' -OutFile $ffmpegZip
-          if (Test-Path $ffmpegExtract) { Remove-Item -Recurse -Force $ffmpegExtract }
-          Expand-Archive -Path $ffmpegZip -DestinationPath $ffmpegExtract -Force
-
-          $ffmpegSrc = Get-ChildItem -Path $ffmpegExtract -Recurse -Filter 'ffmpeg.exe' | Select-Object -First 1
-          $ffprobeSrc = Get-ChildItem -Path $ffmpegExtract -Recurse -Filter 'ffprobe.exe' | Select-Object -First 1
-          if (-not $ffmpegSrc -or -not $ffprobeSrc) {
-            throw 'Failed to locate ffmpeg.exe and ffprobe.exe in downloaded archive.'
-          }
-          Copy-Item -Force $ffmpegSrc.FullName (Join-Path $runtimeDir 'ffmpeg.exe')
-          Copy-Item -Force $ffprobeSrc.FullName (Join-Path $runtimeDir 'ffprobe.exe')
-          Remove-Item -Force -ErrorAction SilentlyContinue $ffmpegZip
-          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $ffmpegExtract
-
-          $engineSha = (Get-FileHash -Path $engineDest -Algorithm SHA256).Hash.ToLowerInvariant()
-          "BUNDLED_ENGINE_SHA256=$engineSha" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          Write-Host "Bundled runtime binaries ready in $runtimeDir (clip-engine.exe SHA-256: $engineSha)"
-          Get-ChildItem $runtimeDir | Format-Table Name, Length -AutoSize
-
       - name: Bundle NSIS installer, Authenticode sign, and generate updater signature
         working-directory: v2
         shell: pwsh
@@ -184,18 +220,18 @@ jobs:
             throw 'Missing GitHub Actions secret: TAURI_SIGNING_PRIVATE_KEY is required when deploy=true.'
           }
 
-          foreach ($bin in @('clip-engine.exe', 'ffmpeg.exe', 'ffprobe.exe')) {
-            if (-not (Test-Path "src-tauri/runtime/$bin")) {
-              throw "Missing src-tauri/runtime/$bin prior to NSIS bundling."
+          foreach ($pak in @('media-core.pak', 'av-mux.pak', 'av-probe.pak')) {
+            if (-not (Test-Path "src-tauri/core/$pak")) {
+              throw "Missing src-tauri/core/$pak prior to NSIS bundling."
             }
           }
 
           $overrideObj = @{
             bundle = @{
               resources = @(
-                'runtime/clip-engine.exe',
-                'runtime/ffmpeg.exe',
-                'runtime/ffprobe.exe'
+                'core/media-core.pak',
+                'core/av-mux.pak',
+                'core/av-probe.pak'
               )
             }
           }

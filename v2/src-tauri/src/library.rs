@@ -5,6 +5,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 static LIBRARY_IO_LOCK: Mutex<()> = Mutex::new(());
 
@@ -332,7 +333,7 @@ pub fn sync_library_with_disk_tracked() -> (LibrarySyncPayload, bool) {
     let mut removed_ids = Vec::new();
     let mut removed_paths = Vec::new();
     let mut changed = false;
-    let ffprobe_bin = crate::engine::resolve_runtime_tool(None, "ffprobe.exe");
+    let mut ffprobe_bin: Option<Option<PathBuf>> = None;
 
     for mut item in existing {
         let p = Path::new(&item.file_path);
@@ -347,7 +348,10 @@ pub fn sync_library_with_disk_tracked() -> (LibrarySyncPayload, bool) {
             let needs_duration = item.duration_secs.map_or(true, |d| d == 0);
             let needs_dims = !item.audio_only && (item.width.is_none() || item.height.is_none());
             if needs_duration || needs_dims {
-                let probed = probe_media_metadata(p, ffprobe_bin.as_deref());
+                let resolved_probe = ffprobe_bin.get_or_insert_with(|| {
+                    crate::vault::resolve_av_tool(None, crate::vault::AvTool::Ffprobe)
+                });
+                let probed = probe_media_metadata(p, resolved_probe.as_deref());
                 if needs_duration {
                     if let Some(secs) = probed.duration_secs {
                         item.duration_secs = Some(secs);
@@ -481,12 +485,31 @@ pub fn ensure_folder_exists(folder: &str) -> Result<String, String> {
     Ok(path.to_string_lossy().into_owned())
 }
 
+#[allow(dead_code)]
+fn format_windows_explorer_path(path: &Path) -> String {
+    let resolved = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let raw = resolved.to_string_lossy();
+    let stripped = if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{unc}")
+    } else if let Some(plain) = raw.strip_prefix(r"\\?\") {
+        plain.to_string()
+    } else {
+        raw.into_owned()
+    };
+    stripped
+        .replace('/', "\\")
+        .chars()
+        .filter(|c| !c.is_control() && *c != '"')
+        .collect()
+}
+
 pub fn open_folder_native(folder: &str) -> Result<(), String> {
     let verified = ensure_folder_exists(folder)?;
     #[cfg(target_os = "windows")]
     {
-        Command::new("explorer")
-            .arg(&verified)
+        let win_path = format_windows_explorer_path(Path::new(&verified));
+        Command::new("explorer.exe")
+            .arg(&win_path)
             .spawn()
             .map_err(|e| format!("Could not open File Explorer: {e}"))?;
         return Ok(());
@@ -510,18 +533,29 @@ pub fn open_folder_native(folder: &str) -> Result<(), String> {
 }
 
 pub fn reveal_in_explorer_native(file_path: &str) -> Result<(), String> {
-    let path = PathBuf::from(file_path.trim());
+    let trimmed = file_path.trim();
+    if trimmed.is_empty() {
+        return Err("File path is empty.".into());
+    }
+    let path = PathBuf::from(trimmed);
     if !path.exists() {
         if let Some(parent) = path.parent() {
-            return open_folder_native(&parent.to_string_lossy());
+            if parent.exists() {
+                return open_folder_native(&parent.to_string_lossy());
+            }
         }
         return Err("File no longer exists on disk.".into());
     }
+    if path.is_dir() {
+        return open_folder_native(&path.to_string_lossy());
+    }
     #[cfg(target_os = "windows")]
     {
-        let select_arg = format!("/select,{}", path.to_string_lossy());
-        Command::new("explorer")
-            .arg(select_arg)
+        use std::os::windows::process::CommandExt;
+        let win_path = format_windows_explorer_path(&path);
+        // explorer.exe requires /select,"C:\path with spaces\file.mp4" without outer quotes around /select,
+        Command::new("explorer.exe")
+            .raw_arg(format!("/select,\"{win_path}\""))
             .spawn()
             .map_err(|e| format!("Could not reveal file in Explorer: {e}"))?;
         return Ok(());
@@ -565,8 +599,9 @@ pub fn open_media_file_native(file_path: &str, settings: &AppSettings) -> Result
 
     #[cfg(target_os = "windows")]
     {
-        Command::new("explorer")
-            .arg(&path)
+        let win_path = format_windows_explorer_path(&path);
+        Command::new("explorer.exe")
+            .arg(&win_path)
             .spawn()
             .map_err(|e| format!("Could not open media file: {e}"))?;
         return Ok(());
@@ -587,6 +622,386 @@ pub fn open_media_file_native(file_path: &str, settings: &AppSettings) -> Result
             .map_err(|e| format!("Could not open media file: {e}"))?;
         return Ok(());
     }
+}
+
+fn format_trim_clock(secs: f64) -> String {
+    let total = secs.max(0.0).floor() as u64;
+    let h = total / 3600;
+    let m = (total % 3600) / 60;
+    let s = total % 60;
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m:02}:{s:02}")
+    }
+}
+
+fn unique_trimmed_output_path(original: &Path) -> PathBuf {
+    let parent = original.parent().unwrap_or_else(|| Path::new("."));
+    let stem = original
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "clip".into());
+    let ext = original
+        .extension()
+        .map(|e| e.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "mp4".into());
+
+    let first = parent.join(format!("{stem} (trimmed).{ext}"));
+    if !first.exists() {
+        return first;
+    }
+    for n in 2..=999u32 {
+        let candidate = parent.join(format!("{stem} (trimmed {n}).{ext}"));
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    parent.join(format!("{stem} (trimmed {}).{ext}", uuid::Uuid::new_v4().simple()))
+}
+
+fn current_iso_utc() -> String {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let days_since_epoch = (secs / 86_400) as i64;
+    let sod = secs % 86_400;
+    let h = sod / 3600;
+    let m = (sod % 3600) / 60;
+    let s = sod % 60;
+    let z = days_since_epoch + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let mo = if mp < 10 { mp + 3 } else { mp - 9 };
+    let yr = if mo <= 2 { y + 1 } else { y };
+    format!("{yr:04}-{mo:02}-{d:02}T{h:02}:{m:02}:{s:02}Z")
+}
+
+fn run_ffmpeg_trim(
+    ffmpeg_bin: &Path,
+    input: &Path,
+    output: &Path,
+    start_secs: f64,
+    duration_secs: f64,
+    audio_only: bool,
+    ext_lower: &str,
+) -> Result<(), String> {
+    let start_arg = format!("{start_secs:.3}");
+    let dur_arg = format!("{duration_secs:.3}");
+
+    let run_cmd = |args: &[String]| -> Result<(), String> {
+        let mut cmd = Command::new(ffmpeg_bin);
+        cmd.args(args);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+        }
+        let out = cmd
+            .output()
+            .map_err(|e| format!("Could not launch FFmpeg to trim clip: {e}"))?;
+        if out.status.success() && output.is_file() && fs::metadata(output).map(|m| m.len() > 0).unwrap_or(false) {
+            Ok(())
+        } else {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            let detail = stderr
+                .lines()
+                .rev()
+                .find(|l| !l.trim().is_empty())
+                .unwrap_or("FFmpeg trim failed.")
+                .trim();
+            Err(detail.chars().take(180).collect())
+        }
+    };
+
+    let input_str = input.to_string_lossy().into_owned();
+    let output_str = output.to_string_lossy().into_owned();
+
+    // Primary pass: frame-accurate fast re-encode with +faststart for instant playback & exact trim boundaries
+    let mut primary_args: Vec<String> = vec![
+        "-y".into(),
+        "-ss".into(),
+        start_arg.clone(),
+        "-i".into(),
+        input_str.clone(),
+        "-t".into(),
+        dur_arg.clone(),
+    ];
+    if audio_only || matches!(ext_lower, "mp3" | "m4a" | "wav" | "opus" | "flac" | "aac") {
+        primary_args.push("-vn".into());
+        if ext_lower == "mp3" {
+            primary_args.extend(["-c:a".into(), "libmp3lame".into(), "-q:a".into(), "2".into()]);
+        } else if matches!(ext_lower, "m4a" | "aac") {
+            primary_args.extend(["-c:a".into(), "aac".into(), "-b:a".into(), "192k".into()]);
+        } else {
+            primary_args.extend(["-c:a".into(), "copy".into()]);
+        }
+    } else if matches!(ext_lower, "mp4" | "m4v" | "mov") {
+        primary_args.extend([
+            "-map".into(),
+            "0:v:0".into(),
+            "-map".into(),
+            "0:a?".into(),
+            "-c:v".into(),
+            "libx264".into(),
+            "-preset".into(),
+            "veryfast".into(),
+            "-crf".into(),
+            "19".into(),
+            "-pix_fmt".into(),
+            "yuv420p".into(),
+            "-c:a".into(),
+            "aac".into(),
+            "-b:a".into(),
+            "192k".into(),
+            "-movflags".into(),
+            "+faststart".into(),
+        ]);
+    } else {
+        primary_args.extend(["-c".into(), "copy".into(), "-avoid_negative_ts".into(), "make_zero".into()]);
+    }
+    primary_args.push(output_str.clone());
+
+    if run_cmd(&primary_args).is_ok() {
+        return Ok(());
+    }
+    let _ = fs::remove_file(output);
+
+    // Fallback pass: fast stream copy in case the container uses an unusual codec
+    let fallback_args: Vec<String> = vec![
+        "-y".into(),
+        "-ss".into(),
+        start_arg,
+        "-i".into(),
+        input_str,
+        "-t".into(),
+        dur_arg,
+        "-c".into(),
+        "copy".into(),
+        "-avoid_negative_ts".into(),
+        "make_zero".into(),
+        output_str,
+    ];
+    run_cmd(&fallback_args)
+}
+
+fn replace_file_with_retry(src: &Path, dest: &Path) -> Result<(), String> {
+    let mut last_err = String::new();
+    for attempt in 0..8u8 {
+        if attempt > 0 {
+            std::thread::sleep(Duration::from_millis(120));
+        }
+        #[cfg(windows)]
+        {
+            if dest.exists() {
+                if let Err(e) = fs::remove_file(dest) {
+                    last_err = e.to_string();
+                    continue;
+                }
+            }
+        }
+        match fs::rename(src, dest) {
+            Ok(()) => return Ok(()),
+            Err(e) => last_err = e.to_string(),
+        }
+    }
+    Err(format!("Could not update clip file on disk (close any external player using it): {last_err}"))
+}
+
+/// Trims a Library video/audio clip via bundled FFmpeg, either replacing it in-place
+/// or saving as a new trimmed clip, and updates `library.json` immediately.
+pub fn trim_library_video_native(
+    target: &str,
+    start_secs: f64,
+    end_secs: f64,
+    replace_original: bool,
+    settings: &AppSettings,
+    ffmpeg_path: Option<&Path>,
+    ffprobe_path: Option<&Path>,
+) -> Result<(LibraryVideo, LibrarySyncPayload), String> {
+    if !start_secs.is_finite() || !end_secs.is_finite() || start_secs < 0.0 || end_secs <= start_secs {
+        return Err("Invalid trim range. End time must be greater than start time.".into());
+    }
+    let trim_duration = end_secs - start_secs;
+    if trim_duration < 0.5 {
+        return Err("Trimmed clip must be at least 0.5 seconds long.".into());
+    }
+
+    let target_trim = target.trim();
+    if target_trim.is_empty() {
+        return Err("No video selected to trim.".into());
+    }
+
+    let idx_path = library_index_path();
+    let original_item = {
+        let _guard = LIBRARY_IO_LOCK
+            .lock()
+            .map_err(|_| "Library lock poisoned.".to_string())?;
+        let existing = load_index_unlocked(&idx_path);
+        let norm_target = normalize_path_key(target_trim);
+        existing
+            .into_iter()
+            .find(|v| v.id == target_trim || normalize_path_key(&v.file_path) == norm_target)
+            .ok_or_else(|| "Selected clip was not found in your library.".to_string())?
+    };
+
+    let input_path = PathBuf::from(&original_item.file_path);
+    if !input_path.is_file() {
+        return Err("This video file no longer exists on disk.".into());
+    }
+    if !is_allowed_media_extension(&input_path) {
+        return Err("Unsupported media format for trimming.".into());
+    }
+
+    let ffmpeg_bin: PathBuf = ffmpeg_path
+        .filter(|p| p.is_file())
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| {
+            #[cfg(windows)]
+            {
+                PathBuf::from("ffmpeg.exe")
+            }
+            #[cfg(not(windows))]
+            {
+                PathBuf::from("ffmpeg")
+            }
+        });
+
+    let ext_lower = input_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_else(|| if original_item.audio_only { "mp3".into() } else { "mp4".into() });
+
+    let parent = input_path.parent().unwrap_or_else(|| Path::new("."));
+    let tmp_output = parent.join(format!(
+        ".clip-trim-{}.{ext_lower}",
+        uuid::Uuid::new_v4().simple()
+    ));
+
+    if let Err(err) = run_ffmpeg_trim(
+        &ffmpeg_bin,
+        &input_path,
+        &tmp_output,
+        start_secs,
+        trim_duration,
+        original_item.audio_only,
+        &ext_lower,
+    ) {
+        let _ = fs::remove_file(&tmp_output);
+        return Err(format!("Could not trim clip: {err}"));
+    }
+
+    let final_path = if replace_original {
+        if let Err(err) = replace_file_with_retry(&tmp_output, &input_path) {
+            let _ = fs::remove_file(&tmp_output);
+            return Err(err);
+        }
+        input_path.clone()
+    } else {
+        let dest = unique_trimmed_output_path(&input_path);
+        if let Err(err) = fs::rename(&tmp_output, &dest) {
+            let _ = fs::remove_file(&tmp_output);
+            return Err(format!("Could not save trimmed clip: {err}"));
+        }
+        dest
+    };
+
+    let probed = probe_media_metadata(&final_path, ffprobe_path);
+    let new_size = fs::metadata(&final_path).map(|m| m.len()).unwrap_or(0);
+    let new_duration = probed
+        .duration_secs
+        .or_else(|| Some((trim_duration.round() as u64).max(1)));
+    let trim_label = format!("{} – {}", format_trim_clock(start_secs), format_trim_clock(end_secs));
+
+    let _guard = LIBRARY_IO_LOCK
+        .lock()
+        .map_err(|_| "Library lock poisoned.".to_string())?;
+    let mut items = load_index_unlocked(&idx_path);
+
+    let updated_video = if replace_original {
+        let mut updated = original_item.clone();
+        updated.duration_secs = new_duration;
+        updated.file_size_bytes = new_size;
+        if probed.width.is_some() {
+            updated.width = probed.width;
+        }
+        if probed.height.is_some() {
+            updated.height = probed.height;
+        }
+        if updated.width.is_some() && updated.height.is_some() && !updated.audio_only {
+            updated.resolution = format_resolution_from_dims(updated.width, updated.height, false);
+        }
+        updated.trim_label = Some(trim_label);
+        if let Some(slot) = items.iter_mut().find(|v| v.id == updated.id) {
+            *slot = updated.clone();
+        } else {
+            items.insert(0, updated.clone());
+        }
+        updated
+    } else {
+        let file_name = final_path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| original_item.file_name.clone());
+        let title = format!("{} (Trimmed)", original_item.title);
+        let width = probed.width.or(original_item.width);
+        let height = probed.height.or(original_item.height);
+        let resolution = if original_item.audio_only {
+            original_item.resolution.clone()
+        } else if width.is_some() && height.is_some() {
+            format_resolution_from_dims(width, height, false)
+        } else {
+            original_item.resolution.clone()
+        };
+        let created = LibraryVideo {
+            id: format!("lib-{}", uuid::Uuid::new_v4()),
+            title,
+            file_name,
+            file_path: final_path.to_string_lossy().into_owned(),
+            folder: if original_item.folder.trim().is_empty() {
+                settings.download_folder.clone()
+            } else {
+                original_item.folder.clone()
+            },
+            slot_index: original_item.slot_index,
+            slot_name: original_item.slot_name.clone(),
+            source_url: original_item.source_url.clone(),
+            platform: original_item.platform.clone(),
+            quality: original_item.quality.clone(),
+            resolution,
+            width,
+            height,
+            duration_secs: new_duration,
+            file_size_bytes: new_size,
+            format: original_item.format.clone(),
+            codec: original_item.codec.clone(),
+            audio_only: original_item.audio_only,
+            editor_ready: original_item.editor_ready,
+            trim_label: Some(trim_label),
+            thumbnail_url: original_item.thumbnail_url.clone(),
+            downloaded_at: current_iso_utc(),
+        };
+        items.insert(0, created.clone());
+        if items.len() > 500 {
+            items.truncate(500);
+        }
+        created
+    };
+
+    save_index_unlocked(&idx_path, &items)?;
+    let payload = LibrarySyncPayload {
+        items,
+        removed_ids: Vec::new(),
+        removed_paths: Vec::new(),
+    };
+    Ok((updated_video, payload))
 }
 
 #[cfg(test)]
@@ -668,5 +1083,20 @@ mod tests {
         assert_eq!(meta.duration_secs, Some(75));
         assert_eq!(meta.width, Some(1920));
         assert_eq!(meta.height, Some(1080));
+    }
+
+    #[test]
+    fn formats_windows_explorer_paths_and_trim_clocks_cleanly() {
+        assert_eq!(
+            format_windows_explorer_path(Path::new(r"\\?\C:\Users\Demo/Downloads/Clip Downloader/clip.mp4")),
+            r"C:\Users\Demo\Downloads\Clip Downloader\clip.mp4"
+        );
+        assert_eq!(
+            format_windows_explorer_path(Path::new(r"\\?\UNC\server\share\Clip Downloader\a.mp4")),
+            r"\\server\share\Clip Downloader\a.mp4"
+        );
+        assert_eq!(format_trim_clock(5.2), "00:05");
+        assert_eq!(format_trim_clock(125.9), "02:05");
+        assert_eq!(format_trim_clock(3665.0), "1:01:05");
     }
 }

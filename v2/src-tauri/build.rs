@@ -39,6 +39,29 @@ fn decode_base64_std(input: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
+fn decode_hex_32(input: &str) -> Option<[u8; 32]> {
+    let cleaned = input.trim();
+    if cleaned.len() != 64 {
+        return None;
+    }
+    let hex_val = |b: u8| -> Option<u8> {
+        match b {
+            b'0'..=b'9' => Some(b - b'0'),
+            b'a'..=b'f' => Some(b - b'a' + 10),
+            b'A'..=b'F' => Some(b - b'A' + 10),
+            _ => None,
+        }
+    };
+    let bytes = cleaned.as_bytes();
+    let mut out = [0u8; 32];
+    for i in 0..32 {
+        let hi = hex_val(bytes[i * 2])?;
+        let lo = hex_val(bytes[i * 2 + 1])?;
+        out[i] = (hi << 4) | lo;
+    }
+    Some(out)
+}
+
 /// Pure-std SHA-256 used only during build-time key sealing (zero extra build-dependencies).
 fn sha256_bytes(data: &[u8]) -> [u8; 32] {
     const K: [u32; 64] = [
@@ -118,72 +141,31 @@ fn format_byte_array(bytes: &[u8]) -> String {
     format!("[{}]", parts.join(", "))
 }
 
-fn main() {
-    println!("cargo:rerun-if-changed=license-pubkey.txt");
-    println!("cargo:rerun-if-env-changed=REQUIRE_AUTHENTICODE");
-    println!("cargo:rerun-if-env-changed=CLIP_SEAL_SALT");
+fn emit_sealed_32_fn(fn_name: &str, domain: &str, salt: &str, raw_secret: &[u8; 32]) -> String {
+    let mask_key = sha256_bytes(format!("{domain}-mask|{salt}").as_bytes());
+    let mask_digest = sha256_bytes(format!("{domain}-dmask|{salt}").as_bytes());
+    let secret_digest = sha256_bytes(raw_secret);
 
-    let require_authenticode = env::var("REQUIRE_AUTHENTICODE")
-        .map(|v| v.trim() == "1" || v.eq_ignore_ascii_case("true"))
-        .unwrap_or(false);
+    let mut c0 = [0u8; 8];
+    let mut c1 = [0u8; 8];
+    let mut c2 = [0u8; 8];
+    let mut c3 = [0u8; 8];
+    for i in 0..8 {
+        c0[i] = raw_secret[i] ^ mask_key[i] ^ 0x5A;
+        c1[i] = raw_secret[8 + i] ^ mask_key[8 + i] ^ 0xA5;
+        c2[i] = raw_secret[16 + i] ^ mask_key[16 + i] ^ 0x3C;
+        c3[i] = raw_secret[24 + i] ^ mask_key[24 + i] ^ 0xC3;
+    }
+    let mut masked_digest = [0u8; 32];
+    for i in 0..32 {
+        masked_digest[i] = secret_digest[i] ^ mask_digest[i];
+    }
 
-    let raw_pubkey_file = fs::read_to_string("license-pubkey.txt").unwrap_or_default();
-    let pubkey_line = raw_pubkey_file
-        .lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty() && !line.starts_with('#'));
-
-    let decoded_key: Option<[u8; 32]> = pubkey_line
-        .and_then(decode_base64_std)
-        .and_then(|bytes| bytes.try_into().ok());
-
-    let out_dir = env::var("OUT_DIR").expect("OUT_DIR not set");
-    let dest_path = Path::new(&out_dir).join("sealed_pubkey.rs");
-
-    let generated = if let Some(raw_pk) = decoded_key {
-        let salt = env::var("CLIP_SEAL_SALT")
-            .unwrap_or_else(|_| format!("clip-seal-v1|{}", env::var("CARGO_PKG_VERSION").unwrap_or_default()));
-        let mask_pk = sha256_bytes(format!("pk-mask|{salt}").as_bytes());
-        let mask_digest = sha256_bytes(format!("digest-mask|{salt}").as_bytes());
-        let pk_digest = sha256_bytes(&raw_pk);
-
-        let mut c0 = [0u8; 8];
-        let mut c1 = [0u8; 8];
-        let mut c2 = [0u8; 8];
-        let mut c3 = [0u8; 8];
-        for i in 0..8 {
-            c0[i] = raw_pk[i] ^ mask_pk[i] ^ 0x5A;
-            c1[i] = raw_pk[8 + i] ^ mask_pk[8 + i] ^ 0xA5;
-            c2[i] = raw_pk[16 + i] ^ mask_pk[16 + i] ^ 0x3C;
-            c3[i] = raw_pk[24 + i] ^ mask_pk[24 + i] ^ 0xC3;
-        }
-        let mut masked_digest = [0u8; 32];
-        for i in 0..32 {
-            masked_digest[i] = pk_digest[i] ^ mask_digest[i];
-        }
-
-        format!(
-            r#"pub const HAS_SEALED_PUBKEY: bool = true;
-pub const REQUIRE_AUTHENTICODE: bool = {require_authenticode};
-
+    format!(
+        r#"
 #[inline(never)]
-fn sealed_mask_bytes() -> [u8; 32] {{
-    {mask_pk}
-}}
-
-#[inline(never)]
-fn sealed_digest_mask() -> [u8; 32] {{
-    {mask_digest}
-}}
-
-#[inline(never)]
-fn sealed_expected_digest() -> [u8; 32] {{
-    {masked_digest}
-}}
-
-#[inline(never)]
-pub fn unseal_ed25519_pubkey_bytes() -> Option<[u8; 32]> {{
-    let m = sealed_mask_bytes();
+pub fn {fn_name}() -> Option<[u8; 32]> {{
+    let m: [u8; 32] = {mask_key};
     let p0: [u8; 8] = {c0};
     let p1: [u8; 8] = {c1};
     let p2: [u8; 8] = {c2};
@@ -196,8 +178,8 @@ pub fn unseal_ed25519_pubkey_bytes() -> Option<[u8; 32]> {{
         out[24 + i] = std::hint::black_box(p3[i] ^ m[24 + i] ^ 0xC3);
     }}
     let computed = <sha2::Sha256 as sha2::Digest>::digest(&out);
-    let dm = sealed_digest_mask();
-    let ed = sealed_expected_digest();
+    let dm: [u8; 32] = {mask_digest};
+    let ed: [u8; 32] = {masked_digest};
     let mut diff = 0u8;
     for i in 0..32 {{
         diff |= computed[i] ^ (ed[i] ^ dm[i]);
@@ -208,26 +190,70 @@ pub fn unseal_ed25519_pubkey_bytes() -> Option<[u8; 32]> {{
     Some(out)
 }}
 "#,
-            mask_pk = format_byte_array(&mask_pk),
-            mask_digest = format_byte_array(&mask_digest),
-            masked_digest = format_byte_array(&masked_digest),
-            c0 = format_byte_array(&c0),
-            c1 = format_byte_array(&c1),
-            c2 = format_byte_array(&c2),
-            c3 = format_byte_array(&c3),
-        )
-    } else {
-        format!(
-            r#"pub const HAS_SEALED_PUBKEY: bool = false;
-pub const REQUIRE_AUTHENTICODE: bool = {require_authenticode};
+        fn_name = fn_name,
+        mask_key = format_byte_array(&mask_key),
+        mask_digest = format_byte_array(&mask_digest),
+        masked_digest = format_byte_array(&masked_digest),
+        c0 = format_byte_array(&c0),
+        c1 = format_byte_array(&c1),
+        c2 = format_byte_array(&c2),
+        c3 = format_byte_array(&c3),
+    )
+}
 
-#[inline(never)]
-pub fn unseal_ed25519_pubkey_bytes() -> Option<[u8; 32]> {{
-    None
-}}
-"#
-        )
-    };
+fn main() {
+    println!("cargo:rerun-if-changed=license-pubkey.txt");
+    println!("cargo:rerun-if-env-changed=REQUIRE_AUTHENTICODE");
+    println!("cargo:rerun-if-env-changed=CLIP_SEAL_SALT");
+    println!("cargo:rerun-if-env-changed=CLIP_VAULT_KEY_HEX");
+    println!("cargo:rerun-if-env-changed=CLIP_CORE_HANDSHAKE_HEX");
+
+    let require_authenticode = env::var("REQUIRE_AUTHENTICODE")
+        .map(|v| v.trim() == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+
+    let salt = env::var("CLIP_SEAL_SALT")
+        .unwrap_or_else(|_| format!("clip-seal-v1|{}", env::var("CARGO_PKG_VERSION").unwrap_or_default()));
+
+    let raw_pubkey_file = fs::read_to_string("license-pubkey.txt").unwrap_or_default();
+    let pubkey_line = raw_pubkey_file
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty() && !line.starts_with('#'));
+
+    let decoded_key: Option<[u8; 32]> = pubkey_line
+        .and_then(decode_base64_std)
+        .and_then(|bytes| bytes.try_into().ok());
+
+    let vault_key: [u8; 32] = env::var("CLIP_VAULT_KEY_HEX")
+        .ok()
+        .and_then(|v| decode_hex_32(&v))
+        .unwrap_or_else(|| sha256_bytes(b"clip-dev-vault-key-v1"));
+
+    let handshake_key: [u8; 32] = env::var("CLIP_CORE_HANDSHAKE_HEX")
+        .ok()
+        .and_then(|v| decode_hex_32(&v))
+        .unwrap_or_else(|| sha256_bytes(b"clip-dev-handshake-key-v1"));
+
+    let out_dir = env::var("OUT_DIR").expect("OUT_DIR not set");
+    let dest_path = Path::new(&out_dir).join("sealed_pubkey.rs");
+
+    let mut generated = format!(
+        "pub const HAS_SEALED_PUBKEY: bool = {has_pk};\npub const REQUIRE_AUTHENTICODE: bool = {require_authenticode};\n",
+        has_pk = decoded_key.is_some(),
+        require_authenticode = require_authenticode,
+    );
+
+    if let Some(raw_pk) = decoded_key {
+        generated.push_str(&emit_sealed_32_fn("unseal_ed25519_pubkey_bytes", "pk", &salt, &raw_pk));
+    } else {
+        generated.push_str(
+            "\n#[inline(never)]\npub fn unseal_ed25519_pubkey_bytes() -> Option<[u8; 32]> {\n    None\n}\n",
+        );
+    }
+
+    generated.push_str(&emit_sealed_32_fn("unseal_vault_key_bytes", "vault", &salt, &vault_key));
+    generated.push_str(&emit_sealed_32_fn("unseal_handshake_key_bytes", "handshake", &salt, &handshake_key));
 
     fs::write(&dest_path, generated).expect("Failed to write sealed_pubkey.rs");
     tauri_build::build();

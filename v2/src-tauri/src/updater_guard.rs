@@ -3,10 +3,19 @@ use ed25519_dalek::{Signature, VerifyingKey};
 use obfstr::obfstring;
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::Mutex;
 
 pub const CURRENT_APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateCleanupReport {
+    pub files_removed: u32,
+    pub bytes_freed: u64,
+}
 
 static UPDATE_LOCKOUT_ACTIVE: AtomicBool = AtomicBool::new(false);
 static LOCKOUT_INFO: Mutex<Option<MandatoryUpdateInfo>> = Mutex::new(None);
@@ -262,6 +271,191 @@ pub async fn check_mandatory_update() -> Result<MandatoryUpdateInfo, String> {
     Ok(info)
 }
 
+fn dir_size_bytes(path: &Path) -> u64 {
+    if path.is_file() {
+        return fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    }
+    let mut total = 0u64;
+    if let Ok(entries) = fs::read_dir(path) {
+        for entry in entries.flatten() {
+            total = total.saturating_add(dir_size_bytes(&entry.path()));
+        }
+    }
+    total
+}
+
+fn remove_path_tracked(path: &Path, report: &mut UpdateCleanupReport) {
+    if !path.exists() {
+        return;
+    }
+    let size = dir_size_bytes(path);
+    let ok = if path.is_dir() {
+        fs::remove_dir_all(path).is_ok()
+    } else {
+        fs::remove_file(path).is_ok()
+    };
+    if ok {
+        report.files_removed = report.files_removed.saturating_add(1);
+        report.bytes_freed = report.bytes_freed.saturating_add(size);
+    }
+}
+
+fn is_stale_updater_temp_entry(name_lower: &str) -> bool {
+    let is_clip_pkg = (name_lower.contains("clip-downloader") || name_lower.contains("clip downloader"))
+        && (name_lower.ends_with(".exe")
+            || name_lower.ends_with(".sig")
+            || name_lower.ends_with(".zip")
+            || name_lower.ends_with(".tmp")
+            || name_lower.ends_with(".old")
+            || name_lower.contains("setup")
+            || name_lower.contains("update"));
+    let is_tauri_updater = name_lower.starts_with("tauri-updater")
+        || name_lower.starts_with("updater-")
+        || name_lower.ends_with(".nsis.zip")
+        || name_lower.ends_with(".msi.zip");
+    is_clip_pkg || is_tauri_updater
+}
+
+fn is_stale_app_data_file(name_lower: &str) -> bool {
+    if matches!(
+        name_lower,
+        "settings.json" | "library.json" | "license.dat" | "pending-downloads.json" | "installed-version.txt"
+    ) {
+        return false;
+    }
+    name_lower.ends_with(".tmp")
+        || name_lower.ends_with(".old")
+        || name_lower.ends_with(".bak")
+        || name_lower.ends_with(".clip-reserve")
+        || name_lower.ends_with(".sig")
+        || name_lower.ends_with(".nsis.zip")
+        || (name_lower.ends_with(".exe") && (name_lower.contains("setup") || name_lower.contains("update")))
+}
+
+fn cleanup_old_update_files_in(
+    app_data_dir: &Path,
+    legacy_data_dir: Option<&Path>,
+    temp_dir: &Path,
+    exe_dir: Option<&Path>,
+    has_encrypted_vault: bool,
+) -> UpdateCleanupReport {
+    let mut report = UpdateCleanupReport::default();
+
+    // 1. Clean stale temp/backup/installer artifacts inside app data directory
+    if let Ok(entries) = fs::read_dir(app_data_dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
+                let lower = name.to_ascii_lowercase();
+                if p.is_file() && is_stale_app_data_file(&lower) {
+                    remove_path_tracked(&p, &mut report);
+                } else if p.is_dir()
+                    && (lower == "updates"
+                        || lower == "update-cache"
+                        || lower == "old-runtime"
+                        || (has_encrypted_vault && lower == "runtime"))
+                {
+                    remove_path_tracked(&p, &mut report);
+                }
+            }
+        }
+    }
+
+    // 2. Clean stale update packages & updater folders in OS temp directory
+    if let Ok(entries) = fs::read_dir(temp_dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
+                let lower = name.to_ascii_lowercase();
+                if is_stale_updater_temp_entry(&lower) {
+                    remove_path_tracked(&p, &mut report);
+                }
+            }
+        }
+    }
+
+    // 3. Clean stale .old / .bak / previous installer packages & legacy unencrypted runtime next to exe
+    if let Some(dir) = exe_dir {
+        if has_encrypted_vault {
+            let old_runtime = dir.join("runtime");
+            if old_runtime.is_dir() {
+                remove_path_tracked(&old_runtime, &mut report);
+            }
+        }
+        if let Ok(entries) = fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if !p.is_file() {
+                    continue;
+                }
+                if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
+                    let lower = name.to_ascii_lowercase();
+                    if lower.ends_with(".old")
+                        || lower.ends_with(".bak")
+                        || lower.ends_with(".tmp")
+                        || lower.ends_with(".sig")
+                        || (lower.ends_with(".exe") && lower.contains("setup"))
+                    {
+                        remove_path_tracked(&p, &mut report);
+                    }
+                }
+            }
+        }
+    }
+
+    // 4. Clean duplicated legacy v1 runtime binaries once the encrypted core vault is present
+    if let Some(legacy) = legacy_data_dir {
+        if legacy != app_data_dir && legacy.is_dir() {
+            if has_encrypted_vault {
+                let legacy_runtime = legacy.join("runtime");
+                if legacy_runtime.is_dir() {
+                    remove_path_tracked(&legacy_runtime, &mut report);
+                }
+            }
+            if let Ok(entries) = fs::read_dir(legacy) {
+                for entry in entries.flatten() {
+                    let p = entry.path();
+                    if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
+                        let lower = name.to_ascii_lowercase();
+                        if p.is_file() && is_stale_app_data_file(&lower) {
+                            remove_path_tracked(&p, &mut report);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Record current installed version so post-update upgrades are tracked
+    let ver_marker = app_data_dir.join("installed-version.txt");
+    let _ = fs::create_dir_all(app_data_dir);
+    let _ = fs::write(&ver_marker, CURRENT_APP_VERSION);
+
+    report
+}
+
+/// Removes stale update packages, temporary installer caches, `.old`/`.bak` files,
+/// and old unencrypted runtime binaries to reclaim disk space whenever an update arrives.
+pub fn cleanup_old_update_files() -> UpdateCleanupReport {
+    let local_app_data = dirs::data_local_dir().unwrap_or_else(|| PathBuf::from("."));
+    let app_data_dir = local_app_data.join("Clip Downloader");
+    let legacy_data_dir = local_app_data.join("ClipDownloader");
+    let temp_dir = std::env::temp_dir();
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()));
+
+    let has_encrypted_vault = crate::vault::has_encrypted_core_vault();
+
+    cleanup_old_update_files_in(
+        &app_data_dir,
+        Some(&legacy_data_dir),
+        &temp_dir,
+        exe_dir.as_deref(),
+        has_encrypted_vault,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -307,5 +501,59 @@ mod tests {
         assert!(verify_manifest_signature(&pubkey_b64, ver, "https://evil.example/a.exe", &eng, pub_date, &sig_b64).is_err());
         // Swapped engine hash fails
         assert!(verify_manifest_signature(&pubkey_b64, ver, url, &"b".repeat(64), pub_date, &sig_b64).is_err());
+    }
+
+    #[test]
+    fn cleanup_removes_old_update_artifacts_and_preserves_user_data() {
+        let root = std::env::temp_dir().join(format!("clip-cleanup-{}", uuid::Uuid::new_v4().simple()));
+        let app_dir = root.join("Clip Downloader");
+        let legacy_dir = root.join("ClipDownloader");
+        let temp_dir = root.join("Temp");
+        let exe_dir = root.join("Install");
+        fs::create_dir_all(legacy_dir.join("runtime")).unwrap();
+        fs::create_dir_all(&app_dir).unwrap();
+        fs::create_dir_all(&temp_dir).unwrap();
+        fs::create_dir_all(&exe_dir).unwrap();
+
+        // Files that MUST be kept
+        fs::write(app_dir.join("settings.json"), b"{}").unwrap();
+        fs::write(app_dir.join("library.json"), b"[]").unwrap();
+        fs::write(app_dir.join("license.dat"), b"secret").unwrap();
+        fs::write(temp_dir.join("unrelated-user-file.txt"), b"keep").unwrap();
+
+        // Stale update files & legacy unencrypted runtime that MUST be deleted
+        fs::create_dir_all(app_dir.join("runtime")).unwrap();
+        fs::write(app_dir.join("runtime").join("clip-engine.exe"), vec![0u8; 4096]).unwrap();
+        fs::write(app_dir.join("settings.json.abc.tmp"), b"stale-tmp").unwrap();
+        fs::write(app_dir.join("Clip-Downloader_2.0.0_x64-setup.exe"), vec![0u8; 2048]).unwrap();
+        fs::write(temp_dir.join("Clip-Downloader_2.0.9_x64-setup.exe"), vec![0u8; 4096]).unwrap();
+        fs::write(exe_dir.join("clip-downloader.exe.old"), vec![0u8; 1024]).unwrap();
+        fs::write(legacy_dir.join("runtime").join("clip-engine.exe"), vec![0u8; 8192]).unwrap();
+
+        let report = cleanup_old_update_files_in(
+            &app_dir,
+            Some(&legacy_dir),
+            &temp_dir,
+            Some(&exe_dir),
+            true,
+        );
+        assert!(report.files_removed >= 6);
+        assert!(report.bytes_freed >= 19_000);
+
+        // User data preserved
+        assert!(app_dir.join("settings.json").is_file());
+        assert!(app_dir.join("library.json").is_file());
+        assert!(app_dir.join("license.dat").is_file());
+        assert!(temp_dir.join("unrelated-user-file.txt").is_file());
+
+        // Old files and unencrypted runtime removed
+        assert!(!app_dir.join("runtime").exists());
+        assert!(!app_dir.join("settings.json.abc.tmp").exists());
+        assert!(!app_dir.join("Clip-Downloader_2.0.0_x64-setup.exe").exists());
+        assert!(!temp_dir.join("Clip-Downloader_2.0.9_x64-setup.exe").exists());
+        assert!(!exe_dir.join("clip-downloader.exe.old").exists());
+        assert!(!legacy_dir.join("runtime").exists());
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

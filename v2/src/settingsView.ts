@@ -61,6 +61,16 @@ const VISIBILITY_TOGGLES: ToggleSpec[] = [
 
 const BEHAVIOR_TOGGLES: ToggleSpec[] = [
   {
+    key: 'launchOnStartup',
+    label: 'Start automatically with Windows',
+    description: 'Launch Clip Downloader automatically whenever you sign into Windows so it is always ready.',
+  },
+  {
+    key: 'downloaderAutoDownload',
+    label: 'Auto-download on paste (Downloader)',
+    description: 'Start downloading immediately when you paste a video link into the main Downloader box.',
+  },
+  {
     key: 'floatingAutoDownload',
     label: 'Auto-download on paste (Floating Window)',
     description: 'Start downloading immediately when you paste or drop a video link into the Floating Window.',
@@ -127,6 +137,24 @@ export function renderSettingsView(state: SettingsViewState): string {
           ${BEHAVIOR_TOGGLES.map((t) => renderToggleRow(t, prefs[t.key])).join('')}
           <div class="setting-toggle-row static">
             <div class="setting-toggle-text">
+              <span class="setting-toggle-title">Download completion sound</span>
+              <span class="setting-toggle-desc">Play a subtle notification chime whenever a video finishes downloading.</span>
+            </div>
+            <div class="setting-inline-controls">
+              <button id="testCompletionSoundBtn" class="btn sm" type="button">Test sound</button>
+              <label class="switch-control" aria-label="Toggle download completion sound">
+                <input
+                  id="toggle-downloadCompleteSound"
+                  type="checkbox"
+                  data-ui-pref="downloadCompleteSound"
+                  ${prefs.downloadCompleteSound ? 'checked' : ''}
+                />
+                <span class="switch-track" aria-hidden="true"></span>
+              </label>
+            </div>
+          </div>
+          <div class="setting-toggle-row static">
+            <div class="setting-toggle-text">
               <span class="setting-toggle-title">Color theme</span>
               <span class="setting-toggle-desc">Switch between dark studio and clean light interface.</span>
             </div>
@@ -187,11 +215,12 @@ export function renderSettingsView(state: SettingsViewState): string {
       <section class="surface-panel settings-span-2">
         <div class="section-head">
           <div>
-            <h2>Security &amp; Mandatory Updates</h2>
-            <p class="subtitle">Automatic signed updates are enforced, the app and download engine verify integrity before running, and licensed sessions and free clip credits are cryptographically verified with the server.</p>
+            <h2>Security, Updates &amp; Storage Cleanup</h2>
+            <p class="subtitle">Automatic signed updates are enforced, old update installers and stale runtime files are deleted automatically to save disk space, and the app verifies binary integrity before running.</p>
           </div>
           <div class="update-settings-actions">
             <span class="version-readout mono">Installed v${CURRENT_APP_VERSION}</span>
+            <button id="settingsCleanupOldFilesBtn" class="btn sm" type="button">Clean old files</button>
             <button id="settingsCheckUpdatesBtn" class="btn primary sm" type="button" ${checkingUpdates ? 'disabled' : ''}>
               ${checkingUpdates ? 'Checking...' : 'Check for updates'}
             </button>
