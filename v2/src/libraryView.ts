@@ -29,7 +29,7 @@ function formatDownloadedDate(iso: string): string {
 }
 
 export function renderLibraryView(state: LibraryViewState): string {
-  const { items, settings, filter, confirmDeleteId, deletingId, syncing, lastSyncMessage } = state;
+  const { items, settings, filter, confirmDeleteId, deletingId, lastSyncMessage } = state;
   const showThumbnails = settings.UiPreferences.showThumbnails;
   const compact = settings.UiPreferences.compactLayout;
 
@@ -58,8 +58,8 @@ export function renderLibraryView(state: LibraryViewState): string {
       </div>
       <div class="metric-cell">
         <span class="metric-label">File Explorer sync</span>
-        <strong class="metric-value">${settings.UiPreferences.autoSyncExplorer ? 'Active' : 'Manual'}</strong>
-        <span class="metric-sub">${escapeHtml(lastSyncMessage || 'Matches disk automatically')}</span>
+        <strong class="metric-value">Automatic</strong>
+        <span class="metric-sub">${escapeHtml(lastSyncMessage || 'Synced automatically with File Explorer')}</span>
       </div>
     </div>
   `;
@@ -98,9 +98,6 @@ export function renderLibraryView(state: LibraryViewState): string {
           <option value="longest" ${filter.sortBy === 'longest' ? 'selected' : ''}>Longest duration</option>
           <option value="name" ${filter.sortBy === 'name' ? 'selected' : ''}>Name A–Z</option>
         </select>
-        <button id="syncLibraryNowBtn" class="btn sm" type="button" ${syncing ? 'disabled' : ''}>
-          ${syncing ? 'Syncing...' : 'Sync folder'}
-        </button>
       </div>
     </div>
   `;
@@ -181,23 +178,23 @@ export function renderLibraryView(state: LibraryViewState): string {
             <dl class="video-spec-grid">
               <div class="spec-item">
                 <dt>Quality</dt>
-                <dd>${escapeHtml(item.quality)}${item.editorReady && !item.audioOnly ? ' · H.264' : ''}</dd>
+                <dd title="${escapeHtml(`${item.quality}${item.editorReady && !item.audioOnly ? ' · H.264' : ''}`)}">${escapeHtml(item.quality)}${item.editorReady && !item.audioOnly ? ' · H.264' : ''}</dd>
               </div>
               <div class="spec-item">
                 <dt>Resolution</dt>
-                <dd class="mono">${escapeHtml(item.resolution)}</dd>
+                <dd class="mono" title="${escapeHtml(item.resolution)}">${escapeHtml(item.resolution)}</dd>
               </div>
               <div class="spec-item">
                 <dt>Length</dt>
-                <dd class="mono">${escapeHtml(durationStr)}</dd>
+                <dd class="mono" title="${escapeHtml(durationStr)}">${escapeHtml(durationStr)}</dd>
               </div>
               <div class="spec-item">
                 <dt>File size</dt>
-                <dd class="mono">${escapeHtml(sizeStr)}</dd>
+                <dd class="mono" title="${escapeHtml(sizeStr)}">${escapeHtml(sizeStr)}</dd>
               </div>
               <div class="spec-item">
                 <dt>Format</dt>
-                <dd class="mono">${escapeHtml(item.format)}${item.codec ? ` · ${escapeHtml(item.codec)}` : ''}</dd>
+                <dd class="mono" title="${escapeHtml(`${item.format}${item.codec ? ` · ${item.codec}` : ''}`)}">${escapeHtml(item.format)}${item.codec ? ` · ${escapeHtml(item.codec)}` : ''}</dd>
               </div>
             </dl>
 

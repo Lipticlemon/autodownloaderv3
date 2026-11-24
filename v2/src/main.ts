@@ -561,6 +561,46 @@ async function handleOpenMediaFile(item: LibraryVideo) {
   }
 }
 
+function libraryFingerprint(items: LibraryVideo[]): string {
+  return items
+    .map(
+      (i) =>
+        `${i.id}:${i.durationSecs ?? ''}:${i.fileSizeBytes}:${i.resolution}:${i.width ?? ''}x${i.height ?? ''}`
+    )
+    .join('|');
+}
+
+function syncHistoryMetadataFromLibrary(items: LibraryVideo[]) {
+  if (historyEntries.length === 0 || items.length === 0) return;
+  const byId = new Map<string, LibraryVideo>();
+  const byPath = new Map<string, LibraryVideo>();
+  for (const item of items) {
+    byId.set(item.id, item);
+    if (item.filePath) {
+      byPath.set(normalizeComparePath(item.filePath), item);
+    }
+  }
+  let changed = false;
+  const updated = historyEntries.map((h) => {
+    const matched =
+      (h.libraryId ? byId.get(h.libraryId) : undefined) ??
+      (h.filePath ? byPath.get(normalizeComparePath(h.filePath)) : undefined);
+    if (!matched) return h;
+    const nextDuration = matched.durationSecs ?? h.durationSecs;
+    const nextSize = matched.fileSizeBytes || h.fileSizeBytes;
+    const nextRes = matched.resolution || h.resolution;
+    if (nextDuration !== h.durationSecs || nextSize !== h.fileSizeBytes || nextRes !== h.resolution) {
+      changed = true;
+      return { ...h, durationSecs: nextDuration, fileSizeBytes: nextSize, resolution: nextRes };
+    }
+    return h;
+  });
+  if (changed) {
+    historyEntries = updated;
+    api.saveHistory(historyEntries);
+  }
+}
+
 function applyLibrarySyncPayload(payload: {
   items: LibraryVideo[];
   removedIds: string[];
@@ -583,8 +623,9 @@ function applyLibrarySyncPayload(payload: {
     lastSyncMessage = `Synced · ${count} deleted ${count === 1 ? 'file' : 'files'} removed`;
   } else {
     const t = new Date().toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
-    lastSyncMessage = `Synced at ${t}`;
+    lastSyncMessage = `Synced automatically at ${t}`;
   }
+  syncHistoryMetadataFromLibrary(payload.items);
   captureCurrentInputs();
   renderMain();
 }
@@ -596,9 +637,11 @@ async function syncLibraryFromDisk(silent = false) {
     if (currentView === 'library') renderMain();
   }
   try {
+    const prevFingerprint = libraryFingerprint(libraryItems);
     const result = await api.syncLibrary();
     const hadRemovals = result.removedIds.length > 0 || result.removedPaths.length > 0;
-    const countChanged = result.items.length !== libraryItems.length;
+    const nextFingerprint = libraryFingerprint(result.items);
+    const changed = nextFingerprint !== prevFingerprint;
     libraryItems = result.items;
     if (hadRemovals) {
       applyLibrarySyncPayload(result);
@@ -608,10 +651,12 @@ async function syncLibraryFromDisk(silent = false) {
         );
       }
     } else {
+      syncHistoryMetadataFromLibrary(result.items);
       const t = new Date().toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
-      lastSyncMessage = `Synced at ${t}`;
-      if (!silent || countChanged) {
+      lastSyncMessage = `Synced automatically at ${t}`;
+      if (!silent || changed) {
         if (!silent) showToast('Library is in sync with File Explorer.');
+        captureCurrentInputs();
         renderMain();
       }
     }
@@ -648,13 +693,11 @@ function syncExplorerAutoPoll() {
     clearInterval(explorerSyncTimer);
     explorerSyncTimer = null;
   }
-  if (settings?.UiPreferences?.autoSyncExplorer) {
-    explorerSyncTimer = setInterval(() => {
-      if (!isUpdateLockoutActive() && document.visibilityState !== 'hidden') {
-        void syncLibraryFromDisk(true);
-      }
-    }, 5_000);
-  }
+  explorerSyncTimer = setInterval(() => {
+    if (!isUpdateLockoutActive() && document.visibilityState !== 'hidden') {
+      void syncLibraryFromDisk(true);
+    }
+  }, 2_500);
 }
 
 function syncResetPolling() {
@@ -2173,10 +2216,6 @@ function bindMainHandlers() {
       renderMain();
     });
 
-    document.getElementById('syncLibraryNowBtn')?.addEventListener('click', () => {
-      void syncLibraryFromDisk(false);
-    });
-
     document.getElementById('emptyLibraryGoDownloaderBtn')?.addEventListener('click', () => {
       currentView = 'downloader';
       renderMain();
@@ -2436,12 +2475,12 @@ async function startMain(initialStatus?: LicenseStatus | null, mode: AccessMode 
 
     // Re-sync instantly when user returns from Windows File Explorer
     window.addEventListener('focus', () => {
-      if (settings?.UiPreferences?.autoSyncExplorer && !isUpdateLockoutActive()) {
+      if (!isUpdateLockoutActive()) {
         void syncLibraryFromDisk(true);
       }
     });
     document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible' && settings?.UiPreferences?.autoSyncExplorer && !isUpdateLockoutActive()) {
+      if (document.visibilityState === 'visible' && !isUpdateLockoutActive()) {
         void syncLibraryFromDisk(true);
       }
     });

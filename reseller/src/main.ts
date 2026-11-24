@@ -105,6 +105,8 @@ const state: AppState = {
 
 let toastTimer: number | null = null;
 let globalListenersBound = false;
+let backgroundSyncInFlight = false;
+let lastBackgroundSyncAt = 0;
 
 function resolveMainSiteHref(): string {
   return resolveMainSiteUrl({
@@ -236,6 +238,65 @@ function openDemoPreview(): void {
   render();
 }
 
+function canRunBackgroundSync(): boolean {
+  if (!state.signedIn || !state.data || isDemoMode()) return false;
+  if (document.hidden || backgroundSyncInFlight || state.loading) return false;
+  if (
+    state.createOpen ||
+    state.creating ||
+    state.savingLicenseId ||
+    state.regeneratingLicenseId ||
+    state.confirmRegenerateId ||
+    state.resolvingResetId ||
+    state.expandedLicenseIds.size > 0
+  ) {
+    return false;
+  }
+  const active = document.activeElement as HTMLElement | null;
+  if (
+    active &&
+    (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.tagName === 'SELECT') &&
+    active.id !== 'license-search-input'
+  ) {
+    return false;
+  }
+  return true;
+}
+
+async function syncDashboardInBackground(force = false): Promise<void> {
+  if (!canRunBackgroundSync()) return;
+  if (!force && Date.now() - lastBackgroundSyncAt < 5000) return;
+  backgroundSyncInFlight = true;
+  try {
+    const dashboard = await fetchResellerDashboard();
+    lastBackgroundSyncAt = Date.now();
+    if (!state.signedIn || isDemoMode()) return;
+    const prevSerialized = state.data ? JSON.stringify(state.data) : '';
+    const nextSerialized = JSON.stringify(dashboard);
+    if (prevSerialized === nextSerialized) return;
+    const active = document.activeElement as HTMLInputElement | null;
+    const preserveSearchFocus = active?.id === 'license-search-input';
+    const cursorPos = preserveSearchFocus ? (active.selectionStart ?? active.value.length) : null;
+    state.data = dashboard;
+    render();
+    if (preserveSearchFocus) {
+      const restored = document.getElementById('license-search-input') as HTMLInputElement | null;
+      if (restored) {
+        restored.focus();
+        if (cursorPos !== null) {
+          restored.setSelectionRange(cursorPos, cursorPos);
+        }
+      }
+    }
+  } catch (err) {
+    if (err instanceof SessionExpiredError) {
+      handleSessionReset(err.message);
+    }
+  } finally {
+    backgroundSyncInFlight = false;
+  }
+}
+
 function bindGlobalListenersOnce(): void {
   if (globalListenersBound) return;
   globalListenersBound = true;
@@ -246,6 +307,20 @@ function bindGlobalListenersOnce(): void {
       render();
     }
   });
+
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) {
+      void syncDashboardInBackground(false);
+    }
+  });
+
+  window.addEventListener('focus', () => {
+    void syncDashboardInBackground(false);
+  });
+
+  window.setInterval(() => {
+    void syncDashboardInBackground(false);
+  }, 20_000);
 }
 
 async function attemptRestoreSavedSession(): Promise<void> {

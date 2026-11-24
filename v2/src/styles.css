@@ -945,6 +945,8 @@ button.icon-btn {
   background: var(--surface-2);
   border: 1px solid var(--border);
   align-items: flex-start;
+  overflow: hidden;
+  min-width: 0;
 }
 
 .library-row.compact {
@@ -955,6 +957,7 @@ button.icon-btn {
 .library-row-body {
   flex: 1;
   min-width: 0;
+  max-width: 100%;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -964,10 +967,12 @@ button.icon-btn {
   display: flex;
   justify-content: space-between;
   align-items: flex-start;
-  gap: 12px;
+  gap: 10px 12px;
+  flex-wrap: wrap;
 }
 
 .library-title-group {
+  flex: 1 1 220px;
   min-width: 0;
 }
 
@@ -996,14 +1001,17 @@ button.icon-btn {
   align-items: center;
   gap: 6px;
   flex-shrink: 0;
+  flex-wrap: wrap;
 }
 
 .video-spec-grid {
   display: grid;
-  grid-template-columns: minmax(90px, 0.9fr) minmax(150px, 1.4fr) minmax(64px, 0.65fr) minmax(78px, 0.8fr) minmax(145px, 1.3fr);
-  gap: 8px 14px;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 10px 14px;
   padding-top: 9px;
   border-top: 1px solid var(--border);
+  min-width: 0;
+  width: 100%;
 }
 
 .spec-item {
@@ -1011,6 +1019,7 @@ button.icon-btn {
   flex-direction: column;
   gap: 2px;
   min-width: 0;
+  overflow: hidden;
 }
 
 .spec-item dt {
@@ -1019,12 +1028,15 @@ button.icon-btn {
   text-transform: uppercase;
   letter-spacing: 0.04em;
   color: var(--muted);
+  white-space: nowrap;
 }
 
 .spec-item dd {
   font-size: 12.5px;
   font-weight: 600;
   color: var(--text);
+  min-width: 0;
+  max-width: 100%;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1533,9 +1545,22 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 }
 
 /* ---------- Responsive ---------- */
+@media (max-width: 1240px) {
+  .library-thumb {
+    width: 148px;
+    height: 84px;
+  }
+  .video-spec-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
 @media (max-width: 960px) {
   .app-shell {
     grid-template-columns: 1fr;
+  }
+  .topbar-sub {
+    display: none;
   }
   .sidebar {
     position: static;
@@ -1580,13 +1605,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   }
 }
 
-@media (max-width: 640px) {
-  .topbar {
-    padding: 0 14px;
-  }
-  .workspace-content {
-    padding: 14px;
-  }
+@media (max-width: 720px) {
   .library-row {
     flex-direction: column;
   }
@@ -1596,6 +1615,15 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   }
   .library-row-top {
     flex-direction: column;
+  }
+}
+
+@media (max-width: 640px) {
+  .topbar {
+    padding: 0 14px;
+  }
+  .workspace-content {
+    padding: 14px;
   }
   .queue-item {
     flex-direction: column;

@@ -71,11 +71,6 @@ const BEHAVIOR_TOGGLES: ToggleSpec[] = [
     description: 'Ask for inline confirmation before permanently deleting a downloaded video from disk.',
   },
   {
-    key: 'autoSyncExplorer',
-    label: 'Auto-sync with File Explorer',
-    description: 'Automatically remove videos from Library & History if deleted externally in File Explorer.',
-  },
-  {
     key: 'compactLayout',
     label: 'Compact list density',
     description: 'Use tighter spacing in Library and History lists so more clips fit on screen.',

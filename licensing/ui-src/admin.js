@@ -391,8 +391,9 @@ function renderResellers(){
       confirmBox.append(topRow,detailsBar);
       article.append(confirmBox);
     }
+    const rslClips=currentLicenses.filter(x=>x.reseller_id===rsl.id).reduce((sum,x)=>sum+Math.max(0,Number(x.download_count||0)),0);
     const stats=node('div',undefined,'license-stats');
-    for(const pair of [['Time remaining',rslRemaining],['Points',ptsRemaining+' pts left ('+ptsUsed+' / '+ptsTotal+' spent)'],['Key policy',policyLabel],['Expires',date(rsl.expiresAt,'Never')]]){
+    for(const pair of [['Time remaining',rslRemaining],['Points',ptsRemaining+' pts left ('+ptsUsed+' / '+ptsTotal+' spent)'],['Clips downloaded',formatClipsCount(rslClips)],['Key policy',policyLabel],['Expires',date(rsl.expiresAt,'Never')]]){
       const x=node('span');x.append(document.createTextNode(pair[0]+' '),node('strong',pair[1]));stats.append(x);
     }
     article.append(stats);
@@ -533,10 +534,35 @@ function readSiteFieldsIntoState(){
     })),
   };
 }
+let liveSyncInFlight=false, lastLiveSyncAt=0;
+async function refreshLicensesOnly(){
+  const result=await call('list');
+  if(!Array.isArray(result.licenses)||!Array.isArray(result.devices))throw Error('The server returned an unexpected response.');
+  currentLicenses=result.licenses;currentDevices=result.devices;currentResets=Array.isArray(result.resetRequests)?result.resetRequests:[];currentResellers=Array.isArray(result.resellers)?result.resellers:[];if(result.pointsConfig)currentPointsConfig=result.pointsConfig;
+  lastLiveSyncAt=Date.now();
+  render();
+}
+function canSilentLiveSync(){
+  if($('manage').hidden||document.hidden||liveSyncInFlight)return false;
+  if(drafts.size>0||savingAll||savingPoints||pendingRegenLicenseId||pendingRegenResellerId)return false;
+  if($('create-panel')&&!$('create-panel').hidden)return false;
+  if($('create-reseller-panel')&&!$('create-reseller-panel').hidden)return false;
+  if(expandedIds.size>0||expandedResellerIds.size>0)return false;
+  const active=document.activeElement;
+  if(active&&(active.tagName==='INPUT'||active.tagName==='TEXTAREA'||active.tagName==='SELECT')&&active.id!=='search')return false;
+  return true;
+}
+async function silentLiveSync(force){
+  if(!canSilentLiveSync())return;
+  if(!force&&Date.now()-lastLiveSyncAt<5000)return;
+  liveSyncInFlight=true;
+  try{await refreshLicensesOnly()}catch{}finally{liveSyncInFlight=false}
+}
 async function refresh(){
   const result=await call('list');
   if(!Array.isArray(result.licenses)||!Array.isArray(result.devices))throw Error('The server returned an unexpected response.');
   currentLicenses=result.licenses;currentDevices=result.devices;currentResets=Array.isArray(result.resetRequests)?result.resetRequests:[];currentResellers=Array.isArray(result.resellers)?result.resellers:[];if(result.pointsConfig)currentPointsConfig=result.pointsConfig;
+  lastLiveSyncAt=Date.now();
   const siteRes=await call('site-get');
   if(siteRes&&siteRes.config){
     currentSite=siteRes.config;
@@ -684,4 +710,7 @@ if($('save-referrals'))$('save-referrals').addEventListener('click',async()=>{
   }
 });
 window.addEventListener('beforeunload',event=>{if(newKey||drafts.size||siteDirty||referralDirty){event.preventDefault();event.returnValue=''}});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)void silentLiveSync(false)});
+window.addEventListener('focus',()=>{void silentLiveSync(false)});
+setInterval(()=>{void silentLiveSync(false)},20000);
 (async()=>{try{await refresh();showDashboard()}catch(e){showLogin();if(!/session has ended/i.test(e.message))announce(e.message,true)}})();

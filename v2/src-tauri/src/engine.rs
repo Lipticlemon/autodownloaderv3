@@ -12,7 +12,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 static FREE_DOWNLOAD_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 
@@ -237,9 +237,60 @@ pub fn reserve_custom_name(folder: &Path, requested: &str) -> Result<(String, Op
 pub fn runtime_engine_path() -> PathBuf {
     dirs::data_local_dir()
         .unwrap_or_else(|| PathBuf::from("."))
-        .join(obfstring!("ClipDownloader"))
+        .join(obfstring!("Clip Downloader"))
         .join(obfstring!("runtime"))
         .join(obfstring!("clip-engine.exe"))
+}
+
+fn runtime_tool_candidates(app: Option<&AppHandle>, file_name: &str) -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+    let runtime_dir = obfstring!("runtime");
+    let resources_dir = obfstring!("resources");
+
+    if let Some(handle) = app {
+        if let Ok(res_dir) = handle.path().resource_dir() {
+            candidates.push(res_dir.join(&runtime_dir).join(file_name));
+            candidates.push(res_dir.join(&resources_dir).join(&runtime_dir).join(file_name));
+            candidates.push(res_dir.join(file_name));
+        }
+    }
+
+    if let Ok(exe_path) = std::env::current_exe() {
+        if let Some(exe_dir) = exe_path.parent() {
+            candidates.push(exe_dir.join(&runtime_dir).join(file_name));
+            candidates.push(exe_dir.join(&resources_dir).join(&runtime_dir).join(file_name));
+            candidates.push(exe_dir.join(file_name));
+        }
+    }
+
+    let local_app_data = dirs::data_local_dir().unwrap_or_else(|| PathBuf::from("."));
+    // Canonical v2 install / data directory (with space, matching NSIS installMode currentUser)
+    candidates.push(
+        local_app_data
+            .join(obfstring!("Clip Downloader"))
+            .join(&runtime_dir)
+            .join(file_name),
+    );
+    // Legacy v1 fallback directory (without space) for seamless upgrades
+    candidates.push(
+        local_app_data
+            .join(obfstring!("ClipDownloader"))
+            .join(&runtime_dir)
+            .join(file_name),
+    );
+
+    candidates
+}
+
+pub fn resolve_runtime_tool(app: Option<&AppHandle>, file_name: &str) -> Option<PathBuf> {
+    runtime_tool_candidates(app, file_name)
+        .into_iter()
+        .find(|p| p.is_file())
+}
+
+pub fn resolve_runtime_engine_path(app: Option<&AppHandle>) -> Option<PathBuf> {
+    let engine_name = obfstring!("clip-engine.exe");
+    resolve_runtime_tool(app, &engine_name)
 }
 
 pub fn extract_clean_error_detail(last_stderr: Option<&str>) -> String {
@@ -343,6 +394,34 @@ fn parse_opt_u32(raw: Option<&&str>) -> Option<u32> {
     })
 }
 
+fn parse_opt_duration(raw: Option<&&str>) -> Option<u64> {
+    let s = raw?.trim();
+    if s.is_empty() || s == "NA" || s == "None" {
+        return None;
+    }
+    if let Ok(secs_f) = s.parse::<f64>() {
+        if secs_f.is_finite() && secs_f > 0.0 {
+            return Some((secs_f.round() as u64).max(1));
+        }
+        return None;
+    }
+    let parts: Vec<&str> = s.split(':').collect();
+    if parts.len() == 2 || parts.len() == 3 {
+        let mut total: f64 = 0.0;
+        for part in parts {
+            let v = part.trim().parse::<f64>().ok()?;
+            if !v.is_finite() || v < 0.0 {
+                return None;
+            }
+            total = total * 60.0 + v;
+        }
+        if total > 0.0 {
+            return Some((total.round() as u64).max(1));
+        }
+    }
+    None
+}
+
 fn parse_opt_u64(raw: Option<&&str>) -> Option<u64> {
     raw.and_then(|s| {
         let t = s.trim();
@@ -399,7 +478,14 @@ fn format_codec_label(vcodec: Option<&str>, acodec: Option<&str>, audio_only: bo
     }
 }
 
-fn parse_gui_meta_line(rest: &str, req: &DownloadRequest, clean_url: &str, trim_label: Option<String>) -> Option<LibraryVideo> {
+fn parse_gui_meta_line(
+    rest: &str,
+    req: &DownloadRequest,
+    clean_url: &str,
+    trim_label: Option<String>,
+    trim_range: Option<(u32, u32)>,
+    ffprobe_path: Option<&Path>,
+) -> Option<LibraryVideo> {
     let parts: Vec<&str> = rest.splitn(10, '\t').collect();
     let filepath = parse_opt_str(parts.first())?;
     let path_obj = Path::new(&filepath);
@@ -407,9 +493,36 @@ fn parse_gui_meta_line(rest: &str, req: &DownloadRequest, clean_url: &str, trim_
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| filepath.clone());
-    let width = parse_opt_u32(parts.get(1));
-    let height = parse_opt_u32(parts.get(2));
-    let duration_secs = parse_opt_u64(parts.get(3));
+    let mut width = parse_opt_u32(parts.get(1));
+    let mut height = parse_opt_u32(parts.get(2));
+    let mut duration_secs = parse_opt_duration(parts.get(3));
+
+    let needs_probe = trim_range.is_some()
+        || duration_secs.is_none()
+        || (!req.audio_only && (width.is_none() || height.is_none()));
+    if needs_probe && path_obj.is_file() {
+        let probed = library::probe_media_metadata(path_obj, ffprobe_path);
+        if trim_range.is_some() {
+            if let Some(actual_secs) = probed.duration_secs {
+                duration_secs = Some(actual_secs);
+            }
+        } else if duration_secs.is_none() {
+            duration_secs = probed.duration_secs;
+        }
+        if width.is_none() {
+            width = probed.width;
+        }
+        if height.is_none() {
+            height = probed.height;
+        }
+    }
+    if let Some((start_secs, end_secs)) = trim_range {
+        let expected_trim_secs = u64::from(end_secs.saturating_sub(start_secs));
+        if duration_secs.is_none() || duration_secs.unwrap_or(0) > expected_trim_secs.saturating_add(5) {
+            duration_secs = Some(expected_trim_secs.max(1));
+        }
+    }
+
     let reported_size = parse_opt_u64(parts.get(4)).unwrap_or(0);
     let actual_size = fs::metadata(path_obj).map(|m| m.len()).unwrap_or(reported_size);
     let ext = parse_opt_str(parts.get(5))
@@ -512,11 +625,12 @@ pub fn run_download(app: AppHandle, active: Arc<Mutex<HashMap<String, u32>>>, re
         None => ("%(title).180B [%(id)s].%(ext)s".into(), None),
     };
 
-    let engine = runtime_engine_path();
-    if !engine.exists() {
+    let Some(engine) = resolve_runtime_engine_path(Some(&app)) else {
         if let Some(lock) = lock_path { let _ = fs::remove_file(lock); }
         return Err("The download engine was not found. Reinstall Clip Downloader to restore it.".into());
-    }
+    };
+    let ffmpeg_path = resolve_runtime_tool(Some(&app), "ffmpeg.exe");
+    let ffprobe_path = resolve_runtime_tool(Some(&app), "ffprobe.exe");
 
     let active_policy = crate::license::active_runtime_policy();
     let expected_engine_sha = active_policy
@@ -558,8 +672,13 @@ pub fn run_download(app: AppHandle, active: Arc<Mutex<HashMap<String, u32>>>, re
         obfstring!("--progress-template"),
         obfstring!("download:GUI_PROGRESS|%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s"),
         obfstring!("--print"),
-        obfstring!("after_move:GUI_META\t%(filepath)s\t%(width)s\t%(height)s\t%(duration)s\t%(filesize,filesize_approx)s\t%(ext)s\t%(thumbnail)s\t%(vcodec)s\t%(acodec)s\t%(title)s"),
+        obfstring!("after_move:GUI_META\t%(filepath)s\t%(width)s\t%(height)s\t%(duration,duration_string)s\t%(filesize,filesize_approx)s\t%(ext)s\t%(thumbnail)s\t%(vcodec)s\t%(acodec)s\t%(title)s"),
     ];
+
+    if let Some(ffmpeg_dir) = ffmpeg_path.as_ref().and_then(|p| p.parent()) {
+        args.push(obfstring!("--ffmpeg-location"));
+        args.push(ffmpeg_dir.to_string_lossy().into_owned());
+    }
 
     if !is_licensed {
         // Hard engine-level single-clip cap: even multi-video URLs/carousels can never save >1 clip per free credit
@@ -647,7 +766,14 @@ pub fn run_download(app: AppHandle, active: Arc<Mutex<HashMap<String, u32>>>, re
                     kill_process_tree(pid);
                     break;
                 }
-                if let Some(video) = parse_gui_meta_line(rest, &req, &url, trim_label.clone()) {
+                if let Some(video) = parse_gui_meta_line(
+                    rest,
+                    &req,
+                    &url,
+                    trim_label.clone(),
+                    trim_range,
+                    ffprobe_path.as_deref(),
+                ) {
                     let _ = library::record_downloaded_video(video.clone());
                     last_completed_item = Some(video);
                     completed_files_count = completed_files_count.saturating_add(1);
@@ -685,7 +811,7 @@ pub fn run_download(app: AppHandle, active: Arc<Mutex<HashMap<String, u32>>>, re
         !is_licensed && completed_files_count == 1 && status.code() == Some(101);
     if status.success() || capped_single_free_ok {
         if is_licensed {
-            crate::license::record_licensed_download_bg(completed_files_count.max(1));
+            crate::license::enqueue_licensed_download(completed_files_count.max(1));
         }
         let output_path = last_completed_item
             .as_ref()
@@ -703,6 +829,9 @@ pub fn run_download(app: AppHandle, active: Arc<Mutex<HashMap<String, u32>>>, re
         let _ = app.emit("library-synced", sync_payload);
         Ok(())
     } else {
+        if is_licensed && completed_files_count > 0 {
+            crate::license::enqueue_licensed_download(completed_files_count);
+        }
         let err_detail = last_stderr_error.lock().ok().and_then(|g| g.clone());
         Err(extract_clean_error_detail(err_detail.as_deref()))
     }
@@ -802,7 +931,7 @@ mod tests {
             editor_ready: true,
         };
         let rest = "C:\\Videos\\montage.mp4\t1920\t1080\t185\t42000000\tmp4\thttps://i.ytimg.com/vi/abc123/hqdefault.jpg\tavc1.640028\tmp4a.40.2\tEpic Montage | 4K | Best Clips";
-        let item = parse_gui_meta_line(rest, &req, &req.url, None).expect("meta should parse");
+        let item = parse_gui_meta_line(rest, &req, &req.url, None, None, None).expect("meta should parse");
         assert_eq!(item.title, "Epic Montage | 4K | Best Clips");
         assert_eq!(item.width, Some(1920));
         assert_eq!(item.height, Some(1080));
@@ -812,5 +941,23 @@ mod tests {
             item.thumbnail_url.as_deref(),
             Some("https://i.ytimg.com/vi/abc123/hqdefault.jpg")
         );
+    }
+
+    #[test]
+    fn parses_duration_strings_and_includes_canonical_and_legacy_engine_paths() {
+        assert_eq!(parse_opt_duration(Some(&"185")), Some(185));
+        assert_eq!(parse_opt_duration(Some(&"42.7")), Some(43));
+        assert_eq!(parse_opt_duration(Some(&"0.4")), Some(1));
+        assert_eq!(parse_opt_duration(Some(&"02:05")), Some(125));
+        assert_eq!(parse_opt_duration(Some(&"1:02:05")), Some(3725));
+        assert_eq!(parse_opt_duration(Some(&"NA")), None);
+
+        let candidates = runtime_tool_candidates(None, "clip-engine.exe");
+        let joined: Vec<String> = candidates
+            .iter()
+            .map(|p| p.to_string_lossy().replace('\\', "/"))
+            .collect();
+        assert!(joined.iter().any(|p| p.ends_with("Clip Downloader/runtime/clip-engine.exe")));
+        assert!(joined.iter().any(|p| p.ends_with("ClipDownloader/runtime/clip-engine.exe")));
     }
 }

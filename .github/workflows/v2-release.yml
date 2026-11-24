@@ -133,6 +133,43 @@ jobs:
             Write-Host 'VMPROTECT_CLI_PATH not configured — skipping optional native virtualization.'
           }
 
+      - name: Download bundled runtime engine (clip-engine.exe, ffmpeg.exe, ffprobe.exe)
+        shell: pwsh
+        run: |
+          [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+          $runtimeDir = Join-Path (Get-Location) 'v2/src-tauri/runtime'
+          New-Item -ItemType Directory -Force -Path $runtimeDir | Out-Null
+
+          $engineDest = Join-Path $runtimeDir 'clip-engine.exe'
+          Write-Host 'Downloading official yt-dlp Windows binary as clip-engine.exe...'
+          Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe' -OutFile $engineDest
+          $engineItem = Get-Item $engineDest
+          if ($engineItem.Length -lt 1000000) {
+            throw "Downloaded clip-engine.exe is unexpectedly small ($($engineItem.Length) bytes)."
+          }
+
+          $ffmpegZip = Join-Path $env:RUNNER_TEMP 'ffmpeg-win64.zip'
+          $ffmpegExtract = Join-Path $env:RUNNER_TEMP 'ffmpeg-win64'
+          Write-Host 'Downloading FFmpeg + FFprobe Windows binaries...'
+          Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/yt-dlp/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip' -OutFile $ffmpegZip
+          if (Test-Path $ffmpegExtract) { Remove-Item -Recurse -Force $ffmpegExtract }
+          Expand-Archive -Path $ffmpegZip -DestinationPath $ffmpegExtract -Force
+
+          $ffmpegSrc = Get-ChildItem -Path $ffmpegExtract -Recurse -Filter 'ffmpeg.exe' | Select-Object -First 1
+          $ffprobeSrc = Get-ChildItem -Path $ffmpegExtract -Recurse -Filter 'ffprobe.exe' | Select-Object -First 1
+          if (-not $ffmpegSrc -or -not $ffprobeSrc) {
+            throw 'Failed to locate ffmpeg.exe and ffprobe.exe in downloaded archive.'
+          }
+          Copy-Item -Force $ffmpegSrc.FullName (Join-Path $runtimeDir 'ffmpeg.exe')
+          Copy-Item -Force $ffprobeSrc.FullName (Join-Path $runtimeDir 'ffprobe.exe')
+          Remove-Item -Force -ErrorAction SilentlyContinue $ffmpegZip
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $ffmpegExtract
+
+          $engineSha = (Get-FileHash -Path $engineDest -Algorithm SHA256).Hash.ToLowerInvariant()
+          "BUNDLED_ENGINE_SHA256=$engineSha" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Bundled runtime binaries ready in $runtimeDir (clip-engine.exe SHA-256: $engineSha)"
+          Get-ChildItem $runtimeDir | Format-Table Name, Length -AutoSize
+
       - name: Bundle NSIS installer, Authenticode sign, and generate updater signature
         working-directory: v2
         shell: pwsh
@@ -147,7 +184,21 @@ jobs:
             throw 'Missing GitHub Actions secret: TAURI_SIGNING_PRIVATE_KEY is required when deploy=true.'
           }
 
-          $overrideObj = @{ bundle = @{} }
+          foreach ($bin in @('clip-engine.exe', 'ffmpeg.exe', 'ffprobe.exe')) {
+            if (-not (Test-Path "src-tauri/runtime/$bin")) {
+              throw "Missing src-tauri/runtime/$bin prior to NSIS bundling."
+            }
+          }
+
+          $overrideObj = @{
+            bundle = @{
+              resources = @(
+                'runtime/clip-engine.exe',
+                'runtime/ffmpeg.exe',
+                'runtime/ffprobe.exe'
+              )
+            }
+          }
           if ([string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)) {
             Write-Host 'TAURI_SIGNING_PRIVATE_KEY not set — bundling unsigned NSIS installer for CI verification.'
             $overrideObj.bundle.createUpdaterArtifacts = $false
@@ -184,13 +235,9 @@ jobs:
               Write-Host 'WINDOWS_CERT_BASE64 not set — skipping Authenticode signing.'
             }
 
-            if ($overrideObj.bundle.Count -gt 0) {
-              $overrideJson = $overrideObj | ConvertTo-Json -Depth 6
-              Set-Content -Path $overridePath -Value $overrideJson -Encoding utf8NoBOM
-              npx --yes @tauri-apps/cli@^2.2.0 bundle --bundles nsis --config $overridePath
-            } else {
-              npx --yes @tauri-apps/cli@^2.2.0 bundle --bundles nsis
-            }
+            $overrideJson = $overrideObj | ConvertTo-Json -Depth 6
+            Set-Content -Path $overridePath -Value $overrideJson -Encoding utf8NoBOM
+            npx --yes @tauri-apps/cli@^2.2.0 bundle --bundles nsis --config $overridePath
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } finally {
             Remove-Item -Force -ErrorAction SilentlyContinue $overridePath
@@ -238,8 +285,15 @@ jobs:
               }
             }
           }
-          if ($env:ENGINE_SHA256 -match '^[a-fA-F0-9]{64}$') {
-            $manifestObj.engineSha256 = $env:ENGINE_SHA256.ToLowerInvariant()
+          $resolvedEngineSha = if ($env:ENGINE_SHA256 -match '^[a-fA-F0-9]{64}$') {
+            $env:ENGINE_SHA256.ToLowerInvariant()
+          } elseif ($env:BUNDLED_ENGINE_SHA256 -match '^[a-fA-F0-9]{64}$') {
+            $env:BUNDLED_ENGINE_SHA256.ToLowerInvariant()
+          } else {
+            ''
+          }
+          if ($resolvedEngineSha) {
+            $manifestObj.engineSha256 = $resolvedEngineSha
           }
           $manifest = $manifestObj | ConvertTo-Json -Depth 5
           Set-Content -Path 'latest-v2.json' -Value $manifest -Encoding utf8NoBOM

@@ -6,6 +6,7 @@ use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -18,6 +19,8 @@ static SESSION: Mutex<Option<SessionState>> = Mutex::new(None);
 static REFERRAL_PERMIT: Mutex<Option<ReferralSessionPermit>> = Mutex::new(None);
 static USED_PERMIT_NONCES: Mutex<Option<HashSet<String>>> = Mutex::new(None);
 static ACTIVE_RUNTIME_POLICY: Mutex<Option<VerifiedRuntimePolicy>> = Mutex::new(None);
+static PENDING_DOWNLOADS_LOCK: Mutex<()> = Mutex::new(());
+static PENDING_FLUSH_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone)]
 struct SessionState {
@@ -925,6 +928,9 @@ pub async fn validate_online(key: &str) -> Result<LicenseStatus, String> {
         }
         save_key_dpapi(trimmed)?;
         mark_verified(trimmed, &dev);
+        tauri::async_runtime::spawn(async {
+            let _ = flush_pending_licensed_downloads().await;
+        });
     }
     let days = body
         .get("days")
@@ -1305,11 +1311,104 @@ pub async fn refresh_session_heartbeat() -> Result<bool, String> {
         }
     }
     mark_verified(&key, &dev);
+    tauri::async_runtime::spawn(async {
+        let _ = flush_pending_licensed_downloads().await;
+    });
     Ok(true)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct PendingDownloadSync {
+    key_hash: String,
+    count: u32,
+}
+
+fn pending_downloads_path() -> PathBuf {
+    dirs::data_local_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join(obfstring!("Clip Downloader"))
+        .join(obfstring!("pending-downloads.json"))
+}
+
+fn hash_license_key(key: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(key.trim().as_bytes());
+    hex::encode(hasher.finalize())
+}
+
+fn read_pending_at(path: &std::path::Path) -> Option<PendingDownloadSync> {
+    let raw = fs::read_to_string(path).ok()?;
+    serde_json::from_str::<PendingDownloadSync>(&raw).ok()
+}
+
+fn write_pending_at(path: &std::path::Path, state: &PendingDownloadSync) {
+    if state.count == 0 {
+        let _ = fs::remove_file(path);
+        return;
+    }
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Ok(json) = serde_json::to_string(state) {
+        let tmp = path.with_extension(format!("json.{}.tmp", uuid::Uuid::new_v4().simple()));
+        if fs::write(&tmp, json).is_ok() {
+            if fs::rename(&tmp, path).is_err() {
+                let _ = fs::remove_file(&tmp);
+            }
+        }
+    }
+}
+
+fn add_pending_at(path: &std::path::Path, key_hash: &str, delta: u32) -> u32 {
+    let add = delta.max(1);
+    let next_count = match read_pending_at(path) {
+        Some(existing) if existing.key_hash == key_hash => existing.count.saturating_add(add),
+        _ => add,
+    };
+    write_pending_at(
+        path,
+        &PendingDownloadSync {
+            key_hash: key_hash.to_string(),
+            count: next_count,
+        },
+    );
+    next_count
+}
+
+fn subtract_pending_at(path: &std::path::Path, key_hash: &str, confirmed: u32) -> u32 {
+    let Some(existing) = read_pending_at(path) else {
+        return 0;
+    };
+    if existing.key_hash != key_hash {
+        return 0;
+    }
+    let remaining = existing.count.saturating_sub(confirmed);
+    write_pending_at(
+        path,
+        &PendingDownloadSync {
+            key_hash: key_hash.to_string(),
+            count: remaining,
+        },
+    );
+    remaining
 }
 
 pub fn clamp_reported_clip_count(raw: u32) -> u32 {
     raw.clamp(1, 50)
+}
+
+/// Persists completed licensed clip count immediately so counts survive crashes/offline periods.
+pub fn enqueue_licensed_download(clip_count: u32) {
+    let Some((key, _dev)) = current_credentials() else {
+        return;
+    };
+    let key_hash = hash_license_key(&key);
+    let delta = clip_count.max(1);
+    if let Ok(_guard) = PENDING_DOWNLOADS_LOCK.lock() {
+        let path = pending_downloads_path();
+        let _ = add_pending_at(&path, &key_hash, delta);
+    }
 }
 
 pub async fn report_licensed_download(clip_count: u32) -> Result<(), String> {
@@ -1319,11 +1418,11 @@ pub async fn report_licensed_download(clip_count: u32) -> Result<(), String> {
     let count = clamp_reported_clip_count(clip_count);
     let endpoint = download_event_endpoint();
     crate::security::assert_allowed_security_url(&endpoint)?;
-    let client = crate::security::build_hardened_http_client(10)?;
+    let client = crate::security::build_hardened_http_client(12)?;
     let resp = client
         .post(&endpoint)
         .json(&serde_json::json!({
-            "key": key,
+            "key": key.trim(),
             "deviceId": dev,
             "count": count,
         }))
@@ -1339,10 +1438,80 @@ pub async fn report_licensed_download(clip_count: u32) -> Result<(), String> {
     Ok(())
 }
 
+struct PendingFlushGuard;
+impl Drop for PendingFlushGuard {
+    fn drop(&mut self) {
+        PENDING_FLUSH_IN_FLIGHT.store(false, Ordering::SeqCst);
+    }
+}
+
+/// Flushes any queued licensed clip downloads to `/api/download-event` with retry backoff.
+pub async fn flush_pending_licensed_downloads() -> Result<(), String> {
+    let Some((key, _dev)) = current_credentials() else {
+        return Ok(());
+    };
+    if PENDING_FLUSH_IN_FLIGHT
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Ok(());
+    }
+    let _guard = PendingFlushGuard;
+    let key_hash = hash_license_key(&key);
+
+    for _batch_iter in 0..20 {
+        let pending = {
+            let Ok(_lock) = PENDING_DOWNLOADS_LOCK.lock() else {
+                return Ok(());
+            };
+            match read_pending_at(&pending_downloads_path()) {
+                Some(entry) if entry.key_hash == key_hash && entry.count > 0 => entry.count,
+                _ => return Ok(()),
+            }
+        };
+
+        let batch = clamp_reported_clip_count(pending);
+        let mut sent = false;
+        let mut last_err = String::new();
+        for attempt in 0..3u8 {
+            if attempt > 0 {
+                let wait_ms = if attempt == 1 { 1_000 } else { 2_500 };
+                tokio::time::sleep(Duration::from_millis(wait_ms)).await;
+            }
+            match report_licensed_download(batch).await {
+                Ok(()) => {
+                    sent = true;
+                    break;
+                }
+                Err(err) => {
+                    // Do not retry permanent 4xx rejections (revoked/expired/device removed)
+                    if err.contains("403") || err.contains("400") {
+                        return Err(err);
+                    }
+                    last_err = err;
+                }
+            }
+        }
+
+        if !sent {
+            return Err(last_err);
+        }
+
+        if let Ok(_lock) = PENDING_DOWNLOADS_LOCK.lock() {
+            let remaining = subtract_pending_at(&pending_downloads_path(), &key_hash, batch);
+            if remaining == 0 {
+                return Ok(());
+            }
+        }
+    }
+    Ok(())
+}
+
+#[allow(dead_code)]
 pub fn record_licensed_download_bg(clip_count: u32) {
-    let count = clamp_reported_clip_count(clip_count);
+    enqueue_licensed_download(clip_count);
     tauri::async_runtime::spawn(async move {
-        let _ = report_licensed_download(count).await;
+        let _ = flush_pending_licensed_downloads().await;
     });
 }
 
@@ -1534,5 +1703,15 @@ mod tests {
         assert_eq!(clamp_reported_clip_count(1), 1);
         assert_eq!(clamp_reported_clip_count(7), 7);
         assert_eq!(clamp_reported_clip_count(999), 50);
+
+        let dir = std::env::temp_dir().join(format!("clip-pend-{}", uuid::Uuid::new_v4().simple()));
+        let queue_path = dir.join("pending-downloads.json");
+        let kh = hash_license_key("CD-TEST-KEY");
+        assert_eq!(add_pending_at(&queue_path, &kh, 2), 2);
+        assert_eq!(add_pending_at(&queue_path, &kh, 3), 5);
+        assert_eq!(subtract_pending_at(&queue_path, &kh, 2), 3);
+        assert_eq!(subtract_pending_at(&queue_path, &kh, 3), 0);
+        assert!(!queue_path.exists());
+        let _ = fs::remove_dir_all(&dir);
     }
 }

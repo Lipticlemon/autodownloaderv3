@@ -82,6 +82,11 @@ async fn activate_license(key: String) -> Result<LicenseStatus, String> {
 
 #[tauri::command]
 async fn get_license_details(ack_reset_id: Option<String>) -> Result<LicenseDetails, String> {
+    let _ = tokio::time::timeout(
+        Duration::from_secs(4),
+        license::flush_pending_licensed_downloads(),
+    )
+    .await;
     license::fetch_license_details(ack_reset_id.as_deref()).await
 }
 
@@ -180,9 +185,15 @@ fn get_update_lockout() -> Option<MandatoryUpdateInfo> {
 async fn start_download(app: AppHandle, state: State<'_, AppState>, req: DownloadRequest) -> Result<(), String> {
     updater_guard::ensure_not_locked()?;
     let pids = Arc::clone(&state.active_pids);
-    tokio::task::spawn_blocking(move || engine::run_download(app, pids, req))
+    let result = tokio::task::spawn_blocking(move || engine::run_download(app, pids, req))
         .await
-        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+    let _ = tokio::time::timeout(
+        Duration::from_secs(6),
+        license::flush_pending_licensed_downloads(),
+    )
+    .await;
+    result
 }
 
 #[tauri::command]
@@ -299,16 +310,12 @@ fn main() {
             floating_bounds: Mutex::new(None),
         })
         .setup(|app| {
-            // Background File-Explorer deletion watcher: keeps Library & History synchronized with disk
+            // Automatic File-Explorer watcher: keeps Library & History synchronized with disk continuously
             let sync_handle = app.handle().clone();
             std::thread::spawn(move || loop {
-                std::thread::sleep(Duration::from_secs(3));
-                let current_settings = settings::load_or_migrate(&settings::settings_path());
-                if !current_settings.ui_preferences.auto_sync_explorer {
-                    continue;
-                }
-                let payload = library::sync_library_with_disk();
-                if !payload.removed_ids.is_empty() || !payload.removed_paths.is_empty() {
+                std::thread::sleep(Duration::from_millis(1500));
+                let (payload, changed) = library::sync_library_with_disk_tracked();
+                if changed || !payload.removed_ids.is_empty() || !payload.removed_paths.is_empty() {
                     let _ = sync_handle.emit("library-synced", payload);
                 }
             });

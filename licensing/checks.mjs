@@ -589,11 +589,16 @@ assert.equal(r.response.status,200);
 assert.equal(r.parsed.ok,true);
 assert.equal(r.parsed.downloadCount,1);
 assert.ok(r.parsed.lastDownloadAt,'lastDownloadAt must be recorded');
-// Playlist download of 4 clips increments to 5
-r=await request('/api/download-event',{key:dlKeyBefore,deviceId:one,count:4},{ip:'198.51.100.76'});
+// Playlist download of 4 clips increments to 5 (including whitespace-padded key resilience)
+r=await request('/api/download-event',{key:'  '+dlKeyBefore+'  ',deviceId:one,count:4},{ip:'198.51.100.76'});
 assert.equal(r.response.status,200);
 assert.equal(r.parsed.downloadCount,5);
 const expectedLastDownloadAt=r.parsed.lastDownloadAt;
+// /api/license-info also reflects live downloadCount and lastDownloadAt
+const licInfoAfterDl=await request('/api/license-info',{key:' '+dlKeyBefore+' ',deviceId:one},{ip:'198.51.100.76'});
+assert.equal(licInfoAfterDl.response.status,200);
+assert.equal(licInfoAfterDl.parsed.downloadCount,5,'/api/license-info must expose live downloadCount');
+assert.equal(licInfoAfterDl.parsed.lastDownloadAt,expectedLastDownloadAt);
 // Visible in both Admin list and Reseller dashboard
 const adminDlLic=(await request('/api/admin/list')).parsed.licenses.find(x=>x.id===rslCust1.id);
 assert.equal(adminDlLic.download_count,5,'Admin panel API must expose per-license download_count');
