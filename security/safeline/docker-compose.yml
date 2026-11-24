@@ -1,0 +1,103 @@
+# SafeLine Self-Hosted Layer 7 WAF & Reverse Proxy Stack for Clip Downloader
+# Upstream: https://github.com/chaitin/SafeLine
+#
+# Architecture:
+#   Internet -> SafeLine Tengine L7 WAF (SQLi/XSS/SSRF/Bot Semantic Analysis)
+#            -> Adds X-SafeLine-Origin-Secret header
+#            -> Clip Downloader Cloudflare Workers (verify SAFELINE_ORIGIN_SECRET)
+#
+# Management Console is bound to 127.0.0.1:${MGT_PORT} (use SSH tunnel or VPN).
+
+services:
+  safeline-postgres:
+    image: postgres:15.10-alpine
+    container_name: clip-safeline-pg
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      POSTGRES_USER: safeline-ce
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: safeline-ce
+    volumes:
+      - ${SAFELINE_DIR:-./data}/postgres:/var/lib/postgresql/data
+    networks:
+      safeline-internal:
+        ipv4_address: 172.22.222.2
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U safeline-ce -d safeline-ce"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  safeline-mgt:
+    image: chaitin/safeline-mgt:v8.4.0
+    container_name: clip-safeline-mgt
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      safeline-postgres:
+        condition: service_healthy
+    environment:
+      MGT_PG: postgres://safeline-ce:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@safeline-postgres:5432/safeline-ce?sslmode=disable
+      TZ: UTC
+    ports:
+      - "127.0.0.1:${MGT_PORT:-9443}:1443"
+    volumes:
+      - ${SAFELINE_DIR:-./data}/mgt:/app/data
+      - ${SAFELINE_DIR:-./data}/logs/nginx:/app/log/nginx:ro
+      - ${SAFELINE_DIR:-./data}/sock:/app/sock
+    networks:
+      safeline-internal:
+        ipv4_address: 172.22.222.4
+
+  safeline-detector:
+    image: chaitin/safeline-detector:v8.4.0
+    container_name: clip-safeline-detector
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      SNS_SERVER_ADDRESS: unix:///resources/detector/snserver.sock
+      TZ: UTC
+    volumes:
+      - ${SAFELINE_DIR:-./data}/detector:/resources/detector
+      - ${SAFELINE_DIR:-./data}/logs/detector:/logs/detector
+    networks:
+      safeline-internal:
+        ipv4_address: 172.22.222.5
+
+  safeline-tengine:
+    image: chaitin/safeline-tengine:v8.4.0
+    container_name: clip-safeline-tengine
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      - safeline-mgt
+      - safeline-detector
+    environment:
+      TZ: UTC
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ${SAFELINE_DIR:-./data}/nginx:/etc/nginx
+      - ${SAFELINE_DIR:-./data}/detector:/resources/detector
+      - ${SAFELINE_DIR:-./data}/logs/nginx:/var/log/nginx
+      - ${SAFELINE_DIR:-./data}/sock:/app/sock
+      - ./nginx-origin-secret.conf:/etc/nginx/conf.d/clip-origin-secret.conf:ro
+    networks:
+      safeline-internal:
+        ipv4_address: 172.22.222.6
+
+networks:
+  safeline-internal:
+    name: clip-safeline-net
+    driver: bridge
+    ipam:
+      driver: default
+      config:
+        - subnet: 172.22.222.0/24
+          gateway: 172.22.222.1

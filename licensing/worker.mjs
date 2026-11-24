@@ -2,14 +2,84 @@
 // a high-entropy secret_text binding named ADMIN_TOKEN, and an optional Ed25519
 // PKCS#8 base64 secret_text binding named LICENSE_SIGNING_PRIVATE_KEY. Never commit secrets.
 const enc = new TextEncoder();
-const json = (value, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' } });
-const fail = (message, status = 400) => json({ error: message }, status);
-async function body(request, maxBytes = 4096) {
+const BASE_SEC_HEADERS = {
+  'strict-transport-security': 'max-age=31536000; includeSubDomains; preload',
+  'x-content-type-options': 'nosniff',
+  'x-frame-options': 'DENY',
+  'referrer-policy': 'no-referrer',
+  'permissions-policy': 'camera=(), microphone=(), geolocation=(), payment=(), usb=()',
+};
+const json = (value, status = 200, extraHeaders = {}) => new Response(JSON.stringify(value), { status, headers: { ...BASE_SEC_HEADERS, 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...extraHeaders } });
+const fail = (message, status = 400, extraHeaders = {}) => json({ error: message }, status, extraHeaders);
+const WAF_BAD_UA = /\b(sqlmap|nikto|acunetix|nessus|masscan|zgrab|dirbuster|gobuster|wpscan|wfuzz|havij|metasploit)\b/i;
+const WAF_ATTACK_PATTERN = /(\bunion\s+(?:all\s+)?select\b|(?:'|%27)\s*(?:or|and)\s+['"]?\d+['"]?\s*=\s*['"]?\d+|;\s*(?:drop|alter|truncate|delete)\s+(?:table|database)\b|\b(?:sleep|benchmark|waitfor\s+delay)\s*\(|\binformation_schema\b|<\s*script\b|<\s*(?:iframe|object|embed|svg)\b[^>]*\bon\w+\s*=|\bon(?:error|load|mouseover|focus|click)\s*=|\$\{\s*(?:jndi|env|sys|lower|upper)\s*:|169\.254\.169\.254|metadata\.google\.internal|\b(?:gopher|dict|ldap|ldaps|file):\/\/|(?:^|[;&|]\s*)(?:cat\s+\/etc\/passwd|cmd\.exe\s+\/c|powershell\s+-enc)|%00|\x00|\.\.\/|\.\.\\|%2e%2e%2f|%2e%2e%5c)/i;
+const WAF_JS_PROTO_PATTERN = /\bjavascript\s*:/i;
+const crowdsecEdgeCache = new Map();
+const wafBannedEdgeCache = new Map();
+async function verifySafeLineOrigin(request, env, route) {
+  if (route === '/health') return true;
+  if (!env || typeof env.SAFELINE_ORIGIN_SECRET !== 'string' || env.SAFELINE_ORIGIN_SECRET.length < 16) return true;
+  const supplied = request.headers.get('x-safeline-origin-secret') || '';
+  if (supplied.length < 1 || supplied.length > 256) return false;
+  const key = await crypto.subtle.importKey('raw', enc.encode(env.SAFELINE_ORIGIN_SECRET), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify']);
+  const suppliedKey = await crypto.subtle.importKey('raw', enc.encode(supplied), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const sig = await crypto.subtle.sign('HMAC', suppliedKey, enc.encode('clip-safeline-origin'));
+  return crypto.subtle.verify('HMAC', key, sig, enc.encode('clip-safeline-origin'));
+}
+async function checkCrowdSecBlocked(ip, env) {
+  if (!ip || !env) return false;
+  if (env.CROWDSEC_KV && typeof env.CROWDSEC_KV.get === 'function') {
+    const val = (await env.CROWDSEC_KV.get(ip)) || (await env.CROWDSEC_KV.get('ip:' + ip));
+    if (val) {
+      if (val === 'ban' || val === '1' || val === 'true') return true;
+      try {
+        const parsed = JSON.parse(val);
+        if (parsed && (parsed.type === 'ban' || parsed.action === 'ban' || parsed.banned === true)) return true;
+      } catch {
+        return true;
+      }
+    }
+  }
+  if (typeof env.CROWDSEC_LAPI_URL === 'string' && env.CROWDSEC_LAPI_URL.startsWith('https://') && typeof env.CROWDSEC_BOUNCER_KEY === 'string' && env.CROWDSEC_BOUNCER_KEY.length >= 16) {
+    const now = Date.now();
+    const cached = crowdsecEdgeCache.get(ip);
+    if (cached && now - cached.ts < 60000) return cached.blocked;
+    try {
+      const base = env.CROWDSEC_LAPI_URL.replace(/\/+$/, '');
+      const res = await fetch(`${base}/v1/decisions?ip=${encodeURIComponent(ip)}`, {
+        headers: { 'X-Api-Key': env.CROWDSEC_BOUNCER_KEY },
+        signal: AbortSignal.timeout(1200),
+      });
+      if (res.ok) {
+        const decisions = await res.json();
+        const blocked = Array.isArray(decisions) && decisions.some(d => d && (d.type === 'ban' || d.type === 'captcha'));
+        crowdsecEdgeCache.set(ip, { blocked, ts: now });
+        return blocked;
+      }
+    } catch {}
+  }
+  return false;
+}
+function inspectEdgeWaf(request, url, rawBody = '', route = '') {
+  const ua = request.headers.get('user-agent') || '';
+  if (WAF_BAD_UA.test(ua)) return 'scanner-ua';
+  const ref = request.headers.get('referer') || '';
+  let decodedQuery = '';
+  try { decodedQuery = decodeURIComponent(url.search || ''); } catch { return 'malformed-query'; }
+  const headerAndUrl = `${url.pathname}${url.search} ${decodedQuery} ${ua} ${ref}`;
+  if (WAF_ATTACK_PATTERN.test(headerAndUrl) || WAF_JS_PROTO_PATTERN.test(headerAndUrl)) return 'l7-header-or-url';
+  if (rawBody) {
+    if (WAF_ATTACK_PATTERN.test(rawBody)) return 'l7-body';
+    if (route !== '/api/admin/site-save' && WAF_JS_PROTO_PATTERN.test(rawBody)) return 'l7-body-js';
+  }
+  return null;
+}
+async function readRawBody(request, maxBytes = 4096) {
   if (!request.body) throw Error('Missing request body.');
   const reader = request.body.getReader(); let size = 0; const parts = [];
   for (;;) { const {done,value}=await reader.read(); if(done) break; size+=value.length; if(size>maxBytes){await reader.cancel();throw Error('Request body too large.');} parts.push(value); }
   const bytes=new Uint8Array(size); let offset=0; for(const part of parts){bytes.set(part,offset);offset+=part.length;}
-  return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));
+  return new TextDecoder('utf-8',{fatal:true}).decode(bytes);
 }
 async function digest(value) { return [...new Uint8Array(await crypto.subtle.digest('SHA-256',enc.encode(value)))].map(n=>n.toString(16).padStart(2,'0')).join(''); }
 async function authenticated(token, secret) {
@@ -176,19 +246,49 @@ function validateSiteConfig(input){
   return {brandName,tagline,heroTitle,heroSubtitle,releaseVersion,downloadUrl,downloadLabel,purchaseUrl,supportNote,baseCurrency,plans};
 }
 const PUBLIC_CORS={'access-control-allow-origin':'*','access-control-allow-methods':'GET, OPTIONS','access-control-allow-headers':'content-type'};
-const publicJson=(value,status=200)=>new Response(JSON.stringify(value),{status,headers:{'content-type':'application/json; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff',...PUBLIC_CORS}});
+const publicJson=(value,status=200)=>new Response(JSON.stringify(value),{status,headers:{...BASE_SEC_HEADERS,'content-type':'application/json; charset=utf-8','cache-control':'no-store',...PUBLIC_CORS}});
 
 const ADMIN_FAVICON_SVG='<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none"><rect width="64" height="64" rx="16" fill="#5941c1"/><g transform="translate(12 12) scale(1.6667)"><path d="M12 4v11m-4-4 4 4 4-4M5 17v3h14v-3" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></g></svg>';
 
+async function recordWafStrike(env, clientIp, rule) {
+  if (!clientIp || !env || !env.LICENSES) return;
+  try {
+    const ipHash = await digest(clientIp);
+    const id = env.LICENSES.idFromName('clip-licensing-v1');
+    const res = await env.LICENSES.get(id).fetch('https://internal/internal/waf-strike', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ipHash, rule }) });
+    if (res.ok) {
+      const info = await res.json();
+      if (info && info.bannedUntil && info.bannedUntil > Date.now()) {
+        wafBannedEdgeCache.set(clientIp, info.bannedUntil);
+      }
+    }
+  } catch {}
+}
+
 export default {async fetch(request,env){
   const url=new URL(request.url); const route=url.pathname;
-  const security={'cache-control':'no-store','content-security-policy':"default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",'x-content-type-options':'nosniff','referrer-policy':'no-referrer','x-frame-options':'DENY'};
+  const clientIp=(request.headers.get('cf-connecting-ip')||'').slice(0,64);
+  if(!(await verifySafeLineOrigin(request,env,route))) return fail('Origin access requires SafeLine gateway.',403);
+  if(await checkCrowdSecBlocked(clientIp,env)) return fail('Access denied by threat protection policy.',403);
+  if(clientIp){
+    const edgeBanUntil=wafBannedEdgeCache.get(clientIp)||0;
+    if(edgeBanUntil>Date.now()){
+      const retryAfter=Math.max(1,Math.ceil((edgeBanUntil-Date.now())/1000));
+      return fail('Temporarily blocked after repeated security policy violations.',403,{'retry-after':String(retryAfter)});
+    }
+  }
+  const preWafRule=inspectEdgeWaf(request,url,'',route);
+  if(preWafRule){
+    await recordWafStrike(env,clientIp,preWafRule);
+    return fail('Request blocked by edge application firewall.',403);
+  }
+  const security={...BASE_SEC_HEADERS,'cache-control':'no-store','content-security-policy':"default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"};
   if(request.method==='GET'&&route==='/') return new Response(ADMIN_HTML,{headers:{...security,'content-type':'text/html; charset=utf-8'}});
   if(request.method==='GET'&&route==='/admin.js') return new Response(ADMIN_JS,{headers:{...security,'content-type':'application/javascript; charset=utf-8'}});
   if(request.method==='GET'&&route==='/admin.css') return new Response(ADMIN_CSS,{headers:{...security,'content-type':'text/css; charset=utf-8'}});
-  if(request.method==='GET'&&(route==='/favicon.svg'||route==='/favicon.ico')) return new Response(ADMIN_FAVICON_SVG,{headers:{'content-type':'image/svg+xml; charset=utf-8','cache-control':'public, max-age=86400','x-content-type-options':'nosniff'}});
+  if(request.method==='GET'&&(route==='/favicon.svg'||route==='/favicon.ico')) return new Response(ADMIN_FAVICON_SVG,{headers:{...BASE_SEC_HEADERS,'content-type':'image/svg+xml; charset=utf-8','cache-control':'public, max-age=86400'}});
   if(request.method==='GET'&&route==='/health') return json({service:'clip-licensing',ok:true});
-  if(request.method==='OPTIONS'&&route==='/api/public/site') return new Response(null,{status:204,headers:PUBLIC_CORS});
+  if(request.method==='OPTIONS'&&route==='/api/public/site') return new Response(null,{status:204,headers:{...BASE_SEC_HEADERS,...PUBLIC_CORS}});
   if(request.method==='GET'&&route==='/api/public/site'){
     const qCountry=(url.searchParams.get('country')||'').trim().toUpperCase();
     const cfCountry=((request.cf&&request.cf.country)||request.headers.get('cf-ipcountry')||'').trim().toUpperCase();
@@ -202,7 +302,7 @@ export default {async fetch(request,env){
   if(route.startsWith('/api/reseller/')){
     const reqOrigin=request.headers.get('origin')||'';
     if(reqOrigin&&!isAllowedResellerOrigin(reqOrigin,url.origin,env)) return fail('Origin not allowed.',403);
-    if(request.method==='OPTIONS') return withCors(new Response(null,{status:204}),reqOrigin);
+    if(request.method==='OPTIONS') return withCors(new Response(null,{status:204,headers:BASE_SEC_HEADERS}),reqOrigin);
   }
   if(request.method!=='POST') return fail('Not found.',404);
   if(!['/api/validate','/api/session/heartbeat','/api/download-event','/api/preferences','/api/license-info','/api/reset-request','/api/referral/status','/api/referral/redeem','/api/referral/consume','/api/admin/login','/api/admin/logout','/api/admin/list','/api/admin/create','/api/admin/edit','/api/admin/edit-batch','/api/admin/regenerate-key','/api/admin/remove-device','/api/admin/resolve-reset','/api/admin/site-get','/api/admin/site-save','/api/admin/referrals-save','/api/admin/resellers-list','/api/admin/resellers-create','/api/admin/resellers-edit','/api/admin/resellers-rotate-key','/api/admin/reseller-points-save','/api/reseller/login','/api/reseller/dashboard','/api/reseller/create-license','/api/reseller/edit-license','/api/reseller/regenerate-key','/api/reseller/remove-device','/api/reseller/resolve-reset'].includes(route)) return fail('Not found.',404);
@@ -218,16 +318,22 @@ export default {async fetch(request,env){
     resellerSession=await parseResellerSession(request,env.ADMIN_TOKEN);
     if(!resellerSession) return respond(fail('Reseller session expired or invalid. Sign in with your reseller license key.',401));
   }
-  let data; try{data=await body(request,route==='/api/admin/edit-batch'||route==='/api/admin/site-save'?65536:4096);}catch{return respond(fail('Invalid request.'));}
+  let rawText; try{rawText=await readRawBody(request,route==='/api/admin/edit-batch'||route==='/api/admin/site-save'?65536:4096);}catch{return respond(fail('Invalid request.'));}
+  const bodyWafRule=inspectEdgeWaf(request,url,rawText,route);
+  if(bodyWafRule){
+    await recordWafStrike(env,clientIp,bodyWafRule);
+    return respond(fail('Request blocked by edge application firewall.',403));
+  }
+  let data; try{data=JSON.parse(rawText);}catch{return respond(fail('Invalid request.'));}
   if(!data||typeof data!=='object'||Array.isArray(data)) return respond(fail('Invalid request.'));
-  if(route==='/api/admin/logout')return new Response(JSON.stringify({ok:true}),{headers:{'content-type':'application/json','cache-control':'no-store','set-cookie':'clip_admin=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0'}});
+  if(route==='/api/admin/logout')return new Response(JSON.stringify({ok:true}),{headers:{...BASE_SEC_HEADERS,'content-type':'application/json; charset=utf-8','cache-control':'no-store','set-cookie':'clip_admin=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0'}});
   if(route==='/api/admin/login'){
     if(typeof data.password!=='string'||data.password.length<1||data.password.length>256)return fail('Invalid credentials.',401);
-    const id=env.LICENSES.idFromName('clip-licensing-v1');const ip=request.headers.get('cf-connecting-ip')||'unknown';
+    const id=env.LICENSES.idFromName('clip-licensing-v1');const ip=clientIp||'unknown';
     const result=await env.LICENSES.get(id).fetch('https://internal/api/admin/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({password:data.password,ip:await digest(ip)})});
     if(!result.ok)return fail(result.status===429?'Too many attempts. Try again later.':'Invalid credentials.',result.status);
     const seconds=data.remember===true?REMEMBER_SECONDS:SESSION_SECONDS;
-    const cookie=await newSession(env.ADMIN_TOKEN,seconds);return new Response(JSON.stringify({ok:true}),{headers:{'content-type':'application/json','cache-control':'no-store','set-cookie':'clip_admin='+cookie+'; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age='+seconds}});
+    const cookie=await newSession(env.ADMIN_TOKEN,seconds);return new Response(JSON.stringify({ok:true}),{headers:{...BASE_SEC_HEADERS,'content-type':'application/json; charset=utf-8','cache-control':'no-store','set-cookie':'clip_admin='+cookie+'; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age='+seconds}});
   }
   if(route==='/api/reseller/login'){
     if(!validResellerKey(data.key)) return respond(fail('Enter a valid reseller license key starting with RS-.',401));
@@ -351,7 +457,7 @@ export default {async fetch(request,env){
 }};
 
 export class LicenseStore {
-  constructor(state,env){this.state=state;this.env=env;this.sql=state.storage.sql;this.sql.exec('CREATE TABLE IF NOT EXISTS licenses (id TEXT PRIMARY KEY, key_hash TEXT NOT NULL UNIQUE, label TEXT NOT NULL, max_devices INTEGER NOT NULL, days INTEGER NOT NULL, created_at TEXT NOT NULL, activated_at TEXT, expires_at TEXT, enabled INTEGER NOT NULL DEFAULT 1, message TEXT NOT NULL DEFAULT "", reseller_id TEXT, points_cost INTEGER NOT NULL DEFAULT 0, key_cipher TEXT NOT NULL DEFAULT "", download_count INTEGER NOT NULL DEFAULT 0, last_download_at TEXT)');try{this.sql.exec('ALTER TABLE licenses ADD COLUMN reseller_id TEXT');}catch{}try{this.sql.exec('ALTER TABLE licenses ADD COLUMN points_cost INTEGER NOT NULL DEFAULT 0');}catch{}try{this.sql.exec('ALTER TABLE licenses ADD COLUMN key_cipher TEXT NOT NULL DEFAULT ""');}catch{}try{this.sql.exec('ALTER TABLE licenses ADD COLUMN download_count INTEGER NOT NULL DEFAULT 0');}catch{}try{this.sql.exec('ALTER TABLE licenses ADD COLUMN last_download_at TEXT');}catch{}this.sql.exec('CREATE INDEX IF NOT EXISTS licenses_reseller_id ON licenses(reseller_id)');this.sql.exec('CREATE TABLE IF NOT EXISTS resellers (id TEXT PRIMARY KEY, key_hash TEXT NOT NULL UNIQUE, name TEXT NOT NULL, contact TEXT NOT NULL DEFAULT "", credits_total INTEGER NOT NULL DEFAULT 100, credits_used INTEGER NOT NULL DEFAULT 0, max_days_per_key INTEGER NOT NULL DEFAULT 365, allow_lifetime INTEGER NOT NULL DEFAULT 0, max_devices_per_key INTEGER NOT NULL DEFAULT 3, days INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, expires_at TEXT, enabled INTEGER NOT NULL DEFAULT 1, key_version INTEGER NOT NULL DEFAULT 1, message TEXT NOT NULL DEFAULT "", key_cipher TEXT NOT NULL DEFAULT "")');try{this.sql.exec('ALTER TABLE resellers ADD COLUMN key_cipher TEXT NOT NULL DEFAULT ""');}catch{}this.sql.exec('CREATE TABLE IF NOT EXISTS reseller_points_config (id INTEGER PRIMARY KEY, payload TEXT NOT NULL, updated_at TEXT NOT NULL)');this.sql.exec('CREATE TABLE IF NOT EXISTS devices (license_id TEXT NOT NULL, device_id TEXT NOT NULL, last_ip TEXT NOT NULL, last_seen TEXT NOT NULL, PRIMARY KEY (license_id, device_id))');this.sql.exec('CREATE TABLE IF NOT EXISTS login_attempts (ip_hash TEXT PRIMARY KEY, attempts INTEGER NOT NULL, started INTEGER NOT NULL)');this.sql.exec('CREATE TABLE IF NOT EXISTS validation_rates (ip_hash TEXT PRIMARY KEY, requests INTEGER NOT NULL, started INTEGER NOT NULL)');this.sql.exec('CREATE INDEX IF NOT EXISTS validation_rate_started ON validation_rates(started)');this.sql.exec('CREATE TABLE IF NOT EXISTS license_preferences (license_id TEXT PRIMARY KEY, revision INTEGER NOT NULL, quality INTEGER NOT NULL, names TEXT NOT NULL)');this.sql.exec('CREATE TABLE IF NOT EXISTS reset_requests (id TEXT PRIMARY KEY, license_id TEXT NOT NULL, device_id TEXT NOT NULL, reason TEXT NOT NULL, status TEXT NOT NULL DEFAULT "pending", admin_note TEXT NOT NULL DEFAULT "", created_at TEXT NOT NULL, resolved_at TEXT, notified INTEGER NOT NULL DEFAULT 0)');this.sql.exec('CREATE INDEX IF NOT EXISTS reset_requests_license_created ON reset_requests(license_id, created_at)');this.sql.exec('CREATE TABLE IF NOT EXISTS site_config (id INTEGER PRIMARY KEY, payload TEXT NOT NULL, updated_at TEXT NOT NULL)');this.sql.exec('CREATE TABLE IF NOT EXISTS fx_cache (base TEXT PRIMARY KEY, rates TEXT NOT NULL, fetched_at INTEGER NOT NULL)');this.sql.exec('CREATE TABLE IF NOT EXISTS referral_accounts (device_id TEXT PRIMARY KEY, code TEXT NOT NULL UNIQUE, referred_by TEXT, bonus_credits INTEGER NOT NULL DEFAULT 0, used_credits INTEGER NOT NULL DEFAULT 0, referrals_count INTEGER NOT NULL DEFAULT 0, ip_hash TEXT NOT NULL DEFAULT "", created_at TEXT NOT NULL, hardware_id TEXT NOT NULL DEFAULT "", starter_granted INTEGER NOT NULL DEFAULT -1)');try{this.sql.exec('ALTER TABLE referral_accounts ADD COLUMN hardware_id TEXT NOT NULL DEFAULT ""');}catch{}try{this.sql.exec('ALTER TABLE referral_accounts ADD COLUMN starter_granted INTEGER NOT NULL DEFAULT -1');}catch{}this.sql.exec('CREATE INDEX IF NOT EXISTS referral_accounts_hw ON referral_accounts(hardware_id)');this.sql.exec('CREATE INDEX IF NOT EXISTS referral_accounts_ip ON referral_accounts(ip_hash)');this.sql.exec('CREATE TABLE IF NOT EXISTS referral_claims (id TEXT PRIMARY KEY, referrer_device_id TEXT NOT NULL, referee_device_id TEXT NOT NULL UNIQUE, ip_hash TEXT NOT NULL, created_at TEXT NOT NULL, hardware_id TEXT NOT NULL DEFAULT "")');try{this.sql.exec('ALTER TABLE referral_claims ADD COLUMN hardware_id TEXT NOT NULL DEFAULT ""');}catch{}this.sql.exec('CREATE TABLE IF NOT EXISTS referral_nonces (nonce TEXT PRIMARY KEY, device_id TEXT NOT NULL, created_at INTEGER NOT NULL)');this.sql.exec('CREATE TABLE IF NOT EXISTS referral_consume_log (id TEXT PRIMARY KEY, device_id TEXT NOT NULL, hardware_id TEXT NOT NULL, ip_hash TEXT NOT NULL, url_hash TEXT NOT NULL, created_at INTEGER NOT NULL)');this.sql.exec('CREATE INDEX IF NOT EXISTS referral_consume_log_ip ON referral_consume_log(ip_hash, created_at)');this.sql.exec('CREATE TABLE IF NOT EXISTS referral_config (id INTEGER PRIMARY KEY, payload TEXT NOT NULL, updated_at TEXT NOT NULL)');}
+  constructor(state,env){this.state=state;this.env=env;this.sql=state.storage.sql;this.sql.exec('CREATE TABLE IF NOT EXISTS licenses (id TEXT PRIMARY KEY, key_hash TEXT NOT NULL UNIQUE, label TEXT NOT NULL, max_devices INTEGER NOT NULL, days INTEGER NOT NULL, created_at TEXT NOT NULL, activated_at TEXT, expires_at TEXT, enabled INTEGER NOT NULL DEFAULT 1, message TEXT NOT NULL DEFAULT "", reseller_id TEXT, points_cost INTEGER NOT NULL DEFAULT 0, key_cipher TEXT NOT NULL DEFAULT "", download_count INTEGER NOT NULL DEFAULT 0, last_download_at TEXT)');try{this.sql.exec('ALTER TABLE licenses ADD COLUMN reseller_id TEXT');}catch{}try{this.sql.exec('ALTER TABLE licenses ADD COLUMN points_cost INTEGER NOT NULL DEFAULT 0');}catch{}try{this.sql.exec('ALTER TABLE licenses ADD COLUMN key_cipher TEXT NOT NULL DEFAULT ""');}catch{}try{this.sql.exec('ALTER TABLE licenses ADD COLUMN download_count INTEGER NOT NULL DEFAULT 0');}catch{}try{this.sql.exec('ALTER TABLE licenses ADD COLUMN last_download_at TEXT');}catch{}this.sql.exec('CREATE INDEX IF NOT EXISTS licenses_reseller_id ON licenses(reseller_id)');this.sql.exec('CREATE TABLE IF NOT EXISTS resellers (id TEXT PRIMARY KEY, key_hash TEXT NOT NULL UNIQUE, name TEXT NOT NULL, contact TEXT NOT NULL DEFAULT "", credits_total INTEGER NOT NULL DEFAULT 100, credits_used INTEGER NOT NULL DEFAULT 0, max_days_per_key INTEGER NOT NULL DEFAULT 365, allow_lifetime INTEGER NOT NULL DEFAULT 0, max_devices_per_key INTEGER NOT NULL DEFAULT 3, days INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, expires_at TEXT, enabled INTEGER NOT NULL DEFAULT 1, key_version INTEGER NOT NULL DEFAULT 1, message TEXT NOT NULL DEFAULT "", key_cipher TEXT NOT NULL DEFAULT "")');try{this.sql.exec('ALTER TABLE resellers ADD COLUMN key_cipher TEXT NOT NULL DEFAULT ""');}catch{}this.sql.exec('CREATE TABLE IF NOT EXISTS reseller_points_config (id INTEGER PRIMARY KEY, payload TEXT NOT NULL, updated_at TEXT NOT NULL)');this.sql.exec('CREATE TABLE IF NOT EXISTS devices (license_id TEXT NOT NULL, device_id TEXT NOT NULL, last_ip TEXT NOT NULL, last_seen TEXT NOT NULL, PRIMARY KEY (license_id, device_id))');this.sql.exec('CREATE TABLE IF NOT EXISTS login_attempts (ip_hash TEXT PRIMARY KEY, attempts INTEGER NOT NULL, started INTEGER NOT NULL)');this.sql.exec('CREATE TABLE IF NOT EXISTS validation_rates (ip_hash TEXT PRIMARY KEY, requests INTEGER NOT NULL, started INTEGER NOT NULL)');this.sql.exec('CREATE INDEX IF NOT EXISTS validation_rate_started ON validation_rates(started)');this.sql.exec('CREATE TABLE IF NOT EXISTS license_preferences (license_id TEXT PRIMARY KEY, revision INTEGER NOT NULL, quality INTEGER NOT NULL, names TEXT NOT NULL)');this.sql.exec('CREATE TABLE IF NOT EXISTS reset_requests (id TEXT PRIMARY KEY, license_id TEXT NOT NULL, device_id TEXT NOT NULL, reason TEXT NOT NULL, status TEXT NOT NULL DEFAULT "pending", admin_note TEXT NOT NULL DEFAULT "", created_at TEXT NOT NULL, resolved_at TEXT, notified INTEGER NOT NULL DEFAULT 0)');this.sql.exec('CREATE INDEX IF NOT EXISTS reset_requests_license_created ON reset_requests(license_id, created_at)');this.sql.exec('CREATE TABLE IF NOT EXISTS site_config (id INTEGER PRIMARY KEY, payload TEXT NOT NULL, updated_at TEXT NOT NULL)');this.sql.exec('CREATE TABLE IF NOT EXISTS fx_cache (base TEXT PRIMARY KEY, rates TEXT NOT NULL, fetched_at INTEGER NOT NULL)');this.sql.exec('CREATE TABLE IF NOT EXISTS referral_accounts (device_id TEXT PRIMARY KEY, code TEXT NOT NULL UNIQUE, referred_by TEXT, bonus_credits INTEGER NOT NULL DEFAULT 0, used_credits INTEGER NOT NULL DEFAULT 0, referrals_count INTEGER NOT NULL DEFAULT 0, ip_hash TEXT NOT NULL DEFAULT "", created_at TEXT NOT NULL, hardware_id TEXT NOT NULL DEFAULT "", starter_granted INTEGER NOT NULL DEFAULT -1)');try{this.sql.exec('ALTER TABLE referral_accounts ADD COLUMN hardware_id TEXT NOT NULL DEFAULT ""');}catch{}try{this.sql.exec('ALTER TABLE referral_accounts ADD COLUMN starter_granted INTEGER NOT NULL DEFAULT -1');}catch{}this.sql.exec('CREATE INDEX IF NOT EXISTS referral_accounts_hw ON referral_accounts(hardware_id)');this.sql.exec('CREATE INDEX IF NOT EXISTS referral_accounts_ip ON referral_accounts(ip_hash)');this.sql.exec('CREATE TABLE IF NOT EXISTS referral_claims (id TEXT PRIMARY KEY, referrer_device_id TEXT NOT NULL, referee_device_id TEXT NOT NULL UNIQUE, ip_hash TEXT NOT NULL, created_at TEXT NOT NULL, hardware_id TEXT NOT NULL DEFAULT "")');try{this.sql.exec('ALTER TABLE referral_claims ADD COLUMN hardware_id TEXT NOT NULL DEFAULT ""');}catch{}this.sql.exec('CREATE TABLE IF NOT EXISTS referral_nonces (nonce TEXT PRIMARY KEY, device_id TEXT NOT NULL, created_at INTEGER NOT NULL)');this.sql.exec('CREATE TABLE IF NOT EXISTS referral_consume_log (id TEXT PRIMARY KEY, device_id TEXT NOT NULL, hardware_id TEXT NOT NULL, ip_hash TEXT NOT NULL, url_hash TEXT NOT NULL, created_at INTEGER NOT NULL)');this.sql.exec('CREATE INDEX IF NOT EXISTS referral_consume_log_ip ON referral_consume_log(ip_hash, created_at)');this.sql.exec('CREATE TABLE IF NOT EXISTS referral_config (id INTEGER PRIMARY KEY, payload TEXT NOT NULL, updated_at TEXT NOT NULL)');this.sql.exec('CREATE TABLE IF NOT EXISTS waf_strikes (ip_hash TEXT PRIMARY KEY, strikes INTEGER NOT NULL, window_started INTEGER NOT NULL, banned_until INTEGER NOT NULL DEFAULT 0)');}
   requireActiveReseller(resellerId,keyVersion,now){
     const row=[...this.sql.exec('SELECT * FROM resellers WHERE id=?',resellerId)][0];
     if(!row)return {error:fail('Reseller account not found.',401)};
@@ -458,6 +564,17 @@ export class LicenseStore {
   }
   async fetch(request){
     const route=new URL(request.url).pathname; const data=await request.json(); const sql=this.sql; const now=new Date().toISOString();
+    if(route==='/internal/waf-strike'){
+      const time=Date.now();
+      sql.exec('DELETE FROM waf_strikes WHERE window_started<? AND banned_until<?',time-86400000,time);
+      const row=[...sql.exec('SELECT strikes,window_started,banned_until FROM waf_strikes WHERE ip_hash=?',data.ipHash)][0];
+      const inWindow=row&&time-row.window_started<600000;
+      const nextStrikes=inWindow?(Number(row.strikes||0)+1):1;
+      const nextWindow=inWindow?row.window_started:time;
+      const bannedUntil=nextStrikes>=5?Math.max(Number(row?.banned_until||0),time+3600000):Number(row?.banned_until||0);
+      sql.exec('INSERT INTO waf_strikes (ip_hash,strikes,window_started,banned_until) VALUES (?,?,?,?) ON CONFLICT(ip_hash) DO UPDATE SET strikes=excluded.strikes,window_started=excluded.window_started,banned_until=excluded.banned_until',data.ipHash,nextStrikes,nextWindow,bannedUntil);
+      return json({strikes:nextStrikes,bannedUntil});
+    }
     if(route==='/api/admin/login'){
       const match=await authenticated(data.password,this.env.ADMIN_TOKEN);const time=Date.now();
       const row=[...sql.exec('SELECT attempts,started FROM login_attempts WHERE ip_hash=?',data.ip)][0];

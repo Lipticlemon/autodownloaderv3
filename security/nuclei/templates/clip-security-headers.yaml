@@ -1,0 +1,29 @@
+id: clip-missing-security-headers
+
+info:
+  name: Clip Downloader - Missing Hardened HTTP Security Headers
+  author: clip-downloader-security
+  severity: medium
+  description: >
+    Verifies that Clip Downloader edge endpoints return Strict-Transport-Security,
+    X-Content-Type-Options: nosniff, X-Frame-Options: DENY, and Permissions-Policy.
+  tags: clip-downloader,headers,misconfig,hardening
+
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}/health"
+      - "{{BaseURL}}/"
+
+    matchers-condition: and
+    matchers:
+      - type: status
+        status:
+          - 200
+      - type: dsl
+        dsl:
+          - "!contains(tolower(all_headers), 'strict-transport-security:')"
+          - "!contains(tolower(all_headers), 'x-content-type-options: nosniff')"
+          - "!contains(tolower(all_headers), 'x-frame-options: deny')"
+          - "!contains(tolower(all_headers), 'permissions-policy:')"
+        condition: or

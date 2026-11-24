@@ -1,0 +1,27 @@
+# CrowdSec Cloudflare Worker Bouncer Configuration Template
+# Copy to cloudflare-bouncer.yaml and populate with your CrowdSec LAPI key & Cloudflare token.
+# Never commit cloudflare-bouncer.yaml with live credentials!
+
+crowdsec_lapi_url: http://crowdsec:8080/
+crowdsec_lapi_key: REPLACE_WITH_CSCLI_BOUNCERS_ADD_KEY
+crowdsec_update_frequency: 10s
+
+cloudflare_config:
+  accounts:
+    - id: REPLACE_WITH_CLOUDFLARE_ACCOUNT_ID
+      token: REPLACE_WITH_CLOUDFLARE_API_TOKEN
+      # Sync decisions directly into the CROWDSEC_KV namespace bound in
+      # licensing/wrangler.toml and cloudflare/r2-updates/wrangler.toml
+      ip_list_prefix: clip_crowdsec
+      default_action: ban
+      zones:
+        - zone_id: REPLACE_WITH_CLOUDFLARE_ZONE_ID
+          actions:
+            - ban
+            - captcha
+          routes_to_protect:
+            - "*autodownloader-license.digital-world-9896a4.workers.dev/*"
+            - "*autodownloader-r2.digital-world-9896a4.workers.dev/*"
+
+log_mode: stdout
+log_level: info

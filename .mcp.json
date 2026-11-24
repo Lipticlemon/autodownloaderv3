@@ -1,0 +1,18 @@
+{
+  "mcpServers": {
+    "semgrep": {
+      "command": "uvx",
+      "args": ["semgrep-mcp"],
+      "env": {
+        "SEMGREP_METRICS": "off"
+      }
+    },
+    "strix": {
+      "command": "uvx",
+      "args": ["--from", "strix-agent", "strix", "--mcp"],
+      "env": {
+        "STRIX_CONFIG": "./security/strix/strix.config.yaml"
+      }
+    }
+  }
+}

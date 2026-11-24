@@ -1,0 +1,103 @@
+rules:
+  - id: clip-no-upstream-engine-brand-leak
+    languages: [typescript, javascript, rust, python]
+    severity: ERROR
+    message: >
+      Do not expose upstream downloader identifiers or raw engine filenames in
+      production UI or application code. Use the encrypted Media Core vault abstraction.
+    paths:
+      include:
+        - /v2/src/**
+        - /website/src/**
+        - /reseller/src/**
+        - /licensing/ui-src/**
+      exclude:
+        - "**/*test*"
+        - "**/*.spec.*"
+        - "**/checks.*"
+        - "**/sanitize*"
+    pattern-regex: "(?i)(yt-dlp|youtube-dl|clip-engine\\.exe)"
+
+  - id: clip-no-hardcoded-license-or-reseller-keys
+    languages: [typescript, javascript, rust, python, yaml]
+    severity: ERROR
+    message: >
+      Hardcoded Clip Downloader license key (CD-) or reseller key (RS-) detected.
+      Load credentials from environment variables or Cloudflare Worker secrets.
+    paths:
+      exclude:
+        - "**/checks.*"
+        - "**/*test*"
+        - "**/*.spec.*"
+        - /security/**
+    pattern-regex: "\\b(CD|RS)-[A-Za-z0-9_-]{32}\\b"
+
+  - id: clip-no-dangerous-code-execution
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: >
+      Dynamic code execution or unescaped document.write sink detected.
+      Avoid eval(), new Function(), document.write(), and dangerouslySetInnerHTML.
+    patterns:
+      - pattern-either:
+          - pattern: document.write($VAL)
+          - pattern: eval($VAL)
+          - pattern: new Function(...)
+          - pattern: dangerouslySetInnerHTML
+
+  - id: clip-no-tls-bypass-rust
+    languages: [rust]
+    severity: ERROR
+    message: >
+      TLS certificate verification must never be disabled in reqwest clients.
+    pattern-regex: "danger_accept_invalid_certs\\s*\\(\\s*true\\s*\\)"
+
+  - id: clip-no-tls-bypass-js-py
+    languages: [typescript, javascript, python]
+    severity: ERROR
+    message: >
+      TLS certificate validation bypass detected. Keep strict HTTPS verification enabled.
+    pattern-regex: "(NODE_TLS_REJECT_UNAUTHORIZED\\s*=\\s*['\"]?0|rejectUnauthorized\\s*:\\s*false|verify\\s*=\\s*False)"
+
+  - id: clip-no-python-shell-true
+    languages: [python]
+    severity: ERROR
+    message: >
+      Avoid subprocess calls with shell=True to prevent command injection.
+      Pass an explicit argument list instead.
+    pattern-either:
+      - pattern: subprocess.run(..., shell=True, ...)
+      - pattern: subprocess.Popen(..., shell=True, ...)
+      - pattern: subprocess.call(..., shell=True, ...)
+      - pattern: subprocess.check_output(..., shell=True, ...)
+
+  - id: clip-no-insecure-api-url
+    languages: [typescript, javascript, rust]
+    severity: ERROR
+    message: >
+      Licensing, update, and reseller endpoints must use HTTPS (except localhost).
+    paths:
+      exclude:
+        - "**/*test*"
+        - "**/checks.*"
+        - /security/**
+    pattern-regex: "http://(?!localhost|127\\.0\\.0\\.1|internal)[A-Za-z0-9.-]*digital-world-9896a4\\.workers\\.dev"
+
+  - id: clip-no-wildcard-cors-with-credentials
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: >
+      Never combine wildcard Access-Control-Allow-Origin with credentials or
+      authenticated admin/reseller routes.
+    pattern-regex: "access-control-allow-origin['\"]?\\s*:\\s*['\"]\\*['\"][\\s\\S]{0,200}access-control-allow-credentials['\"]?\\s*:\\s*['\"]?true"
+
+  - id: clip-gha-untrusted-expression-injection
+    languages: [yaml]
+    severity: ERROR
+    message: >
+      Untrusted GitHub event fields interpolated directly into a shell run block
+      can allow script injection. Bind values through an intermediate env: variable.
+    paths:
+      include:
+        - /.github/workflows/**
+    pattern-regex: "run:\\s*\\|?[\\s\\S]{0,400}\\$\\{\\{\\s*github\\.event\\.(issue|pull_request|comment|head_commit|discussion)\\.(title|body|message|head\\.ref)"

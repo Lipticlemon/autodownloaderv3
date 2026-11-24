@@ -5,3 +5,14 @@ compatibility_date = "2025-02-01"
 [[r2_buckets]]
 binding = "RELEASES"
 bucket_name = "autodownloader"
+
+# Optional CrowdSec Cloudflare Worker Bouncer KV namespace (see security/crowdsec/):
+# [[kv_namespaces]]
+# binding = "CROWDSEC_KV"
+# id = "REPLACE_WITH_YOUR_CROWDSEC_KV_ID"
+#
+# Optional Worker secrets (configure via `wrangler secret put`):
+#   SAFELINE_ORIGIN_SECRET  - enforces SafeLine gateway origin-lock
+#   CROWDSEC_LAPI_URL       - direct CrowdSec LAPI HTTPS URL
+#   CROWDSEC_BOUNCER_KEY    - CrowdSec LAPI bouncer API key
+

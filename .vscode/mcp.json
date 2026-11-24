@@ -1,0 +1,20 @@
+{
+  "servers": {
+    "semgrep": {
+      "type": "stdio",
+      "command": "uvx",
+      "args": ["semgrep-mcp"],
+      "env": {
+        "SEMGREP_METRICS": "off"
+      }
+    },
+    "strix": {
+      "type": "stdio",
+      "command": "uvx",
+      "args": ["--from", "strix-agent", "strix", "--mcp"],
+      "env": {
+        "STRIX_CONFIG": "${workspaceFolder}/security/strix/strix.config.yaml"
+      }
+    }
+  }
+}

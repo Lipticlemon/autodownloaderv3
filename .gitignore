@@ -41,3 +41,10 @@
 /license-live-check.ps1
 /licensing/runs/
 /licensing/admin-ui.txt
+# Security stack local secrets, persistent volumes & generated scan outputs
+/security/safeline/.env
+/security/safeline/data/
+/security/safeline/nginx-origin-secret.conf
+/security/crowdsec/cloudflare-bouncer.yaml
+/security-reports/
+

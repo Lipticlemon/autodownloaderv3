@@ -1,0 +1,42 @@
+id: clip-r2-traversal-and-method-enforcement
+
+info:
+  name: Clip Downloader R2 Proxy - Path Traversal or Disallowed Method Bypass
+  author: clip-downloader-security
+  severity: high
+  description: >
+    Ensures the Cloudflare R2 release proxy strictly rejects path traversal,
+    encoded slashes, hidden dotfiles, and non-GET/HEAD write methods.
+  tags: clip-downloader,r2,traversal,methods
+
+http:
+  - raw:
+      - |
+        GET /v2/packages/..%2Fsecret.txt HTTP/1.1
+        Host: {{Hostname}}
+        User-Agent: Mozilla/5.0 ClipSecurityCheck/1.0
+      - |
+        GET /engine/..%5Csecret.exe HTTP/1.1
+        Host: {{Hostname}}
+        User-Agent: Mozilla/5.0 ClipSecurityCheck/1.0
+      - |
+        GET /v2/packages/.env HTTP/1.1
+        Host: {{Hostname}}
+        User-Agent: Mozilla/5.0 ClipSecurityCheck/1.0
+
+    matchers:
+      - type: status
+        status:
+          - 200
+
+  - method: PUT
+    path:
+      - "{{BaseURL}}/v2/latest.json"
+    headers:
+      Content-Type: application/json
+    body: '{"version":"9.9.9"}'
+
+    matchers:
+      - type: dsl
+        dsl:
+          - "status_code != 405 && status_code != 403"

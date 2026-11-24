@@ -1,0 +1,84 @@
+# Strix Autonomous AI Pentester Configuration for Clip Downloader
+# Repository: https://github.com/usestrix/strix
+# Usage (local): strix --config security/strix/strix.config.yaml --non-interactive
+# Usage (MCP): configured automatically in .mcp.json and .vscode/mcp.json
+
+project:
+  name: clip-downloader
+  description: >
+    Clip Downloader full-stack security assessment covering Cloudflare Workers
+    (Licensing Durable Object API + R2 Release Proxy), React Website & Reseller
+    Portal, and Tauri v2 Windows desktop app + encrypted Media Core vault.
+
+targets:
+  - name: licensing-worker
+    type: web_api
+    url: https://autodownloader-license.digital-world-9896a4.workers.dev
+    scope:
+      include:
+        - /health
+        - /api/public/site
+        - /api/validate
+        - /api/session/heartbeat
+        - /api/download-event
+        - /api/preferences
+        - /api/license-info
+        - /api/reset-request
+        - /api/referral/*
+        - /api/reseller/*
+        - /api/admin/*
+      exclude:
+        - /api/admin/edit-batch
+    notes: >
+      Verify strict authentication boundaries, CSRF/Origin checks, Ed25519 proof
+      integrity, referral anti-farming, reseller cross-tenant isolation, and
+      Edge Layer 7 WAF + CrowdSec behavioral auto-ban protections.
+
+  - name: r2-updates-worker
+    type: web_api
+    url: https://autodownloader-r2.digital-world-9896a4.workers.dev
+    scope:
+      include:
+        - /health
+        - /v2/latest.json
+        - /v2/packages/*
+        - /engine/*
+    notes: >
+      Verify GET/HEAD-only enforcement, path traversal rejection, manifest
+      integrity, security headers, and Edge WAF enforcement.
+
+  - name: public-website
+    type: web_app
+    url: https://clip-downloader.digital-world-9896a4.workers.dev
+
+  - name: reseller-portal
+    type: web_app
+    url: https://clip-downloader-reseller.digital-world-9896a4.workers.dev
+
+  - name: local-source-code
+    type: repository
+    path: .
+    include:
+      - licensing/
+      - cloudflare/r2-updates/
+      - v2/src/
+      - v2/src-tauri/src/
+      - v2/media-core/
+      - website/src/
+      - reseller/src/
+
+skills:
+  - security/strix/skills/clip-licensing-pentest.md
+  - security/strix/skills/clip-r2-and-desktop-audit.md
+
+safety:
+  non_destructive: true
+  max_requests_per_second: 5
+  respect_rate_limits: true
+  do_not_exfiltrate_secrets: true
+
+reporting:
+  output_dir: security-reports/strix
+  formats:
+    - markdown
+    - sarif

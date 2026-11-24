@@ -1,0 +1,36 @@
+id: clip-auth-boundary-bypass
+
+info:
+  name: Clip Downloader - Unauthenticated Admin or Reseller Endpoint Access
+  author: clip-downloader-security
+  severity: critical
+  description: >
+    Probes protected admin and reseller API endpoints without credentials or with
+    forged headers to confirm strict 401/403 enforcement.
+  tags: clip-downloader,auth,access-control
+
+http:
+  - method: POST
+    path:
+      - "{{BaseURL}}/api/admin/list"
+      - "{{BaseURL}}/api/admin/resellers-list"
+      - "{{BaseURL}}/api/admin/site-get"
+      - "{{BaseURL}}/api/reseller/dashboard"
+    headers:
+      Content-Type: application/json
+      Origin: "{{BaseURL}}"
+      Authorization: "Bearer RSL-00000000-0000-0000-0000-000000000000.1.9999999999999.aaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    body: "{}"
+
+    matchers-condition: and
+    matchers:
+      - type: status
+        status:
+          - 200
+      - type: word
+        part: body
+        words:
+          - "licenses"
+          - "resellers"
+          - "config"
+        condition: or

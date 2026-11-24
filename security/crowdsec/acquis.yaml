@@ -1,0 +1,7 @@
+# CrowdSec Log Acquisition for Clip Downloader + SafeLine Reverse Proxy
+filenames:
+  - /var/log/safeline/access.log
+  - /var/log/safeline/error.log
+  - /var/log/safeline/*.log
+labels:
+  type: nginx

@@ -1,0 +1,39 @@
+id: clip-cors-untrusted-origin
+
+info:
+  name: Clip Downloader - Untrusted Origin Accepted on Privileged APIs
+  author: clip-downloader-security
+  severity: high
+  description: >
+    Verifies that untrusted cross-origin requests to admin and reseller APIs are
+    blocked and never reflected in Access-Control-Allow-Origin.
+  tags: clip-downloader,cors,csrf
+
+http:
+  - method: OPTIONS
+    path:
+      - "{{BaseURL}}/api/reseller/login"
+      - "{{BaseURL}}/api/reseller/dashboard"
+    headers:
+      Origin: "https://evil.example"
+      Access-Control-Request-Method: "POST"
+
+    matchers:
+      - type: dsl
+        dsl:
+          - "status_code == 200 || status_code == 204"
+          - "contains(tolower(all_headers), 'access-control-allow-origin: https://evil.example')"
+        condition: or
+
+  - method: POST
+    path:
+      - "{{BaseURL}}/api/admin/login"
+    headers:
+      Content-Type: application/json
+      Origin: "https://evil.example"
+    body: '{"password":"probe-invalid-password"}'
+
+    matchers:
+      - type: dsl
+        dsl:
+          - "status_code != 403"

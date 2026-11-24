@@ -1,0 +1,15 @@
+type: leaky
+name: clip-downloader/referral-abuse
+description: "Detect automated referral farming, nonce replay, and free-clip abuse against Clip Downloader"
+filter: >-
+  evt.Meta.log_type == 'http_access-log' &&
+  evt.Meta.http_path startsWith '/api/referral/' &&
+  evt.Meta.http_status in ['400', '403', '409', '429']
+groupby: evt.Meta.source_ip
+capacity: 6
+leakspeed: 20s
+blackhole: 10m
+labels:
+  service: clip-licensing
+  type: abuse
+  remediation: true

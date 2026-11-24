@@ -1,0 +1,54 @@
+# CrowdSec Behavioral IPS + Cloudflare Worker Bouncer Stack for Clip Downloader
+# Upstream: https://github.com/crowdsecurity/crowdsec
+#
+# Feeds real-time crowdsourced threat blocklists + Clip Downloader behavioral
+# scenarios directly into Cloudflare Workers (via CROWDSEC_KV or CROWDSEC_LAPI_URL).
+
+services:
+  crowdsec:
+    image: crowdsecurity/crowdsec:v1.6.4
+    container_name: clip-crowdsec
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      COLLECTIONS: >-
+        crowdsecurity/nginx
+        crowdsecurity/http-cve
+        crowdsecurity/base-http-scenarios
+        crowdsecurity/whitelist-good-actors
+      CUSTOM_HOSTNAME: clip-downloader-ips
+      GID: "1000"
+      TZ: UTC
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ./acquis.yaml:/etc/crowdsec/acquis.yaml:ro
+      - ./profiles.yaml:/etc/crowdsec/profiles.yaml:ro
+      - ./scenarios/clip-license-bruteforce.yaml:/etc/crowdsec/scenarios/clip-license-bruteforce.yaml:ro
+      - ./scenarios/clip-referral-abuse.yaml:/etc/crowdsec/scenarios/clip-referral-abuse.yaml:ro
+      - ./scenarios/clip-r2-scraping.yaml:/etc/crowdsec/scenarios/clip-r2-scraping.yaml:ro
+      - ${SAFELINE_LOG_DIR:-../safeline/data/logs/nginx}:/var/log/safeline:ro
+      - crowdsec-db:/var/lib/crowdsec/data
+      - crowdsec-config:/etc/crowdsec
+    healthcheck:
+      test: ["CMD", "cscli", "lapi", "status"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+
+  crowdsec-cloudflare-worker-bouncer:
+    image: crowdsecurity/cloudflare-worker-bouncer:v0.2.1
+    container_name: clip-crowdsec-cf-bouncer
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      crowdsec:
+        condition: service_healthy
+    volumes:
+      - ./cloudflare-bouncer.yaml:/etc/crowdsec/bouncers/crowdsec-cloudflare-worker-bouncer.yaml:ro
+
+volumes:
+  crowdsec-db:
+  crowdsec-config:

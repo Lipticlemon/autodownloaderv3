@@ -1,0 +1,41 @@
+# Trivy unified configuration for Clip Downloader
+# Covers SCA dependencies, IaC/Docker/CI misconfigurations, and secret detection.
+
+scan:
+  scanners:
+    - vuln
+    - misconfig
+    - secret
+  skip-dirs:
+    - node_modules
+    - dist
+    - target
+    - public/assets
+    - website/public/images
+    - licensing/runs
+    - clip-downloader
+    - security/nuclei/templates
+  skip-files:
+    - "**/*.pak"
+    - "**/*.exe"
+    - "**/*.msi"
+    - "**/*.zip"
+
+severity:
+  - MEDIUM
+  - HIGH
+  - CRITICAL
+
+pkg:
+  types:
+    - os
+    - library
+
+misconfiguration:
+  include-non-failures: false
+
+secret:
+  config: ""
+
+db:
+  no-progress: true

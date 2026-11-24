@@ -1,0 +1,147 @@
+name: Security - Semgrep, Trivy & TruffleHog
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: '0 4 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  security-events: write
+
+concurrency:
+  group: security-sast-sca-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  semgrep:
+    name: Semgrep SAST & Custom Rules
+    runs-on: ubuntu-latest
+    container:
+      image: semgrep/semgrep:latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Run Semgrep SAST + Clip Downloader Custom Rulepack
+        env:
+          SEMGREP_SEND_METRICS: 'off'
+        run: |
+          semgrep scan \
+            --config .semgrep/rules.yml \
+            --config p/secrets \
+            --config p/owasp-top-ten \
+            --config p/typescript \
+            --config p/rust \
+            --config p/python \
+            --severity ERROR \
+            --sarif --output semgrep.sarif \
+            --error
+
+      - name: Upload Semgrep SARIF
+        if: always() && hashFiles('semgrep.sarif') != ''
+        uses: github/codeql-action/upload-sarif@v3
+        continue-on-error: true
+        with:
+          sarif_file: semgrep.sarif
+          category: semgrep
+
+      - name: Upload Semgrep Report Artifact
+        if: always() && hashFiles('semgrep.sarif') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: semgrep-sarif-report
+          path: semgrep.sarif
+          retention-days: 30
+
+  trivy:
+    name: Trivy SCA, Misconfig, Secrets & SBOM
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run Trivy Vulnerability, Misconfig & Secret Scan (SARIF)
+        uses: aquasecurity/trivy-action@0.30.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          trivy-config: trivy.yaml
+          severity: HIGH,CRITICAL
+          exit-code: '1'
+          format: sarif
+          output: trivy-results.sarif
+
+      - name: Generate CycloneDX SBOM
+        if: always()
+        uses: aquasecurity/trivy-action@0.30.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          trivy-config: trivy.yaml
+          format: cyclonedx
+          output: sbom-cyclonedx.json
+
+      - name: Upload Trivy SARIF
+        if: always() && hashFiles('trivy-results.sarif') != ''
+        uses: github/codeql-action/upload-sarif@v3
+        continue-on-error: true
+        with:
+          sarif_file: trivy-results.sarif
+          category: trivy
+
+      - name: Upload CycloneDX SBOM Artifact
+        if: always() && hashFiles('sbom-cyclonedx.json') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: trivy-cyclonedx-sbom
+          path: sbom-cyclonedx.json
+          retention-days: 30
+
+  trufflehog:
+    name: TruffleHog Verified Secret Scan
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout full Git history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Run TruffleHog Secret Verification
+        uses: trufflesecurity/trufflehog@main
+        with:
+          extra_args: --results=verified,unknown --fail
+
+  worker-security-checks:
+    name: Edge WAF, CrowdSec, SafeLine & Licensing Checks
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup Python for REAL_SQLITE verification
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Verify Admin Portal Embedding
+        run: node licensing/build-admin.mjs
+
+      - name: Run Licensing Worker & Edge WAF / CrowdSec / SafeLine Unit Tests
+        run: |
+          node licensing/checks.mjs
+          REAL_SQLITE=1 node licensing/checks.mjs
+
+      - name: Run R2 Updates Worker & Edge WAF Unit Tests
+        run: node cloudflare/r2-updates/checks.mjs

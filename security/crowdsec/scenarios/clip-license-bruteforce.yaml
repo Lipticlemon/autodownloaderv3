@@ -1,0 +1,15 @@
+type: leaky
+name: clip-downloader/license-bruteforce
+description: "Detect brute-force attempts against Clip Downloader admin, reseller, and license validation APIs"
+filter: >-
+  evt.Meta.log_type == 'http_access-log' &&
+  (evt.Meta.http_path startsWith '/api/admin/' || evt.Meta.http_path startsWith '/api/reseller/' || evt.Meta.http_path == '/api/validate') &&
+  evt.Meta.http_status in ['401', '403', '429']
+groupby: evt.Meta.source_ip
+capacity: 8
+leakspeed: 15s
+blackhole: 5m
+labels:
+  service: clip-licensing
+  type: bruteforce
+  remediation: true

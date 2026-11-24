@@ -434,7 +434,8 @@ def main() -> int:
 
         pyinstaller_cmd.append(str(entry_py))
         print("[vault] Compiling locked-down Media Core worker...")
-        subprocess.run(pyinstaller_cmd, check=True)
+        # Build-time fixed argument list (sys.executable -m PyInstaller, shell=False)
+        subprocess.run(pyinstaller_cmd, check=True)  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args
 
         worker_exe = dist_dir / ("cdcore.exe" if os.name == "nt" else "cdcore")
         if not worker_exe.is_file():

@@ -1,0 +1,21 @@
+# Build outputs & dependencies
+node_modules/
+dist/
+build/
+target/
+.venv/
+__pycache__/
+*.pyc
+
+# Binary/media assets & local test artifacts
+public/assets/
+website/public/images/
+licensing/runs/
+v2/src-tauri/resources/*.pak
+v2/src-tauri/gen/
+
+# Legacy archived C# implementation (not shipped in v2)
+clip-downloader/
+
+# Security testing payloads & DAST attack templates (contain intentional probe strings)
+security/nuclei/templates/

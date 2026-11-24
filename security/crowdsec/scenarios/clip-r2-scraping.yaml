@@ -1,0 +1,15 @@
+type: leaky
+name: clip-downloader/r2-traversal-or-scraping
+description: "Detect path traversal, probing, or unauthorized write attempts on Clip Downloader R2 release proxy"
+filter: >-
+  evt.Meta.log_type == 'http_access-log' &&
+  (evt.Meta.http_path startsWith '/v2/' || evt.Meta.http_path startsWith '/engine/') &&
+  evt.Meta.http_status in ['400', '403', '404', '405']
+groupby: evt.Meta.source_ip
+capacity: 10
+leakspeed: 10s
+blackhole: 10m
+labels:
+  service: clip-r2-updates
+  type: scan
+  remediation: true

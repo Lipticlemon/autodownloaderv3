@@ -1,0 +1,16 @@
+# CrowdSec Remediation Profiles for Clip Downloader
+name: clip_high_confidence_ban
+filters:
+  - Alert.Remediation == true && Alert.GetScope() == "Ip" && (Alert.GetScenario() startsWith "clip-downloader/" || Alert.GetScenario() contains "cve" || Alert.GetScenario() contains "sqli")
+decisions:
+  - type: ban
+    duration: 24h
+on_success: break
+---
+name: default_ip_remediation
+filters:
+  - Alert.Remediation == true && Alert.GetScope() == "Ip"
+decisions:
+  - type: ban
+    duration: 4h
+on_success: break

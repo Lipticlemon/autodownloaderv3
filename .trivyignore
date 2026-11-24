@@ -1,0 +1,2 @@
+# Trivy ignore file — only list explicitly reviewed, non-applicable findings with justification.
+# Currently empty: zero suppressed vulnerabilities, misconfigurations, or secrets.

@@ -1,0 +1,132 @@
+name: Security DAST - Nuclei & Strix
+
+on:
+  workflow_run:
+    workflows:
+      - Test and Deploy Licensing Worker
+      - Test and Deploy R2 Updates Worker
+      - Build and Deploy Clip Downloader Website
+      - Build and Deploy Clip Downloader Reseller Portal
+    types: [completed]
+  schedule:
+    - cron: '0 5 * * 1'
+  workflow_dispatch:
+    inputs:
+      run_strix:
+        description: 'Run Strix autonomous AI pentest (requires LLM API key secret)'
+        required: false
+        default: 'true'
+        type: string
+
+permissions:
+  contents: read
+  security-events: write
+
+concurrency:
+  group: security-dast
+  cancel-in-progress: true
+
+jobs:
+  nuclei-dast:
+    name: Nuclei Live Edge & API Security Scan
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build target list
+        run: |
+          cat <<'EOF' > nuclei-targets.txt
+          https://autodownloader-license.digital-world-9896a4.workers.dev
+          https://autodownloader-r2.digital-world-9896a4.workers.dev
+          https://clip-downloader.digital-world-9896a4.workers.dev
+          https://clip-downloader-reseller.digital-world-9896a4.workers.dev
+          EOF
+
+      - name: Run Nuclei Custom Clip Downloader Templates
+        uses: projectdiscovery/nuclei-action@main
+        with:
+          target-list: nuclei-targets.txt
+          templates: security/nuclei/templates
+          sarif-export: nuclei-custom.sarif
+          markdown-export: nuclei-custom-md
+          flags: -severity medium,high,critical -timeout 10 -retries 1
+
+      - name: Run Nuclei Official Misconfiguration & Exposure Templates
+        uses: projectdiscovery/nuclei-action@main
+        continue-on-error: true
+        with:
+          target-list: nuclei-targets.txt
+          sarif-export: nuclei-official.sarif
+          flags: -tags misconfig,exposure,takeover,ssl -severity high,critical -timeout 10 -retries 1
+
+      - name: Upload Nuclei SARIF
+        if: always() && hashFiles('nuclei-custom.sarif') != ''
+        uses: github/codeql-action/upload-sarif@v3
+        continue-on-error: true
+        with:
+          sarif_file: nuclei-custom.sarif
+          category: nuclei-custom
+
+      - name: Upload Nuclei Reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nuclei-dast-reports
+          path: |
+            nuclei-custom.sarif
+            nuclei-official.sarif
+            nuclei-custom-md
+          if-no-files-found: ignore
+          retention-days: 30
+
+  strix-pentest:
+    name: Strix Autonomous AI Pentest
+    runs-on: ubuntu-latest
+    if: ${{ github.event_name != 'workflow_dispatch' || github.event.inputs.run_strix != 'false' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check LLM API key availability for Strix
+        id: strix_check
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          STRIX_LLM_API_KEY: ${{ secrets.STRIX_LLM_API_KEY }}
+        run: |
+          if [[ -n "$STRIX_LLM_API_KEY" || -n "$OPENAI_API_KEY" || -n "$ANTHROPIC_API_KEY" || -n "$GEMINI_API_KEY" ]]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Strix autonomous AI pentest skipped because no LLM key secret (STRIX_LLM_API_KEY, OPENAI_API_KEY, ANTHROPIC_API_KEY, or GEMINI_API_KEY) is configured in repository secrets."
+          fi
+
+      - name: Setup uv for Strix
+        if: steps.strix_check.outputs.enabled == 'true'
+        uses: astral-sh/setup-uv@v5
+
+      - name: Run Strix Non-Destructive Pentest with Clip Downloader Skills
+        if: steps.strix_check.outputs.enabled == 'true'
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          STRIX_LLM_API_KEY: ${{ secrets.STRIX_LLM_API_KEY }}
+        run: |
+          mkdir -p security-reports/strix
+          uvx --from strix-agent strix \
+            --non-interactive \
+            --target https://autodownloader-license.digital-world-9896a4.workers.dev \
+            --target https://autodownloader-r2.digital-world-9896a4.workers.dev \
+            --instruction "Follow security/strix/strix.config.yaml and skills security/strix/skills/clip-licensing-pentest.md and security/strix/skills/clip-r2-and-desktop-audit.md. Non-destructive assessment only."
+
+      - name: Upload Strix Pentest Report
+        if: always() && steps.strix_check.outputs.enabled == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: strix-pentest-report
+          path: security-reports/strix
+          if-no-files-found: ignore
+          retention-days: 30
