@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CardGiftcard
 import androidx.compose.material.icons.rounded.Download
@@ -36,9 +37,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -48,6 +52,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import com.lipticlemon.clipdownloader.engine.AppLogic
@@ -215,7 +221,11 @@ private fun ClipDownloaderRoot(
     LaunchedEffect(coord.toastMessage) {
         val msg = coord.toastMessage
         if (!msg.isNullOrBlank()) {
-            snackbarHost.showSnackbar(msg)
+            snackbarHost.currentSnackbarData?.dismiss()
+            snackbarHost.showSnackbar(
+                message = msg.take(140),
+                duration = SnackbarDuration.Short,
+            )
             DownloadCoordinator.clearToast()
         }
     }
@@ -223,7 +233,12 @@ private fun ClipDownloaderRoot(
     LaunchedEffect(coord.lastError) {
         val err = coord.lastError
         if (!err.isNullOrBlank()) {
-            snackbarHost.showSnackbar(err)
+            snackbarHost.currentSnackbarData?.dismiss()
+            snackbarHost.showSnackbar(
+                message = err.take(150),
+                actionLabel = "OK",
+                duration = SnackbarDuration.Short,
+            )
             DownloadCoordinator.clearError()
         }
     }
@@ -252,6 +267,7 @@ private fun ClipDownloaderRoot(
             busy = ui.authBusy,
             error = ui.authError,
             referralStatus = ui.referralStatus,
+            initialLicenseKey = ui.savedLicenseKeyDraft,
             onActivateLicense = { viewModel.activateLicense(it) },
             onContinueFreeClips = { viewModel.continueWithFreeClips(it) },
         )
@@ -259,7 +275,30 @@ private fun ClipDownloaderRoot(
     }
 
     Scaffold(
-        snackbarHost = { SnackbarHost(snackbarHost) },
+        snackbarHost = {
+            SnackbarHost(snackbarHost) { data ->
+                Snackbar(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                    action = data.visuals.actionLabel?.let { actionLabel ->
+                        {
+                            TextButton(onClick = { data.dismiss() }) {
+                                Text(actionLabel, color = MaterialTheme.colorScheme.primary)
+                            }
+                        }
+                    },
+                ) {
+                    Text(
+                        text = data.visuals.message,
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        },
         topBar = {
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -360,6 +399,8 @@ private fun ClipDownloaderRoot(
                     onCancelDownload = { DownloadCoordinator.cancelActiveDownload() },
                     onSelectTab = { viewModel.selectDownloaderTab(it) },
                     onRemoveQueueItem = { DownloadCoordinator.removeQueueItem(it) },
+                    onRetryQueueItem = { viewModel.retryQueueItem(it) },
+                    onRetryLastFailed = { viewModel.retryLastFailed() },
                     onClearCompletedQueue = { DownloadCoordinator.clearCompletedQueueItems() },
                     onClearLogs = { DownloadCoordinator.clearLogs() },
                     onLaunchFloating = onLaunchFloating,
@@ -424,6 +465,7 @@ private fun ClipDownloaderRoot(
                     onRenameSlot = { idx, name -> viewModel.renameFolderSlot(idx, name) },
                     onTestSound = { viewModel.testCompletionSound() },
                     onCheckUpdates = { viewModel.checkForUpdatesManual() },
+                    onRefreshMediaCore = { viewModel.refreshMediaCoreNow() },
                     onOpenLicense = { viewModel.openLicenseModal() },
                     onOpenReferral = { viewModel.openReferralModal() },
                 )

@@ -27,6 +27,7 @@ import com.lipticlemon.clipdownloader.security.SecurityGuard
 import com.lipticlemon.clipdownloader.service.CoordinatorState
 import com.lipticlemon.clipdownloader.service.DownloadCoordinator
 import com.lipticlemon.clipdownloader.service.FloatingQuickPasteService
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -34,6 +35,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 data class UiState(
@@ -69,12 +71,16 @@ data class UiState(
     val showReferralModal: Boolean = false,
     val authBusy: Boolean = false,
     val authError: String? = null,
+    val savedLicenseKeyDraft: String = "",
     val resetBusy: Boolean = false,
     val resetMessage: String? = null,
     val referralBusy: Boolean = false,
     val referralMessage: String? = null,
     val cloudSyncStatus: String? = null,
     val lastSyncTimeMs: Long = 0L,
+    val engineVersion: String = "",
+    val engineUpdateBusy: Boolean = false,
+    val engineUpdateMessage: String? = null,
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -103,6 +109,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
 
+            // Silently keep embedded Media Core extractors fresh in background (24h throttled, never blocks startup)
+            viewModelScope.launch(Dispatchers.IO) {
+                app.mediaCore.ensureFreshEngineInBackground()
+                val ver = app.mediaCore.installedEngineVersion()
+                if (ver.isNotBlank()) {
+                    _ui.update { it.copy(engineVersion = ver) }
+                }
+            }
+
             // Check mandatory security update feed
             app.updater.checkForUpdates().onSuccess { info ->
                 if (info.updateRequired) {
@@ -111,24 +126,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
 
-            // Try auto-validating encrypted saved license key
+            // Try auto-validating encrypted saved license key (with automatic retry on transient network glitch)
             val savedKey = app.vault.loadLicenseKey()
             val deviceId = app.vault.getOrCreateDeviceId()
+            var savedKeyFailure: String? = null
             if (!savedKey.isNullOrBlank()) {
-                val res = app.apiClient.validateLicense(savedKey, deviceId)
+                var res = app.apiClient.validateLicense(savedKey, deviceId)
+                if (res.isFailure) {
+                    delay(1_500L)
+                    res = app.apiClient.validateLicense(savedKey, deviceId)
+                }
                 res.onSuccess { status ->
                     if (status.active) {
+                        // Re-save to guarantee dual-layer encrypted vault persistence after updates
+                        app.vault.saveLicenseKey(savedKey)
                         val syncedSettings = app.repository.syncCloudPreferences(loadedSettings, writeLocal = false)
                             .getOrDefault(loadedSettings)
                         DownloadCoordinator.updateSettings(syncedSettings)
                         DownloadCoordinator.setAuthState(isLicensed = true, referralStatus = null)
                         app.repository.flushPendingLicensedDownloads()
+                        val details = app.apiClient.fetchLicenseDetails().getOrNull()
                         _ui.update {
                             it.copy(
                                 initializing = false,
                                 unlocked = true,
                                 freeClipMode = false,
+                                savedLicenseKeyDraft = savedKey,
                                 licenseStatus = status,
+                                licenseDetails = details,
                                 mandatoryUpdate = SecurityGuard.currentLockout(),
                             )
                         }
@@ -137,11 +162,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         _ui.update {
                             it.copy(
                                 initializing = false,
+                                savedLicenseKeyDraft = savedKey,
                                 mandatoryUpdate = SecurityGuard.currentLockout(),
                             )
                         }
                         return@launch
+                    } else {
+                        savedKeyFailure = status.message.ifBlank {
+                            "Saved license key could not be activated (${status.status})."
+                        }
                     }
+                }.onFailure { err ->
+                    savedKeyFailure = err.message ?: "Could not verify saved license key. Check your connection and tap Activate License."
                 }
             }
 
@@ -153,6 +185,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 it.copy(
                     initializing = false,
                     unlocked = false,
+                    savedLicenseKeyDraft = savedKey.orEmpty(),
+                    authError = savedKeyFailure,
                     referralStatus = refStatus,
                     mandatoryUpdate = SecurityGuard.currentLockout(),
                 )
@@ -224,12 +258,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     DownloadCoordinator.updateSettings(synced)
                     DownloadCoordinator.setAuthState(isLicensed = true, referralStatus = _ui.value.referralStatus)
                     app.repository.flushPendingLicensedDownloads()
+                    val details = app.apiClient.fetchLicenseDetails().getOrNull()
                     _ui.update {
                         it.copy(
                             authBusy = false,
                             unlocked = true,
                             freeClipMode = false,
+                            savedLicenseKeyDraft = rawKey.trim(),
                             licenseStatus = status,
+                            licenseDetails = details,
                             authError = null,
                         )
                     }
@@ -309,6 +346,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             it.copy(
                 unlocked = false,
                 freeClipMode = false,
+                savedLicenseKeyDraft = "",
                 licenseStatus = null,
                 licenseDetails = null,
                 showLicenseModal = false,
@@ -626,6 +664,43 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun refreshMediaCoreNow() {
+        viewModelScope.launch {
+            _ui.update { it.copy(engineUpdateBusy = true, engineUpdateMessage = "Updating Media Core extractors...") }
+            val result = withContext(Dispatchers.IO) {
+                app.mediaCore.updateMediaCore(force = true, preferNightly = false) { line ->
+                    DownloadCoordinator.appendLog(line)
+                }
+            }
+            result.onSuccess { outcome ->
+                val msg = if (outcome.updated) {
+                    "Media Core updated to ${outcome.version}."
+                } else {
+                    "Media Core is already up to date (${outcome.version})."
+                }
+                _ui.update {
+                    it.copy(
+                        engineUpdateBusy = false,
+                        engineVersion = outcome.version,
+                        engineUpdateMessage = msg,
+                    )
+                }
+                DownloadCoordinator.pushToast(msg)
+            }.onFailure { err ->
+                val msg = err.message ?: "Could not refresh Media Core right now."
+                _ui.update { it.copy(engineUpdateBusy = false, engineUpdateMessage = msg) }
+            }
+        }
+    }
+
+    fun retryQueueItem(id: String) {
+        DownloadCoordinator.retryQueueItem(app, id)
+    }
+
+    fun retryLastFailed() {
+        DownloadCoordinator.retryLastFailed(app)
+    }
+
     fun downloadAndInstallMandatoryUpdate(context: Context) {
         val info = _ui.value.mandatoryUpdate ?: return
         viewModelScope.launch {
@@ -633,6 +708,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             app.updater.downloadAndVerifyApk(info) { progress ->
                 _ui.update { it.copy(updateDownloadProgress = progress) }
             }.onSuccess { apkFile ->
+                if (!app.updater.doesApkMatchInstalledSignature(apkFile)) {
+                    _ui.update {
+                        it.copy(
+                            updateDownloadProgress = null,
+                            updateStatusMessage = "This release uses a new permanent signing certificate. Uninstall your old version once, then install v${info.latestVersion} from the website — all future updates will install automatically.",
+                        )
+                    }
+                    return@onSuccess
+                }
                 _ui.update {
                     it.copy(
                         updateDownloadProgress = 1f,

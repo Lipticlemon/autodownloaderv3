@@ -24,6 +24,7 @@ import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.VolumeUp
@@ -67,6 +68,7 @@ fun SettingsScreen(
     onRenameSlot: (Int, String) -> Unit,
     onTestSound: () -> Unit,
     onCheckUpdates: () -> Unit,
+    onRefreshMediaCore: () -> Unit,
     onOpenLicense: () -> Unit,
     onOpenReferral: () -> Unit,
 ) {
@@ -215,7 +217,34 @@ fun SettingsScreen(
             ) {
                 Icon(Icons.Rounded.SystemUpdate, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.size(8.dp))
-                Text("Check for Updates", maxLines = 1, softWrap = false)
+                Text("Check for App Updates", maxLines = 1, softWrap = false)
+            }
+
+            OutlinedButton(
+                onClick = onRefreshMediaCore,
+                enabled = !ui.engineUpdateBusy,
+                shape = RoundedCornerShape(12.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 46.dp),
+            ) {
+                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.size(8.dp))
+                val coreLabel = when {
+                    ui.engineUpdateBusy -> "Updating Media Core..."
+                    ui.engineVersion.isNotBlank() -> "Refresh Media Core (${ui.engineVersion})"
+                    else -> "Refresh Media Core Engine"
+                }
+                Text(coreLabel, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+            }
+
+            if (!ui.engineUpdateMessage.isNullOrBlank()) {
+                Text(
+                    text = ui.engineUpdateMessage,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)

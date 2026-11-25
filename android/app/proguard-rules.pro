@@ -26,6 +26,13 @@
 -keepclasseswithmembers class com.lipticlemon.clipdownloader.model.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
+-keep,includedescriptorclasses class com.lipticlemon.clipdownloader.security.**$$serializer { *; }
+-keepclassmembers class com.lipticlemon.clipdownloader.security.** {
+    *** Companion;
+}
+-keepclasseswithmembers class com.lipticlemon.clipdownloader.security.** {
+    kotlinx.serialization.KSerializer serializer(...);
+}
 
 # Keep embedded Media Core runtime, FFmpeg bridge, and Apache Commons Compress archive extractor
 # (Commons Compress uses reflection for ZIP extra fields during Python/runtime unpacking!)

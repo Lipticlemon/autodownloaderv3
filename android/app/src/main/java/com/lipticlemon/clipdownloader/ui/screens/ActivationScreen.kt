@@ -50,10 +50,11 @@ fun ActivationScreen(
     busy: Boolean,
     error: String?,
     referralStatus: ReferralStatus?,
+    initialLicenseKey: String = "",
     onActivateLicense: (String) -> Unit,
     onContinueFreeClips: (String) -> Unit,
 ) {
-    var licenseKey by remember { mutableStateOf("") }
+    var licenseKey by remember(initialLicenseKey) { mutableStateOf(initialLicenseKey) }
     var friendCode by remember { mutableStateOf("") }
 
     Column(

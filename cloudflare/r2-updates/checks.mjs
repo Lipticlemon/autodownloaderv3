@@ -220,6 +220,33 @@ assert.throws(
   assert.ok(deletedUrls[0].endsWith('/objects/android/packages/Clip-Downloader-2.0.0-android.apk'));
 }
 
-console.log('PASS R2 update & engine proxy worker checks (including HSTS, Edge L7 WAF, CrowdSec bouncer, SafeLine origin-lock, and old-release pruning)');
+// Verify private Android signing keystore vault path is strictly blocked (404) on the public R2 Worker
+{
+  const vaultEnv = {
+    RELEASES: {
+      async get(key) {
+        if (key === 'private/android-signing/release-keystore.v1.enc') {
+          return {
+            body: '{"ciphertext":"secret"}',
+            size: 25,
+            httpEtag: '"secret"',
+            httpMetadata: { contentType: 'application/json' },
+          };
+        }
+        return null;
+      },
+      async head() {
+        return null;
+      },
+    },
+  };
+  const res = await worker.fetch(
+    new Request('https://autodownloader-r2.digital-world-9896a4.workers.dev/private/android-signing/release-keystore.v1.enc'),
+    vaultEnv,
+  );
+  assert.equal(res.status, 404);
+}
+
+console.log('PASS R2 update & engine proxy worker checks (including HSTS, Edge L7 WAF, CrowdSec bouncer, SafeLine origin-lock, private vault isolation, and old-release pruning)');
 
 

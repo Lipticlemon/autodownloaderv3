@@ -34,6 +34,7 @@ import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
@@ -95,6 +96,8 @@ fun DownloaderScreen(
     onCancelDownload: () -> Unit,
     onSelectTab: (DownloaderTab) -> Unit,
     onRemoveQueueItem: (String) -> Unit,
+    onRetryQueueItem: (String) -> Unit,
+    onRetryLastFailed: () -> Unit,
     onClearCompletedQueue: () -> Unit,
     onClearLogs: () -> Unit,
     onLaunchFloating: () -> Unit,
@@ -450,6 +453,19 @@ fun DownloaderScreen(
                                 Text("Folder", maxLines = 1, softWrap = false)
                             }
                         }
+                    } else if (isFailed && coord.queue.any { it.status == "failed" || it.status == "cancelled" }) {
+                        OutlinedButton(
+                            onClick = onRetryLastFailed,
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 44.dp),
+                        ) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(17.dp))
+                            Spacer(Modifier.size(6.dp))
+                            Text("Retry Download", maxLines = 1, softWrap = false)
+                        }
                     }
                 }
             }
@@ -747,6 +763,15 @@ fun DownloaderScreen(
                                                 color = AccentRose,
                                                 maxLines = 3,
                                                 overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                    if (item.status == "failed" || item.status == "cancelled") {
+                                        IconButton(onClick = { onRetryQueueItem(item.id) }) {
+                                            Icon(
+                                                Icons.Rounded.Refresh,
+                                                contentDescription = "Retry download",
+                                                tint = MaterialTheme.colorScheme.primary,
                                             )
                                         }
                                     }

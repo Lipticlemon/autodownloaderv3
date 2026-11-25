@@ -2,6 +2,7 @@ package com.lipticlemon.clipdownloader
 
 import com.lipticlemon.clipdownloader.audio.SoundEffects
 import com.lipticlemon.clipdownloader.engine.AppLogic
+import com.lipticlemon.clipdownloader.engine.EngineErrorKind
 import com.lipticlemon.clipdownloader.model.LibraryFormatFilter
 import com.lipticlemon.clipdownloader.model.LibrarySortMode
 import com.lipticlemon.clipdownloader.model.LibraryVideo
@@ -9,6 +10,7 @@ import com.lipticlemon.clipdownloader.model.LicenseProof
 import com.lipticlemon.clipdownloader.model.ReferralPermit
 import com.lipticlemon.clipdownloader.model.RuntimePolicy
 import com.lipticlemon.clipdownloader.security.SecurityGuard
+import com.lipticlemon.clipdownloader.security.VaultCrypto
 import com.lipticlemon.clipdownloader.updater.SemverUtil
 import org.bouncycastle.crypto.generators.Ed25519KeyPairGenerator
 import org.bouncycastle.crypto.params.Ed25519KeyGenerationParameters
@@ -234,5 +236,80 @@ class AppLogicAndSecurityTest {
         val pcm = SoundEffects.synthesizeChimePcm()
         val peak = pcm.maxOf { kotlin.math.abs(it.toInt()) }
         assertTrue("Expected clearly audible completion chime PCM peak", peak > 12_000)
+    }
+
+    @Test
+    fun encryptsAndProtectsVaultRecordsWithAesGcm() {
+        val keyA = VaultCrypto.deriveHardwareKey("com.lipticlemon.clipdownloader|device-seed-A|vivo|V2250|qcom")
+        val keyB = VaultCrypto.deriveHardwareKey("com.lipticlemon.clipdownloader|device-seed-B|vivo|V2250|qcom")
+        val plaintext = """{"licenseKey":"CLIP-XXXX-YYYY-ZZZZ","deviceId":"${"a".repeat(64)}"}""".toByteArray(Charsets.UTF_8)
+
+        val blob1 = VaultCrypto.encrypt(plaintext, keyA)
+        val blob2 = VaultCrypto.encrypt(plaintext, keyA)
+        assertFalse("Each encryption must use a fresh random IV", blob1.contentEquals(blob2))
+
+        val decrypted = VaultCrypto.decrypt(blob1, keyA)
+        assertEquals(plaintext.toString(Charsets.UTF_8), decrypted.toString(Charsets.UTF_8))
+
+        // Tampered ciphertext/GCM tag must fail authentication
+        val tampered = blob1.copyOf()
+        tampered[tampered.lastIndex] = (tampered[tampered.lastIndex].toInt() xor 0xFF).toByte()
+        assertTrue(runCatching { VaultCrypto.decrypt(tampered, keyA) }.isFailure)
+
+        // Different hardware-derived key must fail decryption
+        assertTrue(runCatching { VaultCrypto.decrypt(blob1, keyB) }.isFailure)
+
+        // Corrupted/truncated blob must fail safely
+        assertTrue(runCatching { VaultCrypto.decrypt(ByteArray(4), keyA) }.isFailure)
+    }
+
+    @Test
+    fun normalizesSocialUrlsRewritesTikTokPhotosAndFormatsEngineErrorsCleanly() {
+        // Exact TikTok photo link from mobile report
+        val tiktokPhotoRaw = "https://www.tiktok.com/@frealyy11/photo/7711573561923620116?_r=1&_t=ZS-9BhantPnhSs"
+        val normalizedTikTok = AppLogic.normalizeDownloadUrl(tiktokPhotoRaw)
+        assertEquals("https://www.tiktok.com/@frealyy11/photo/7711573561923620116", normalizedTikTok)
+        assertTrue(AppLogic.isTikTokPhotoUrl(normalizedTikTok))
+        assertEquals(
+            "https://www.tiktok.com/@frealyy11/video/7711573561923620116",
+            AppLogic.extractTikTokPhotoToVideoUrl(normalizedTikTok),
+        )
+
+        // Preserves YouTube video ID & timestamp while stripping tracking noise
+        val ytRaw = "https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=42s&si=track123&feature=shared"
+        assertEquals("https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=42s", AppLogic.normalizeDownloadUrl(ytRaw))
+
+        // Rewrites embed wrapper domains & mobile TikTok links
+        assertEquals("https://x.com/user/status/12345", AppLogic.normalizeDownloadUrl("https://vxtwitter.com/user/status/12345?s=20&t=abc"))
+        assertEquals("https://www.instagram.com/reel/ABC/", AppLogic.normalizeDownloadUrl("https://ddinstagram.com/reel/ABC/?igsh=xyz"))
+        assertEquals("https://www.tiktok.com/@_/video/987654321", AppLogic.normalizeDownloadUrl("https://m.tiktok.com/v/987654321.html"))
+
+        // Short redirect detection
+        assertTrue(AppLogic.isShortRedirectUrl("https://vt.tiktok.com/ZS9BhantPnh/"))
+        assertTrue(AppLogic.isShortRedirectUrl("https://www.tiktok.com/t/ZP8test/"))
+        assertTrue(AppLogic.isShortRedirectUrl("https://fb.watch/abc123/"))
+        assertFalse(AppLogic.isShortRedirectUrl("https://www.youtube.com/watch?v=dQw4w9WgXcQ"))
+
+        // Exact multi-line stderr dump from screenshot must be parsed cleanly with zero warning spam
+        val rawDump = """
+            WARNING: Your yt-dlp version (2025.11.12) is older than 90 days!
+             It is strongly recommended to always use the latest version.
+             Run "yt-dlp --update" or "yt-dlp -U" to update.
+             To suppress this warning, add --no-update to your command/config.
+            WARNING: [generic] Falling back on generic information extractor
+            ERROR: Unsupported URL: https://www.tiktok.com/@frealyy11/photo/7711573561923620116?_r=1&_t=ZS-9BhantPnhSs
+        """.trimIndent()
+
+        assertEquals(EngineErrorKind.STALE_OR_EXTRACTOR, AppLogic.classifyEngineError(rawDump))
+        val formatted = AppLogic.formatUserFacingEngineError(rawDump, normalizedTikTok)
+        assertFalse(formatted.contains("WARNING", ignoreCase = true))
+        assertFalse(formatted.contains("90 days", ignoreCase = true))
+        assertFalse(formatted.contains("--update", ignoreCase = true))
+        assertFalse(formatted.contains("\n"))
+        assertTrue(formatted.length <= 140)
+        assertTrue(formatted.contains("photo slideshow", ignoreCase = true))
+
+        // Public folder routing for slideshow images
+        assertEquals("Pictures/ClipDownloader/Default", AppLogic.publicRelativeFolderFor("jpg", "Default"))
     }
 }

@@ -48,12 +48,12 @@ data class CoordinatorState(
  */
 object DownloadCoordinator {
     private val errorHandler = CoroutineExceptionHandler { _, throwable ->
-        val safe = SecurityGuard.sanitizeEngineText(throwable.message ?: "Download task encountered an unexpected error.")
+        val safe = AppLogic.formatUserFacingEngineError(throwable.message ?: "Download task encountered an unexpected error.")
         val jobId = activeJobId
         if (jobId != null) {
-            markItemFailed(jobId, safe.ifBlank { "Download failed." })
+            markItemFailed(jobId, safe)
         } else {
-            pushError(safe.ifBlank { "Unexpected error." })
+            pushError(safe)
         }
     }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + errorHandler)
@@ -203,6 +203,29 @@ object DownloadCoordinator {
         _state.update { st -> st.copy(queue = st.queue.filter { it.status == "queued" || it.status == "running" }) }
     }
 
+    fun retryQueueItem(context: Context, id: String) {
+        var found = false
+        _state.update { st ->
+            st.copy(
+                queue = st.queue.map { item ->
+                    if (item.id == id && (item.status == "failed" || item.status == "cancelled")) {
+                        found = true
+                        item.copy(status = "queued", error = "")
+                    } else item
+                },
+                lastError = null,
+            )
+        }
+        if (found) {
+            startQueueRunner(context)
+        }
+    }
+
+    fun retryLastFailed(context: Context) {
+        val lastFailed = _state.value.queue.lastOrNull { it.status == "failed" || it.status == "cancelled" } ?: return
+        retryQueueItem(context, lastFailed.id)
+    }
+
     fun cancelActiveDownload() {
         val jobId = activeJobId ?: return
         val cancelled = ClipDownloaderApp.instance.mediaCore.cancelDownload(jobId)
@@ -233,9 +256,9 @@ object DownloadCoordinator {
                     try {
                         processQueueItem(nextItem)
                     } catch (t: Throwable) {
-                        val safe = SecurityGuard.sanitizeEngineText(t.message ?: "Download failed unexpectedly.")
+                        val safe = AppLogic.formatUserFacingEngineError(t.message ?: "Download failed unexpectedly.", nextItem.request.url)
                         appendLog("Error: $safe")
-                        markItemFailed(nextItem.id, safe.ifBlank { "Download failed." })
+                        markItemFailed(nextItem.id, safe)
                     }
                 }
             } finally {
@@ -325,6 +348,7 @@ object DownloadCoordinator {
             refreshLibraryAndHistory()
             val savedId = _state.value.library.firstOrNull { it.filePath == primary.absolutePath }?.id
 
+            val completionSummary = exec.summaryNote ?: "Saved ${primary.name}"
             _state.update { st ->
                 st.copy(
                     queue = st.queue.map { if (it.id == jobId) it.copy(status = "done") else it },
@@ -332,11 +356,11 @@ object DownloadCoordinator {
                         jobId = jobId,
                         stage = "Completed",
                         percent = 100f,
-                        detail = "Saved ${primary.name}",
+                        detail = completionSummary,
                         isActive = false,
                     ),
                     lastCompletedVideoId = savedId,
-                    toastMessage = "Saved ${primary.name}",
+                    toastMessage = completionSummary,
                 )
             }
 
@@ -347,7 +371,7 @@ object DownloadCoordinator {
                 }
             }
         }.onFailure { err ->
-            val msg = err.message ?: "Download failed."
+            val msg = AppLogic.formatUserFacingEngineError(err.message ?: "Download failed.", item.request.url)
             markItemFailed(jobId, msg)
         }
     }

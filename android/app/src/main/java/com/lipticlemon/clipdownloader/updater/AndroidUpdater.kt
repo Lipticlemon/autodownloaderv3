@@ -2,6 +2,8 @@ package com.lipticlemon.clipdownloader.updater
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import androidx.core.content.FileProvider
 import com.lipticlemon.clipdownloader.BuildConfig
 import com.lipticlemon.clipdownloader.model.MandatoryUpdateInfo
@@ -182,5 +184,37 @@ class AndroidUpdater(
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
+    }
+
+    /**
+     * Checks whether a downloaded update APK is signed by the same developer certificate
+     * as the currently installed app. Returns true if compatible or if the OS cannot inspect.
+     */
+    @Suppress("DEPRECATION")
+    fun doesApkMatchInstalledSignature(apkFile: File): Boolean {
+        return runCatching {
+            val pm = appContext.packageManager
+            val installedDigests = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val info = pm.getPackageInfo(appContext.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+                val signers = info.signingInfo?.apkContentsSigners ?: info.signingInfo?.signingCertificateHistory
+                signers?.map { SecurityGuard.sha256Hex(it.toByteArray()) }?.toSet().orEmpty()
+            } else {
+                val info = pm.getPackageInfo(appContext.packageName, PackageManager.GET_SIGNATURES)
+                info.signatures?.map { SecurityGuard.sha256Hex(it.toByteArray()) }?.toSet().orEmpty()
+            }
+            if (installedDigests.isEmpty()) return@runCatching true
+
+            val archiveDigests = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val info = pm.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.GET_SIGNING_CERTIFICATES)
+                val signers = info?.signingInfo?.apkContentsSigners ?: info?.signingInfo?.signingCertificateHistory
+                signers?.map { SecurityGuard.sha256Hex(it.toByteArray()) }?.toSet().orEmpty()
+            } else {
+                val info = pm.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.GET_SIGNATURES)
+                info?.signatures?.map { SecurityGuard.sha256Hex(it.toByteArray()) }?.toSet().orEmpty()
+            }
+            if (archiveDigests.isEmpty()) return@runCatching true
+
+            installedDigests.any { it in archiveDigests }
+        }.getOrDefault(true)
     }
 }

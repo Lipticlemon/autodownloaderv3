@@ -7,6 +7,8 @@ on:
       - 'android/**'
       - 'licensing/sign-manifest.mjs'
       - '.github/workflows/android-release.yml'
+      - '.github/scripts/android-keystore-vault.mjs'
+      - '.github/scripts/android-keystore-vault.test.mjs'
       - 'v2/src-tauri/license-pubkey.txt'
   workflow_dispatch:
     inputs:
@@ -52,33 +54,37 @@ jobs:
         with:
           gradle-version: '8.10.2'
 
-      - name: Run Android JVM unit tests
-        working-directory: android
-        run: gradle testDebugUnitTest --stacktrace
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
 
-      - name: Decode optional Android release keystore
+      - name: Run Android JVM unit tests and signing vault tests
+        run: |
+          set -euo pipefail
+          node --test .github/scripts/android-keystore-vault.test.mjs
+          cd android
+          gradle testDebugUnitTest --stacktrace
+
+      - name: Resolve persistent Android release keystore
         id: keystore
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-        run: |
-          set -euo pipefail
-          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ]; then
-            printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > "$RUNNER_TEMP/release-keystore.jks"
-            chmod 600 "$RUNNER_TEMP/release-keystore.jks"
-            echo "path=$RUNNER_TEMP/release-keystore.jks" >> "$GITHUB_OUTPUT"
-            echo "Release keystore configured."
-          else
-            echo "path=" >> "$GITHUB_OUTPUT"
-            echo "ANDROID_KEYSTORE_BASE64 not set; building with debug signing config for artifact testing."
-          fi
-
-      - name: Build Android release APK
-        working-directory: android
-        env:
-          ANDROID_KEYSTORE_PATH: ${{ steps.keystore.outputs.path }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_KEYSTORE_VAULT_KEY: ${{ secrets.ANDROID_KEYSTORE_VAULT_KEY }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || '9896a4c0c345223437f41149b497c25e' }}
+          LICENSE_SIGNING_PRIVATE_KEY: ${{ secrets.LICENSE_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          REQUIRE_RELEASE_SIGNING: ${{ github.event_name == 'workflow_dispatch' && inputs.deploy == true }}
+        run: |
+          set -euo pipefail
+          node .github/scripts/android-keystore-vault.mjs
+
+      - name: Build Android release APK
+        working-directory: android
         run: gradle assembleRelease --stacktrace
 
       - name: Package versioned APK and compute SHA-256
@@ -113,6 +119,10 @@ jobs:
           echo "filename=${OUT_NAME}" >> "$GITHUB_OUTPUT"
           echo "sha256=${SHA256}" >> "$GITHUB_OUTPUT"
           echo "SHA-256: ${SHA256}"
+          if command -v keytool >/dev/null 2>&1; then
+            echo "APK Signing Certificate:"
+            keytool -printcert -jarfile "android-dist/${OUT_NAME}" | grep -E 'Owner:|SHA256:' || true
+          fi
 
       - name: Upload Android APK build artifact
         uses: actions/upload-artifact@v4
@@ -120,12 +130,6 @@ jobs:
           name: clip-downloader-android-${{ steps.apk.outputs.version }}
           path: android-dist/${{ steps.apk.outputs.filename }}
           retention-days: 14
-
-      - name: Set up Node.js for signed manifest publishing
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.deploy == true }}
-        uses: actions/setup-node@v4
-        with:
-          node-version: '22'
 
       - name: Publish signed Android APK and manifest to Cloudflare R2
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.deploy == true }}

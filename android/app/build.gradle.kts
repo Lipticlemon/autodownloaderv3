@@ -25,12 +25,12 @@ android {
         applicationId = "com.lipticlemon.clipdownloader"
         minSdk = 26
         targetSdk = 35
-        versionCode = 220
-        versionName = "2.2.0"
+        versionCode = 221
+        versionName = "2.2.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
-        buildConfigField("String", "APP_VERSION_NAME", "\"2.2.0\"")
+        buildConfigField("String", "APP_VERSION_NAME", "\"2.2.1\"")
         buildConfigField("String", "PINNED_PUBKEY_B64", "\"$pinnedPubkeyB64\"")
         buildConfigField(
             "String",
