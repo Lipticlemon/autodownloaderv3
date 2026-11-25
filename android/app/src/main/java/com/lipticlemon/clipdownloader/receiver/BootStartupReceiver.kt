@@ -28,10 +28,12 @@ class BootStartupReceiver : BroadcastReceiver() {
                 val settings = app.repository.loadSettings()
                 if (settings.launchOnStartup && Settings.canDrawOverlays(context)) {
                     val overlayIntent = Intent(context, FloatingQuickPasteService::class.java)
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                        context.startForegroundService(overlayIntent)
-                    } else {
-                        context.startService(overlayIntent)
+                    runCatching {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            context.startForegroundService(overlayIntent)
+                        } else {
+                            context.startService(overlayIntent)
+                        }
                     }
                 }
             } finally {

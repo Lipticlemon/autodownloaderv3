@@ -207,8 +207,8 @@ fn open_folder(folder: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn reveal_in_explorer(file_path: String) -> Result<(), String> {
-    library::reveal_in_explorer_native(&file_path)
+fn reveal_in_explorer(file_path: String, fallback_folder: Option<String>) -> Result<(), String> {
+    library::reveal_in_explorer_native(&file_path, fallback_folder.as_deref())
 }
 
 #[tauri::command]

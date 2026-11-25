@@ -3,29 +3,41 @@ package com.lipticlemon.clipdownloader.ui.screens
 import android.net.Uri
 import android.view.ViewGroup
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCut
+import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Forward5
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.Repeat
+import androidx.compose.material.icons.rounded.Replay5
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.Button
@@ -33,7 +45,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -56,6 +68,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -68,10 +82,58 @@ import com.lipticlemon.clipdownloader.model.LibraryVideo
 import kotlinx.coroutines.delay
 import java.io.File
 
+@Composable
+fun EmptyMediaPlayerView(onGoDownloader: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(24.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            shape = RoundedCornerShape(20.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.PlayCircle,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(54.dp),
+                )
+                Text(
+                    text = "Built-in Media Player & Trimmer",
+                    style = MaterialTheme.typography.titleMedium,
+                    textAlign = TextAlign.Center,
+                )
+                Text(
+                    text = "Download a clip to play, scrub, adjust speed, and trim it right here without leaving Clip Downloader.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                )
+                Button(
+                    onClick = onGoDownloader,
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text("Go to Downloader", maxLines = 1, softWrap = false)
+                }
+            }
+        }
+    }
+}
+
 /**
- * Built-in Library Media Player & Instant Video Trimmer powered by Jetpack Media3 ExoPlayer + Transformer.
- * Supports MP4 video & MP3 audio playback, speed (0.5x-2x), loop, mute, prev/next clip navigation,
- * visual trim range slider, preview trim loop, and instant Replace Original / Save as Copy.
+ * Mobile-first Built-in Media Player & Clip Trimmer powered by Jetpack Media3 ExoPlayer + Transformer.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -79,9 +141,11 @@ fun MediaPlayerScreen(
     video: LibraryVideo,
     playlist: List<LibraryVideo>,
     isTrimming: Boolean,
-    onClose: () -> Unit,
     onSelectVideo: (String) -> Unit,
+    onShowInFolder: (LibraryVideo) -> Unit,
+    onShareFile: (LibraryVideo) -> Unit,
     onTrimVideo: (LibraryVideo, Double, Double, Boolean) -> Unit,
+    onClose: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val exoPlayer = remember(context) {
@@ -95,7 +159,7 @@ fun MediaPlayerScreen(
     var positionMs by remember(video.id) { mutableLongStateOf(0L) }
     var isMuted by remember { mutableStateOf(false) }
     var isLooping by remember { mutableStateOf(false) }
-    var speedIndex by remember { mutableStateOf(2) } // 1.0x
+    var speedIndex by remember { mutableStateOf(2) }
     val speeds = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
 
     var trimRange by remember(video.id, video.modifiedAt) {
@@ -103,7 +167,6 @@ fun MediaPlayerScreen(
     }
     var previewTrimLoop by remember(video.id) { mutableStateOf(false) }
 
-    // Load clip whenever video path or modified timestamp changes (e.g. instant update after trim!)
     LaunchedEffect(video.filePath, video.modifiedAt) {
         val file = File(video.filePath)
         if (file.exists()) {
@@ -137,7 +200,6 @@ fun MediaPlayerScreen(
         }
     }
 
-    // Smooth playback ticker + trim preview loop
     LaunchedEffect(exoPlayer, previewTrimLoop, trimRange) {
         while (true) {
             val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
@@ -147,7 +209,7 @@ fun MediaPlayerScreen(
                 durationMs = dur
                 val maxSec = (dur / 1000f).coerceAtLeast(1f)
                 if (trimRange.endInclusive > maxSec) {
-                    trimRange = trimRange.start.coerceAtMost(maxSec - 0.2f).coerceAtLeast(0f)..maxSec
+                    trimRange = trimRange.start.coerceAtMost((maxSec - 0.25f).coerceAtLeast(0f))..maxSec
                 }
             }
             if (previewTrimLoop && exoPlayer.isPlaying) {
@@ -174,30 +236,34 @@ fun MediaPlayerScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 14.dp),
+                .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            // Header
+            // Clean Title Header
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Column(modifier = Modifier.weight(1f)) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
                         text = video.title,
                         style = MaterialTheme.typography.titleMedium,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
                         text = "${video.slotName} · ${video.format} · ${video.quality} · ${AppLogic.formatBytes(video.fileSize)}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
-                IconButton(onClick = onClose) {
-                    Icon(Icons.Rounded.Close, contentDescription = "Close player")
+                if (onClose != null) {
+                    IconButton(onClick = onClose) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Close player")
+                    }
                 }
             }
 
@@ -219,7 +285,7 @@ fun MediaPlayerScreen(
                             Icons.Rounded.MusicNote,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(56.dp),
+                            modifier = Modifier.size(54.dp),
                         )
                         Text(
                             text = "MP3 Audio Playback",
@@ -245,104 +311,156 @@ fun MediaPlayerScreen(
                 }
             }
 
-            // Timeline Scrubber
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Slider(
-                    value = (positionMs / 1000f).coerceIn(0f, totalSecFloat),
-                    onValueChange = { sec ->
-                        val target = (sec * 1000f).toLong()
-                        positionMs = target
-                        exoPlayer.seekTo(target)
-                    },
-                    valueRange = 0f..totalSecFloat,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        text = AppLogic.formatClockWithTenths(positionMs / 1000.0),
-                        style = MaterialTheme.typography.labelSmall,
-                    )
-                    Text(
-                        text = AppLogic.formatClockWithTenths(durationMs / 1000.0),
-                        style = MaterialTheme.typography.labelSmall,
-                    )
-                }
-            }
-
-            // Transport Controls
-            Row(
+            // Scrubber & Transport Card
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                shape = RoundedCornerShape(18.dp),
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceEvenly,
             ) {
-                IconButton(
-                    onClick = { prevVideo?.let { onSelectVideo(it.id) } },
-                    enabled = prevVideo != null,
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Icon(Icons.Rounded.SkipPrevious, contentDescription = "Previous clip")
-                }
-
-                IconButton(
-                    onClick = {
-                        isMuted = !isMuted
-                        exoPlayer.volume = if (isMuted) 0f else 1f
-                    }
-                ) {
-                    Icon(
-                        if (isMuted) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp,
-                        contentDescription = "Mute",
+                    Slider(
+                        value = (positionMs / 1000f).coerceIn(0f, totalSecFloat),
+                        onValueChange = { sec ->
+                            val target = (sec * 1000f).toLong()
+                            positionMs = target
+                            exoPlayer.seekTo(target)
+                        },
+                        valueRange = 0f..totalSecFloat,
+                        modifier = Modifier.fillMaxWidth(),
                     )
-                }
-
-                Button(
-                    onClick = {
-                        if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
-                    },
-                    shape = RoundedCornerShape(24.dp),
-                    modifier = Modifier.size(56.dp),
-                ) {
-                    Icon(
-                        if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        contentDescription = "Play or pause",
-                    )
-                }
-
-                IconButton(
-                    onClick = {
-                        isLooping = !isLooping
-                        exoPlayer.repeatMode = if (isLooping) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = AppLogic.formatClockWithTenths(positionMs / 1000.0),
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                        Text(
+                            text = AppLogic.formatClockWithTenths(durationMs / 1000.0),
+                            style = MaterialTheme.typography.labelSmall,
+                        )
                     }
-                ) {
-                    Icon(
-                        Icons.Rounded.Repeat,
-                        contentDescription = "Loop",
-                        tint = if (isLooping) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
 
-                IconButton(
-                    onClick = { nextVideo?.let { onSelectVideo(it.id) } },
-                    enabled = nextVideo != null,
-                ) {
-                    Icon(Icons.Rounded.SkipNext, contentDescription = "Next clip")
-                }
-
-                TextButton(
-                    onClick = {
-                        speedIndex = (speedIndex + 1) % speeds.size
-                        exoPlayer.setPlaybackSpeed(speeds[speedIndex])
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                    ) {
+                        IconButton(
+                            onClick = { prevVideo?.let { onSelectVideo(it.id) } },
+                            enabled = prevVideo != null,
+                        ) {
+                            Icon(Icons.Rounded.SkipPrevious, contentDescription = "Previous clip")
+                        }
+                        IconButton(
+                            onClick = {
+                                val target = (exoPlayer.currentPosition - 5_000L).coerceAtLeast(0L)
+                                positionMs = target
+                                exoPlayer.seekTo(target)
+                            }
+                        ) {
+                            Icon(Icons.Rounded.Replay5, contentDescription = "Back 5 seconds")
+                        }
+                        Button(
+                            onClick = {
+                                if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
+                            },
+                            shape = RoundedCornerShape(28.dp),
+                            modifier = Modifier.size(56.dp),
+                            contentPadding = PaddingValues(0.dp),
+                        ) {
+                            Icon(
+                                if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                contentDescription = "Play or pause",
+                                modifier = Modifier.size(28.dp),
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                val target = (exoPlayer.currentPosition + 5_000L).coerceAtMost(durationMs)
+                                positionMs = target
+                                exoPlayer.seekTo(target)
+                            }
+                        ) {
+                            Icon(Icons.Rounded.Forward5, contentDescription = "Forward 5 seconds")
+                        }
+                        IconButton(
+                            onClick = { nextVideo?.let { onSelectVideo(it.id) } },
+                            enabled = nextVideo != null,
+                        ) {
+                            Icon(Icons.Rounded.SkipNext, contentDescription = "Next clip")
+                        }
                     }
-                ) {
-                    Text("${speeds[speedIndex]}x", style = MaterialTheme.typography.labelLarge)
+
+                    // Horizontally scrollable quick-action chips (zero crowding or clipping)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        FilterChip(
+                            selected = isMuted,
+                            onClick = {
+                                isMuted = !isMuted
+                                exoPlayer.volume = if (isMuted) 0f else 1f
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    if (isMuted) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            },
+                            label = { Text(if (isMuted) "Muted" else "Sound", maxLines = 1, softWrap = false) },
+                        )
+                        FilterChip(
+                            selected = isLooping,
+                            onClick = {
+                                isLooping = !isLooping
+                                exoPlayer.repeatMode = if (isLooping) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+                            },
+                            leadingIcon = {
+                                Icon(Icons.Rounded.Repeat, contentDescription = null, modifier = Modifier.size(16.dp))
+                            },
+                            label = { Text(if (isLooping) "Loop On" else "Loop", maxLines = 1, softWrap = false) },
+                        )
+                        FilterChip(
+                            selected = speedIndex != 2,
+                            onClick = {
+                                speedIndex = (speedIndex + 1) % speeds.size
+                                exoPlayer.setPlaybackSpeed(speeds[speedIndex])
+                            },
+                            leadingIcon = {
+                                Icon(Icons.Rounded.Speed, contentDescription = null, modifier = Modifier.size(16.dp))
+                            },
+                            label = { Text("${speeds[speedIndex]}x", maxLines = 1, softWrap = false) },
+                        )
+                        FilterChip(
+                            selected = false,
+                            onClick = { onShowInFolder(video) },
+                            leadingIcon = {
+                                Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                            },
+                            label = { Text("Folder", maxLines = 1, softWrap = false) },
+                        )
+                        FilterChip(
+                            selected = false,
+                            onClick = { onShareFile(video) },
+                            leadingIcon = {
+                                Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                            },
+                            label = { Text("Share", maxLines = 1, softWrap = false) },
+                        )
+                    }
                 }
             }
 
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-            // Built-in Instant Video Trimmer Card
+            // Mobile-First Clip Trimmer Card (Always Open, Clean 2-Row Thumb Controls, Zero Clipping)
             Card(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 shape = RoundedCornerShape(18.dp),
@@ -350,14 +468,56 @@ fun MediaPlayerScreen(
             ) {
                 Column(
                     modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Row(
+                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(Icons.Rounded.ContentCut, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Text("Clip Trimmer", style = MaterialTheme.typography.titleMedium)
+                        }
+                        TextButton(
+                            onClick = {
+                                previewTrimLoop = false
+                                trimRange = 0f..totalSecFloat
+                                exoPlayer.seekTo(0L)
+                            },
+                            enabled = !isTrimming,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        ) {
+                            Text("Reset", maxLines = 1, softWrap = false)
+                        }
+                    }
+
+                    // 3 clean metric pills: Start | Keep | End
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Icon(Icons.Rounded.ContentCut, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                        Text("Trim Clip & Update Instantly", style = MaterialTheme.typography.titleMedium)
+                        TrimStatPill(
+                            label = "Start",
+                            value = AppLogic.formatClockWithTenths(trimRange.start.toDouble()),
+                            highlight = false,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TrimStatPill(
+                            label = "Keep",
+                            value = AppLogic.formatClockWithTenths((trimRange.endInclusive - trimRange.start).toDouble()),
+                            highlight = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TrimStatPill(
+                            label = "End",
+                            value = AppLogic.formatClockWithTenths(trimRange.endInclusive.toDouble()),
+                            highlight = false,
+                            modifier = Modifier.weight(1f),
+                        )
                     }
 
                     RangeSlider(
@@ -371,50 +531,45 @@ fun MediaPlayerScreen(
                         modifier = Modifier.fillMaxWidth(),
                     )
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(
-                            text = "Start: ${AppLogic.formatClockWithTenths(trimRange.start.toDouble())}",
-                            style = MaterialTheme.typography.labelSmall,
-                        )
-                        Text(
-                            text = "Selection: ${AppLogic.formatClockWithTenths((trimRange.endInclusive - trimRange.start).toDouble())}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                        Text(
-                            text = "End: ${AppLogic.formatClockWithTenths(trimRange.endInclusive.toDouble())}",
-                            style = MaterialTheme.typography.labelSmall,
-                        )
-                    }
+                    // Row 1: Start trim fine controls
+                    TrimEdgeAdjustRow(
+                        edgeLabel = "Start",
+                        enabled = !isTrimming,
+                        onMinus = {
+                            val (s, e) = AppLogic.nudgeTrimRange(trimRange.start, trimRange.endInclusive, true, -0.5f, totalSecFloat)
+                            trimRange = s..e
+                            exoPlayer.seekTo((s * 1000f).toLong())
+                        },
+                        onSetNow = {
+                            val nowSec = (positionMs / 1000f).coerceIn(0f, (trimRange.endInclusive - 0.3f).coerceAtLeast(0f))
+                            trimRange = nowSec..trimRange.endInclusive
+                        },
+                        onPlus = {
+                            val (s, e) = AppLogic.nudgeTrimRange(trimRange.start, trimRange.endInclusive, true, 0.5f, totalSecFloat)
+                            trimRange = s..e
+                            exoPlayer.seekTo((s * 1000f).toLong())
+                        },
+                    )
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        OutlinedButton(
-                            onClick = {
-                                val nowSec = (positionMs / 1000f).coerceIn(0f, (trimRange.endInclusive - 0.3f).coerceAtLeast(0f))
-                                trimRange = nowSec..trimRange.endInclusive
-                            },
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(10.dp),
-                        ) {
-                            Text("Set Start = Now", style = MaterialTheme.typography.labelMedium)
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                val nowSec = (positionMs / 1000f).coerceIn((trimRange.start + 0.3f).coerceAtMost(totalSecFloat), totalSecFloat)
-                                trimRange = trimRange.start..nowSec
-                            },
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(10.dp),
-                        ) {
-                            Text("Set End = Now", style = MaterialTheme.typography.labelMedium)
-                        }
-                    }
+                    // Row 2: End trim fine controls
+                    TrimEdgeAdjustRow(
+                        edgeLabel = "End",
+                        enabled = !isTrimming,
+                        onMinus = {
+                            val (s, e) = AppLogic.nudgeTrimRange(trimRange.start, trimRange.endInclusive, false, -0.5f, totalSecFloat)
+                            trimRange = s..e
+                            exoPlayer.seekTo((e * 1000f).toLong())
+                        },
+                        onSetNow = {
+                            val nowSec = (positionMs / 1000f).coerceIn((trimRange.start + 0.3f).coerceAtMost(totalSecFloat), totalSecFloat)
+                            trimRange = trimRange.start..nowSec
+                        },
+                        onPlus = {
+                            val (s, e) = AppLogic.nudgeTrimRange(trimRange.start, trimRange.endInclusive, false, 0.5f, totalSecFloat)
+                            trimRange = s..e
+                            exoPlayer.seekTo((e * 1000f).toLong())
+                        },
+                    )
 
                     OutlinedButton(
                         onClick = {
@@ -424,46 +579,178 @@ fun MediaPlayerScreen(
                                 exoPlayer.play()
                             }
                         },
-                        modifier = Modifier.fillMaxWidth().height(42.dp),
-                        shape = RoundedCornerShape(10.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 46.dp),
                     ) {
-                        Text(if (previewTrimLoop) "Stop Trim Preview" else "Preview Trimmed Selection")
+                        Text(
+                            text = if (previewTrimLoop) "Stop Trim Preview" else "Preview Trimmed Selection",
+                            maxLines = 1,
+                            softWrap = false,
+                        )
                     }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    // Full-width stacked export actions so labels NEVER clip on any mobile phone!
+                    Button(
+                        onClick = {
+                            exoPlayer.pause()
+                            onTrimVideo(video, trimRange.start.toDouble(), trimRange.endInclusive.toDouble(), false)
+                        },
+                        enabled = !isTrimming && (trimRange.endInclusive - trimRange.start) >= 0.25f,
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp),
                     ) {
-                        Button(
-                            onClick = {
-                                exoPlayer.pause()
-                                onTrimVideo(video, trimRange.start.toDouble(), trimRange.endInclusive.toDouble(), true)
-                            },
-                            enabled = !isTrimming && (trimRange.endInclusive - trimRange.start) >= 0.25f,
-                            modifier = Modifier.weight(1f).height(46.dp),
-                            shape = RoundedCornerShape(12.dp),
-                        ) {
-                            if (isTrimming) {
-                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = Color.White)
-                            } else {
-                                Text("Replace Original")
-                            }
+                        if (isTrimming) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = Color.White)
+                            Spacer(Modifier.size(8.dp))
+                            Text("Trimming clip...", maxLines = 1, softWrap = false)
+                        } else {
+                            Text("Save as New Trimmed Clip", maxLines = 1, softWrap = false)
                         }
-                        OutlinedButton(
-                            onClick = {
-                                exoPlayer.pause()
-                                onTrimVideo(video, trimRange.start.toDouble(), trimRange.endInclusive.toDouble(), false)
-                            },
-                            enabled = !isTrimming && (trimRange.endInclusive - trimRange.start) >= 0.25f,
-                            modifier = Modifier.weight(1f).height(46.dp),
-                            shape = RoundedCornerShape(12.dp),
-                        ) {
-                            Text("Save as Copy")
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            exoPlayer.pause()
+                            onTrimVideo(video, trimRange.start.toDouble(), trimRange.endInclusive.toDouble(), true)
+                        },
+                        enabled = !isTrimming && (trimRange.endInclusive - trimRange.start) >= 0.25f,
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 46.dp),
+                    ) {
+                        Text("Replace Original File", maxLines = 1, softWrap = false)
+                    }
+                }
+            }
+
+            // Quick Library Clips Switcher
+            if (playlist.size > 1) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Library Clips (${playlist.size})",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(playlist, key = { it.id }) { clip ->
+                            FilterChip(
+                                selected = clip.id == video.id,
+                                onClick = { if (!isTrimming) onSelectVideo(clip.id) },
+                                label = {
+                                    Text(
+                                        text = clip.title.take(26),
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                },
+                            )
                         }
                     }
                 }
             }
+
             Spacer(Modifier.height(16.dp))
+        }
+    }
+}
+
+@Composable
+private fun TrimStatPill(
+    label: String,
+    value: String,
+    highlight: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(
+                if (highlight) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                else MaterialTheme.colorScheme.surfaceVariant
+            )
+            .padding(horizontal = 8.dp, vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            softWrap = false,
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Bold,
+            color = if (highlight) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            softWrap = false,
+        )
+    }
+}
+
+@Composable
+private fun TrimEdgeAdjustRow(
+    edgeLabel: String,
+    enabled: Boolean,
+    onMinus: () -> Unit,
+    onSetNow: () -> Unit,
+    onPlus: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = edgeLabel,
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            softWrap = false,
+            modifier = Modifier.widthIn(min = 42.dp),
+        )
+        OutlinedButton(
+            onClick = onMinus,
+            enabled = enabled,
+            shape = RoundedCornerShape(10.dp),
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+            modifier = Modifier
+                .weight(1f)
+                .heightIn(min = 42.dp),
+        ) {
+            Text("−0.5s", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
+        }
+        OutlinedButton(
+            onClick = onSetNow,
+            enabled = enabled,
+            shape = RoundedCornerShape(10.dp),
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+            modifier = Modifier
+                .weight(1.25f)
+                .heightIn(min = 42.dp),
+        ) {
+            Text("Set Now", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
+        }
+        OutlinedButton(
+            onClick = onPlus,
+            enabled = enabled,
+            shape = RoundedCornerShape(10.dp),
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+            modifier = Modifier
+                .weight(1f)
+                .heightIn(min = 42.dp),
+        ) {
+            Text("+0.5s", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
         }
     }
 }

@@ -79,10 +79,16 @@ class FloatingQuickPasteService : Service() {
         }
 
         val notif = buildOverlayNotification()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(OVERLAY_NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-        } else {
-            startForeground(OVERLAY_NOTIF_ID, notif)
+        val started = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(OVERLAY_NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            } else {
+                startForeground(OVERLAY_NOTIF_ID, notif)
+            }
+        }.isSuccess
+        if (!started) {
+            stopSelf()
+            return
         }
 
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
@@ -169,7 +175,12 @@ class FloatingQuickPasteService : Service() {
 
         val view = if (expanded) buildExpandedPanel(params) else buildCollapsedBubble(params)
         rootView = view
-        windowManager?.addView(view, params)
+        val added = runCatching { windowManager?.addView(view, params) }.isSuccess
+        if (!added) {
+            rootView = null
+            stopSelf()
+            return
+        }
         updateUiFromState(DownloadCoordinator.state.value)
     }
 
@@ -309,6 +320,9 @@ class FloatingQuickPasteService : Service() {
         val pasteGoBtn = Button(this).apply {
             text = "Paste & Go"
             isAllCaps = false
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(dp(6), 0, dp(6), 0)
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             background = roundedBg("#635BFF", "#7C75FF", 10)
@@ -333,6 +347,9 @@ class FloatingQuickPasteService : Service() {
         val dlBtn = Button(this).apply {
             text = "Download"
             isAllCaps = false
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(dp(6), 0, dp(6), 0)
             setTextColor(Color.parseColor("#E8ECF8"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             background = roundedBg("#1F2438", "#353D5A", 10)
@@ -346,11 +363,14 @@ class FloatingQuickPasteService : Service() {
         val stopBtn = Button(this).apply {
             text = "Stop"
             isAllCaps = false
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(dp(6), 0, dp(6), 0)
             setTextColor(Color.parseColor("#FFD1D6"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             background = roundedBg("#3A1B24", "#7D2C40", 10)
             visibility = View.GONE
-            layoutParams = LinearLayout.LayoutParams(dp(64), dp(40)).apply { leftMargin = dp(6) }
+            layoutParams = LinearLayout.LayoutParams(dp(58), dp(40)).apply { leftMargin = dp(6) }
             setOnClickListener { DownloadCoordinator.cancelActiveDownload() }
         }
         cancelBtn = stopBtn
@@ -366,6 +386,9 @@ class FloatingQuickPasteService : Service() {
         }
         val sBtn = Button(this).apply {
             isAllCaps = false
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(dp(8), 0, dp(8), 0)
             setTextColor(Color.parseColor("#D4DBEE"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
             background = roundedBg("#1A1F30", "#2E3650", 8)
@@ -378,6 +401,9 @@ class FloatingQuickPasteService : Service() {
         }
         val fBtn = Button(this).apply {
             isAllCaps = false
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(dp(8), 0, dp(8), 0)
             setTextColor(Color.parseColor("#D4DBEE"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
             background = roundedBg("#1A1F30", "#2E3650", 8)

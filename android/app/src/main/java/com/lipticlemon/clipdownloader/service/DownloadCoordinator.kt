@@ -14,6 +14,7 @@ import com.lipticlemon.clipdownloader.model.LibraryVideo
 import com.lipticlemon.clipdownloader.model.QueueItem
 import com.lipticlemon.clipdownloader.model.ReferralStatus
 import com.lipticlemon.clipdownloader.security.SecurityGuard
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -36,6 +37,7 @@ data class CoordinatorState(
     val referralStatus: ReferralStatus? = null,
     val isLicensed: Boolean = false,
     val isFloatingRunning: Boolean = false,
+    val lastCompletedVideoId: String? = null,
     val toastMessage: String? = null,
     val lastError: String? = null,
 )
@@ -45,7 +47,16 @@ data class CoordinatorState(
  * DownloadForegroundService, and FloatingQuickPasteService with zero state drift.
  */
 object DownloadCoordinator {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val errorHandler = CoroutineExceptionHandler { _, throwable ->
+        val safe = SecurityGuard.sanitizeEngineText(throwable.message ?: "Download task encountered an unexpected error.")
+        val jobId = activeJobId
+        if (jobId != null) {
+            markItemFailed(jobId, safe.ifBlank { "Download failed." })
+        } else {
+            pushError(safe.ifBlank { "Unexpected error." })
+        }
+    }
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + errorHandler)
     private val runnerMutex = Mutex()
     @Volatile
     private var activeJobId: String? = null
@@ -212,16 +223,27 @@ object DownloadCoordinator {
         val appContext = context.applicationContext
         scope.launch {
             if (!runnerMutex.tryLock()) return@launch
+            var startedFg = false
             try {
-                startForegroundServiceSafe(appContext)
                 while (true) {
                     val nextItem = _state.value.queue.firstOrNull { it.status == "queued" } ?: break
-                    processQueueItem(nextItem)
+                    if (!startedFg) {
+                        startedFg = startForegroundServiceSafe(appContext)
+                    }
+                    try {
+                        processQueueItem(nextItem)
+                    } catch (t: Throwable) {
+                        val safe = SecurityGuard.sanitizeEngineText(t.message ?: "Download failed unexpectedly.")
+                        appendLog("Error: $safe")
+                        markItemFailed(nextItem.id, safe.ifBlank { "Download failed." })
+                    }
                 }
             } finally {
                 activeJobId = null
                 runnerMutex.unlock()
-                stopForegroundServiceSafe(appContext)
+                if (startedFg) {
+                    stopForegroundServiceSafe(appContext)
+                }
             }
         }
     }
@@ -301,6 +323,7 @@ object DownloadCoordinator {
 
             // Refresh library automatically
             refreshLibraryAndHistory()
+            val savedId = _state.value.library.firstOrNull { it.filePath == primary.absolutePath }?.id
 
             _state.update { st ->
                 st.copy(
@@ -312,13 +335,16 @@ object DownloadCoordinator {
                         detail = "Saved ${primary.name}",
                         isActive = false,
                     ),
+                    lastCompletedVideoId = savedId,
                     toastMessage = "Saved ${primary.name}",
                 )
             }
 
             // Play completion chime if enabled in Settings
             if (_state.value.settings.ui.downloadCompleteSound) {
-                SoundEffects.playDownloadCompleteChime(enabled = true)
+                scope.launch {
+                    SoundEffects.playDownloadCompleteChime(enabled = true)
+                }
             }
         }.onFailure { err ->
             val msg = err.message ?: "Download failed."
@@ -338,20 +364,26 @@ object DownloadCoordinator {
         }
     }
 
-    private fun startForegroundServiceSafe(context: Context) {
-        runCatching {
+    private fun startForegroundServiceSafe(context: Context): Boolean {
+        return runCatching {
             val intent = Intent(context, DownloadForegroundService::class.java)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent)
             } else {
                 context.startService(intent)
             }
-        }
+            true
+        }.getOrDefault(false)
     }
 
     private fun stopForegroundServiceSafe(context: Context) {
         runCatching {
-            context.stopService(Intent(context, DownloadForegroundService::class.java))
+            val stopIntent = Intent(context, DownloadForegroundService::class.java).apply {
+                action = DownloadForegroundService.ACTION_STOP
+            }
+            context.startService(stopIntent)
+        }.onFailure {
+            runCatching { context.stopService(Intent(context, DownloadForegroundService::class.java)) }
         }
     }
 }

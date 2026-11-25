@@ -8,6 +8,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import com.lipticlemon.clipdownloader.ClipDownloaderApp
 import com.lipticlemon.clipdownloader.MainActivity
@@ -22,35 +23,52 @@ import kotlinx.coroutines.launch
 class DownloadForegroundService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var observerJob: Job? = null
+    private var lastNotifyMs = 0L
+    private var lastNotifiedKey = ""
+    private var foregroundEntered = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
-        val initial = buildNotification("Preparing download...", 0, true)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(NOTIF_ID, initial, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-        } else {
-            startForeground(NOTIF_ID, initial)
-        }
+        ensureForegroundSafe("Preparing download...", 0, true)
 
         observerJob = serviceScope.launch {
             val nm = getSystemService(NotificationManager::class.java)
             DownloadCoordinator.state.collectLatest { st ->
                 val p = st.progress
+                val pct = p.percent.toInt().coerceIn(0, 100)
+                val key = "${p.isActive}|${p.stage}|$pct"
+                val now = SystemClock.elapsedRealtime()
+                if (key == lastNotifiedKey && (now - lastNotifyMs) < 1000L) return@collectLatest
+                if (p.isActive && (now - lastNotifyMs) < 350L && pct in 1..99) return@collectLatest
+                lastNotifiedKey = key
+                lastNotifyMs = now
+
                 val text = if (p.isActive) {
-                    "${p.stage} (${p.percent.toInt()}%) · ${p.detail}"
+                    "${p.stage} ($pct%) · ${p.detail}"
                 } else {
                     p.detail.ifBlank { "Idle" }
                 }
-                nm?.notify(NOTIF_ID, buildNotification(text, p.percent.toInt(), p.isActive))
+                runCatching {
+                    nm?.notify(NOTIF_ID, buildNotification(text, pct, p.isActive))
+                }
             }
         }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_CANCEL) {
-            DownloadCoordinator.cancelActiveDownload()
+        if (!foregroundEntered) {
+            ensureForegroundSafe("Preparing download...", 0, true)
+        }
+        when (intent?.action) {
+            ACTION_CANCEL -> {
+                DownloadCoordinator.cancelActiveDownload()
+                stopSelfCleanly()
+            }
+            ACTION_STOP -> {
+                stopSelfCleanly()
+            }
         }
         return START_NOT_STICKY
     }
@@ -59,6 +77,35 @@ class DownloadForegroundService : Service() {
         observerJob?.cancel()
         serviceScope.cancel()
         super.onDestroy()
+    }
+
+    private fun ensureForegroundSafe(detail: String, percent: Int, active: Boolean) {
+        val notif = buildNotification(detail, percent, active)
+        val ok = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            } else {
+                startForeground(NOTIF_ID, notif)
+            }
+            true
+        }.getOrDefault(false)
+        foregroundEntered = ok
+        if (!ok) {
+            // Never crash the process if Android 14/15 or OEM policy blocks foreground elevation
+            runCatching { stopSelf() }
+        }
+    }
+
+    private fun stopSelfCleanly() {
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+            } else {
+                @Suppress("DEPRECATION")
+                stopForeground(true)
+            }
+        }
+        stopSelf()
     }
 
     private fun buildNotification(detail: String, percent: Int, active: Boolean): Notification {
@@ -96,5 +143,6 @@ class DownloadForegroundService : Service() {
     companion object {
         private const val NOTIF_ID = 4101
         const val ACTION_CANCEL = "com.lipticlemon.clipdownloader.ACTION_CANCEL_DOWNLOAD"
+        const val ACTION_STOP = "com.lipticlemon.clipdownloader.ACTION_STOP_DOWNLOAD_SERVICE"
     }
 }

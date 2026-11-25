@@ -324,19 +324,62 @@ class _CoreLogger:
             _emit_line(sys.stderr, clean)
 
 
-def _extract_final_filepath(info: dict[str, Any]) -> str | None:
+_MEDIA_FALLBACK_EXTS = (".mp4", ".mp3", ".m4a", ".mkv", ".webm", ".mov")
+
+
+def _resolve_existing_filepath(candidate: str | None, fallback_folder: str | None = None) -> str | None:
+    if not candidate or not isinstance(candidate, str):
+        return None
+    raw = candidate.strip()
+    if not raw:
+        return None
+
+    direct = os.path.abspath(raw)
+    if os.path.isfile(direct):
+        return direct
+
+    base_name = os.path.basename(direct)
+    stem, _ = os.path.splitext(base_name)
+    search_dirs: list[str] = []
+    parent = os.path.dirname(direct)
+    if parent and os.path.isdir(parent):
+        search_dirs.append(parent)
+    if fallback_folder:
+        fb_abs = os.path.abspath(fallback_folder)
+        if os.path.isdir(fb_abs) and fb_abs not in search_dirs:
+            search_dirs.append(fb_abs)
+
+    for directory in search_dirs:
+        exact = os.path.join(directory, base_name)
+        if os.path.isfile(exact):
+            return exact
+        if stem:
+            for ext in _MEDIA_FALLBACK_EXTS:
+                alt = os.path.join(directory, stem + ext)
+                if os.path.isfile(alt):
+                    return alt
+    return direct
+
+
+def _extract_final_filepath(info: dict[str, Any], fallback_folder: str | None = None) -> str | None:
+    candidates: list[str] = []
     for key in ("filepath", "_filename"):
         val = info.get(key)
         if isinstance(val, str) and val.strip():
-            return val.strip()
+            candidates.append(val.strip())
     req_dl = info.get("requested_downloads")
     if isinstance(req_dl, list) and req_dl:
         first = req_dl[0]
         if isinstance(first, dict):
-            fp = first.get("filepath") or first.get("_filename")
-            if isinstance(fp, str) and fp.strip():
-                return fp.strip()
-    return None
+            for key in ("filepath", "_filename"):
+                fp = first.get(key)
+                if isinstance(fp, str) and fp.strip():
+                    candidates.append(fp.strip())
+    for cand in candidates:
+        resolved = _resolve_existing_filepath(cand, fallback_folder)
+        if resolved and os.path.isfile(resolved):
+            return resolved
+    return _resolve_existing_filepath(candidates[0], fallback_folder) if candidates else None
 
 
 def _build_meta_line(info: dict[str, Any], filepath: str) -> str:
@@ -364,30 +407,34 @@ def _build_meta_line(info: dict[str, Any], filepath: str) -> str:
     return "GUI_META\t" + "\t".join(fields)
 
 
-def _walk_and_emit_meta(info: Any, emitted_paths: set[str]) -> None:
+def _walk_and_emit_meta(info: Any, emitted_paths: set[str], fallback_folder: str | None = None) -> None:
     if not isinstance(info, dict):
         return
     entries = info.get("entries")
     if isinstance(entries, list):
         for entry in entries:
-            _walk_and_emit_meta(entry, emitted_paths)
+            _walk_and_emit_meta(entry, emitted_paths, fallback_folder)
         return
     req_dls = info.get("requested_downloads")
     if isinstance(req_dls, list) and req_dls:
         for dl in req_dls:
             if not isinstance(dl, dict):
                 continue
-            fp = _extract_final_filepath(dl) or _extract_final_filepath(info)
-            if fp and fp not in emitted_paths:
-                emitted_paths.add(fp)
-                merged = dict(info)
-                merged.update({k: v for k, v in dl.items() if v is not None})
-                _emit_line(sys.stdout, _build_meta_line(merged, fp))
+            fp = _extract_final_filepath(dl, fallback_folder) or _extract_final_filepath(info, fallback_folder)
+            if fp:
+                norm_key = os.path.normcase(os.path.abspath(fp))
+                if norm_key not in emitted_paths:
+                    emitted_paths.add(norm_key)
+                    merged = dict(info)
+                    merged.update({k: v for k, v in dl.items() if v is not None})
+                    _emit_line(sys.stdout, _build_meta_line(merged, fp))
         return
-    fp = _extract_final_filepath(info)
-    if fp and fp not in emitted_paths:
-        emitted_paths.add(fp)
-        _emit_line(sys.stdout, _build_meta_line(info, fp))
+    fp = _extract_final_filepath(info, fallback_folder)
+    if fp:
+        norm_key = os.path.normcase(os.path.abspath(fp))
+        if norm_key not in emitted_paths:
+            emitted_paths.add(norm_key)
+            _emit_line(sys.stdout, _build_meta_line(info, fp))
 
 
 def _execute_download_job(payload: dict[str, Any]) -> int:
@@ -445,12 +492,13 @@ def _execute_download_job(payload: dict[str, Any]) -> int:
         info = d.get("info_dict")
         if not isinstance(info, dict):
             return
-        fp = _extract_final_filepath(info)
+        fp = _extract_final_filepath(info, folder)
         if fp and os.path.isfile(fp):
             last_final_candidate[:] = [(info, fp)]
-        if pp == "MoveFiles" and fp and os.path.isfile(fp) and fp not in emitted_paths:
-            emitted_paths.add(fp)
-            _emit_line(sys.stdout, _build_meta_line(info, fp))
+            norm_key = os.path.normcase(os.path.abspath(fp))
+            if pp == "MoveFiles" and norm_key not in emitted_paths:
+                emitted_paths.add(norm_key)
+                _emit_line(sys.stdout, _build_meta_line(info, fp))
 
     ydl_opts: dict[str, Any] = {
         "ignoreconfig": True,
@@ -508,14 +556,15 @@ def _execute_download_job(payload: dict[str, Any]) -> int:
     try:
         with YoutubeDL(ydl_opts) as ydl:
             info = ydl.extract_info(url, download=True)
-            _walk_and_emit_meta(info, emitted_paths)
+            _walk_and_emit_meta(info, emitted_paths, folder)
         return 0
     except MaxDownloadsReached:
         if not emitted_paths and last_final_candidate:
             cand_info, cand_fp = last_final_candidate[0]
-            if os.path.isfile(cand_fp):
-                emitted_paths.add(cand_fp)
-                _emit_line(sys.stdout, _build_meta_line(cand_info, cand_fp))
+            resolved_fp = _resolve_existing_filepath(cand_fp, folder)
+            if resolved_fp and os.path.isfile(resolved_fp):
+                emitted_paths.add(os.path.normcase(os.path.abspath(resolved_fp)))
+                _emit_line(sys.stdout, _build_meta_line(cand_info, resolved_fp))
         return 101
     except Exception as exc:
         clean = scrub_output(str(exc)).strip()

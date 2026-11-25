@@ -102,6 +102,7 @@ enum class LibrarySortMode(val key: String, val label: String) {
 enum class WorkspaceSection {
     DOWNLOADER,
     LIBRARY,
+    PLAYER,
     SETTINGS,
 }
 

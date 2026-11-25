@@ -25,12 +25,12 @@ android {
         applicationId = "com.lipticlemon.clipdownloader"
         minSdk = 26
         targetSdk = 35
-        versionCode = 210
-        versionName = "2.1.0"
+        versionCode = 220
+        versionName = "2.2.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
-        buildConfigField("String", "APP_VERSION_NAME", "\"2.1.0\"")
+        buildConfigField("String", "APP_VERSION_NAME", "\"2.2.0\"")
         buildConfigField("String", "PINNED_PUBKEY_B64", "\"$pinnedPubkeyB64\"")
         buildConfigField(
             "String",
@@ -66,7 +66,7 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = true
-            isShrinkResources = true
+            isShrinkResources = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

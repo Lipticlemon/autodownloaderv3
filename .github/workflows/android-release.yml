@@ -177,4 +177,9 @@ jobs:
             --content-type "application/json; charset=utf-8" \
             --remote
 
-          echo "Published Clip Downloader Android v${APK_VERSION} to Cloudflare R2."
+          node cloudflare/r2-updates/prune-old-releases.mjs \
+            --bucket autodownloader \
+            --prefix android/packages/ \
+            --keep "android/packages/${APK_FILENAME}"
+
+          echo "Published Clip Downloader Android v${APK_VERSION} to Cloudflare R2 and pruned old APK packages."

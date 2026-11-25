@@ -185,4 +185,54 @@ class AppLogicAndSecurityTest {
         val pcm = SoundEffects.synthesizeChimePcm()
         assertTrue(pcm.isNotEmpty())
     }
+
+    @Test
+    fun resolvesPublicMediaFoldersAndNudgesTrimBoundsSafely() {
+        assertEquals("Movies/ClipDownloader/Default", AppLogic.publicRelativeFolderFor("MP4", "Default"))
+        assertEquals("Music/ClipDownloader/Podcasts", AppLogic.publicRelativeFolderFor("MP3", "Podcasts"))
+        assertEquals("Movies/ClipDownloader/Default", AppLogic.publicRelativeFolderFor("mp4", "///"))
+
+        val (s1, e1) = AppLogic.nudgeTrimRange(10f, 20f, edgeStart = true, deltaSec = 0.5f, totalSec = 60f)
+        assertEquals(10.5f, s1, 0.001f)
+        assertEquals(20f, e1, 0.001f)
+
+        val (s2, e2) = AppLogic.nudgeTrimRange(19.6f, 20f, edgeStart = true, deltaSec = 5f, totalSec = 60f)
+        assertEquals(19.75f, s2, 0.001f)
+        assertEquals(20f, e2, 0.001f)
+
+        val (s3, e3) = AppLogic.nudgeTrimRange(10f, 10.4f, edgeStart = false, deltaSec = -5f, totalSec = 60f)
+        assertEquals(10f, s3, 0.001f)
+        assertEquals(10.25f, e3, 0.001f)
+    }
+
+    @Test
+    fun resolvesSignedRuntimePolicyFormatSelectorsWithoutUnreplacedPlaceholders() {
+        val policy = RuntimePolicy(
+            version = 1,
+            nonce = "n1",
+            mode = "referral",
+            issuedAt = 100L,
+            expiresAt = 200L,
+            formatH264 = "bv*[vcodec^=avc1]{filter}+ba[ext=m4a]/b[ext=mp4]{filter}/b{filter}",
+            formatStandard = "bv*{filter}+ba/b{filter}",
+            signature = "sig",
+        )
+        val bestH264 = AppLogic.buildVideoFormatSelector(quality = 0, h264Compat = true, policy = policy, hasFfmpeg = true)
+        assertFalse(bestH264.contains("{filter}"))
+        assertEquals("bv*[vcodec^=avc1]+ba[ext=m4a]/b[ext=mp4]/b", bestH264)
+
+        val hd1080 = AppLogic.buildVideoFormatSelector(quality = 1, h264Compat = true, policy = policy, hasFfmpeg = true)
+        assertFalse(hd1080.contains("{filter}"))
+        assertTrue(hd1080.contains("[height<=1080]"))
+
+        val hd720Std = AppLogic.buildVideoFormatSelector(quality = 2, h264Compat = false, policy = policy, hasFfmpeg = true)
+        assertEquals("bv*[height<=720]+ba/b[height<=720]", hd720Std)
+
+        val noFfmpeg = AppLogic.buildVideoFormatSelector(quality = 1, h264Compat = true, policy = policy, hasFfmpeg = false)
+        assertEquals("best[height<=1080][ext=mp4]/best[height<=1080]/best", noFfmpeg)
+
+        val pcm = SoundEffects.synthesizeChimePcm()
+        val peak = pcm.maxOf { kotlin.math.abs(it.toInt()) }
+        assertTrue("Expected clearly audible completion chime PCM peak", peak > 12_000)
+    }
 }

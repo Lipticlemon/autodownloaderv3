@@ -1,11 +1,13 @@
 package com.lipticlemon.clipdownloader
 
 import android.Manifest
+import android.app.DownloadManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.DocumentsContract
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -20,6 +22,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CardGiftcard
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.PictureInPictureAlt
+import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.VideoLibrary
@@ -47,6 +50,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import com.lipticlemon.clipdownloader.engine.AppLogic
 import com.lipticlemon.clipdownloader.model.LibraryVideo
 import com.lipticlemon.clipdownloader.model.WorkspaceSection
 import com.lipticlemon.clipdownloader.service.DownloadCoordinator
@@ -56,6 +60,7 @@ import com.lipticlemon.clipdownloader.ui.components.MandatoryUpdateLockoutOverla
 import com.lipticlemon.clipdownloader.ui.components.ReferralSheet
 import com.lipticlemon.clipdownloader.ui.screens.ActivationScreen
 import com.lipticlemon.clipdownloader.ui.screens.DownloaderScreen
+import com.lipticlemon.clipdownloader.ui.screens.EmptyMediaPlayerView
 import com.lipticlemon.clipdownloader.ui.screens.LibraryScreen
 import com.lipticlemon.clipdownloader.ui.screens.MediaPlayerScreen
 import com.lipticlemon.clipdownloader.ui.screens.SettingsScreen
@@ -86,6 +91,7 @@ class MainActivity : ComponentActivity() {
                     coord = coord,
                     viewModel = viewModel,
                     onLaunchFloating = { launchOrRequestOverlay() },
+                    onShowVideoFolder = { openVideoFolder(it) },
                     onShareLibraryFile = { shareMediaFile(it) },
                     onInstallUpdate = { viewModel.downloadAndInstallMandatoryUpdate(this) },
                 )
@@ -158,6 +164,39 @@ class MainActivity : ComponentActivity() {
             DownloadCoordinator.pushError(err.message ?: "Could not share media file.")
         }
     }
+
+    private fun openVideoFolder(video: LibraryVideo) {
+        val relDir = AppLogic.publicRelativeFolderFor(video.format, video.slotName)
+        val docUri = DocumentsContract.buildDocumentUri(
+            "com.android.externalstorage.documents",
+            "primary:$relDir",
+        )
+        val directIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(docUri, DocumentsContract.Document.MIME_TYPE_DIR)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                putExtra(DocumentsContract.EXTRA_INITIAL_URI, docUri)
+            }
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val openedDirect = runCatching { startActivity(directIntent) }.isSuccess
+        if (!openedDirect) {
+            val rootUri = DocumentsContract.buildRootUri("com.android.externalstorage.documents", "primary")
+            val rootIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(rootUri, DocumentsContract.Document.MIME_TYPE_DIR)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    putExtra(DocumentsContract.EXTRA_INITIAL_URI, docUri)
+                }
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            val openedRoot = runCatching { startActivity(rootIntent) }.isSuccess
+            if (!openedRoot) {
+                runCatching {
+                    startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                }
+            }
+        }
+        DownloadCoordinator.pushToast("Saved in $relDir · ${video.fileName}")
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -167,6 +206,7 @@ private fun ClipDownloaderRoot(
     coord: com.lipticlemon.clipdownloader.service.CoordinatorState,
     viewModel: MainViewModel,
     onLaunchFloating: () -> Unit,
+    onShowVideoFolder: (LibraryVideo) -> Unit,
     onShareLibraryFile: (LibraryVideo) -> Unit,
     onInstallUpdate: () -> Unit,
 ) {
@@ -218,22 +258,6 @@ private fun ClipDownloaderRoot(
         return
     }
 
-    // Full-screen Built-in Media Player & Trimmer overlay when a Library video is opened
-    val activeVideo = ui.activePlayerVideoId?.let { id -> coord.library.firstOrNull { it.id == id } }
-    if (activeVideo != null) {
-        MediaPlayerScreen(
-            video = activeVideo,
-            playlist = coord.library,
-            isTrimming = ui.isTrimming,
-            onClose = { viewModel.closeMediaPlayer() },
-            onSelectVideo = { viewModel.openMediaPlayer(it) },
-            onTrimVideo = { vid, start, end, replace ->
-                viewModel.trimActiveVideo(vid, start, end, replace)
-            },
-        )
-        return
-    }
-
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHost) },
         topBar = {
@@ -281,8 +305,8 @@ private fun ClipDownloaderRoot(
                 NavigationBarItem(
                     selected = ui.section == WorkspaceSection.DOWNLOADER,
                     onClick = { viewModel.selectSection(WorkspaceSection.DOWNLOADER) },
-                    icon = { Icon(Icons.Rounded.Download, contentDescription = "Downloader") },
-                    label = { Text("Downloader") },
+                    icon = { Icon(Icons.Rounded.Download, contentDescription = "Download") },
+                    label = { Text("Download", maxLines = 1, softWrap = false) },
                 )
                 NavigationBarItem(
                     selected = ui.section == WorkspaceSection.LIBRARY,
@@ -298,13 +322,19 @@ private fun ClipDownloaderRoot(
                             Icon(Icons.Rounded.VideoLibrary, contentDescription = "Library")
                         }
                     },
-                    label = { Text("Library") },
+                    label = { Text("Library", maxLines = 1, softWrap = false) },
+                )
+                NavigationBarItem(
+                    selected = ui.section == WorkspaceSection.PLAYER,
+                    onClick = { viewModel.selectSection(WorkspaceSection.PLAYER) },
+                    icon = { Icon(Icons.Rounded.PlayCircle, contentDescription = "Player") },
+                    label = { Text("Player", maxLines = 1, softWrap = false) },
                 )
                 NavigationBarItem(
                     selected = ui.section == WorkspaceSection.SETTINGS,
                     onClick = { viewModel.selectSection(WorkspaceSection.SETTINGS) },
                     icon = { Icon(Icons.Rounded.Settings, contentDescription = "Settings") },
-                    label = { Text("Settings") },
+                    label = { Text("Settings", maxLines = 1, softWrap = false) },
                 )
             }
         },
@@ -343,6 +373,8 @@ private fun ClipDownloaderRoot(
                             viewModel.syncLibraryNow()
                         }
                     },
+                    onOpenCompletedVideo = { videoId -> viewModel.openMediaPlayer(videoId) },
+                    onShowCompletedFolder = onShowVideoFolder,
                 )
 
                 WorkspaceSection.LIBRARY -> LibraryScreen(
@@ -354,9 +386,33 @@ private fun ClipDownloaderRoot(
                     onSortModeChange = { viewModel.updateLibrarySortMode(it) },
                     onSyncNow = { viewModel.syncLibraryNow() },
                     onOpenPlayer = { viewModel.openMediaPlayer(it.id) },
+                    onShowInFolder = onShowVideoFolder,
                     onShareFile = onShareLibraryFile,
                     onDeleteVideo = { viewModel.deleteLibraryVideo(it) },
                 )
+
+                WorkspaceSection.PLAYER -> {
+                    val activeVideo = ui.activePlayerVideoId
+                        ?.let { id -> coord.library.firstOrNull { it.id == id } }
+                        ?: coord.library.firstOrNull()
+                    if (activeVideo != null) {
+                        MediaPlayerScreen(
+                            video = activeVideo,
+                            playlist = coord.library,
+                            isTrimming = ui.isTrimming,
+                            onSelectVideo = { viewModel.openMediaPlayer(it) },
+                            onShowInFolder = onShowVideoFolder,
+                            onShareFile = onShareLibraryFile,
+                            onTrimVideo = { vid, start, end, replace ->
+                                viewModel.trimActiveVideo(vid, start, end, replace)
+                            },
+                        )
+                    } else {
+                        EmptyMediaPlayerView(
+                            onGoDownloader = { viewModel.selectSection(WorkspaceSection.DOWNLOADER) }
+                        )
+                    }
+                }
 
                 WorkspaceSection.SETTINGS -> SettingsScreen(
                     ui = ui,
@@ -368,7 +424,6 @@ private fun ClipDownloaderRoot(
                     onRenameSlot = { idx, name -> viewModel.renameFolderSlot(idx, name) },
                     onTestSound = { viewModel.testCompletionSound() },
                     onCheckUpdates = { viewModel.checkForUpdatesManual() },
-                    onCleanOldFiles = { viewModel.cleanupOldUpdateFilesNow() },
                     onOpenLicense = { viewModel.openLicenseModal() },
                     onOpenReferral = { viewModel.openReferralModal() },
                 )

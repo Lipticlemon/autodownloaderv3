@@ -1,6 +1,17 @@
 import { api, LibraryVideo } from './api';
 import { formatBytes, formatDuration, generatePosterDataUri } from './appLogic';
+import {
+  clampTrimRange,
+  computeTrimPercentages,
+  formatEditableClock,
+  formatPreciseTime,
+  nudgeTrimBoundary,
+  parseClockInput,
+  resolveActivePlayerClip,
+} from './mediaPlayerLogic';
 import { escapeHtml } from './webRuntime';
+
+export { parseClockInput };
 
 export interface MediaPlayerOptions {
   item: LibraryVideo;
@@ -9,17 +20,30 @@ export interface MediaPlayerOptions {
   onOpenExternal: (item: LibraryVideo) => void;
   onClipUpdated: (updated: LibraryVideo, replacedOriginal: boolean) => void;
   onNotify: (message: string, isError?: boolean) => void;
+  onSelectClip?: (item: LibraryVideo) => void;
+  initialTrimOpen?: boolean;
+}
+
+export interface EmbeddedMediaPlayerOptions {
+  playlist: LibraryVideo[];
+  activeVideoId: string | null;
+  onRevealFolder: (item: LibraryVideo) => void;
+  onOpenExternal: (item: LibraryVideo) => void;
+  onClipUpdated: (updated: LibraryVideo, replacedOriginal: boolean) => void;
+  onNotify: (message: string, isError?: boolean) => void;
+  onSelectClip: (item: LibraryVideo) => void;
+  onGoDownloader: () => void;
 }
 
 const SPEED_OPTIONS = [0.5, 0.75, 1, 1.25, 1.5, 2] as const;
 
 let activeOverlay: HTMLElement | null = null;
-let activeCleanup: (() => void) | null = null;
+let activeOverlayCleanup: (() => void) | null = null;
 
 export function closeLibraryMediaPlayer(): void {
-  if (activeCleanup) {
-    activeCleanup();
-    activeCleanup = null;
+  if (activeOverlayCleanup) {
+    activeOverlayCleanup();
+    activeOverlayCleanup = null;
   }
   if (activeOverlay) {
     activeOverlay.remove();
@@ -31,73 +55,33 @@ export function isLibraryMediaPlayerOpen(): boolean {
   return Boolean(activeOverlay);
 }
 
-function formatPreciseTime(seconds: number): string {
-  if (!Number.isFinite(seconds) || seconds < 0) return '00:00';
-  const hrs = Math.floor(seconds / 3600);
-  const mins = Math.floor((seconds % 3600) / 60);
-  const secs = Math.floor(seconds % 60);
-  if (hrs > 0) {
-    return `${hrs}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
-  }
-  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+interface InternalPlayerMountOptions {
+  host: HTMLElement;
+  mode: 'modal' | 'embedded';
+  item: LibraryVideo;
+  playlist: LibraryVideo[];
+  initialTrimOpen: boolean;
+  onRevealFolder: (item: LibraryVideo) => void;
+  onOpenExternal: (item: LibraryVideo) => void;
+  onClipUpdated: (updated: LibraryVideo, replacedOriginal: boolean) => void;
+  onNotify: (message: string, isError?: boolean) => void;
+  onSelectClip?: (item: LibraryVideo) => void;
+  onRequestClose?: () => void;
 }
 
-function formatEditableClock(seconds: number): string {
-  if (!Number.isFinite(seconds) || seconds < 0) return '00:00.0';
-  const clamped = Math.max(0, seconds);
-  const hrs = Math.floor(clamped / 3600);
-  const mins = Math.floor((clamped % 3600) / 60);
-  const rem = clamped % 60;
-  const whole = Math.floor(rem);
-  const tenth = Math.floor((rem - whole) * 10);
-  if (hrs > 0) {
-    return `${hrs}:${String(mins).padStart(2, '0')}:${String(whole).padStart(2, '0')}.${tenth}`;
-  }
-  return `${String(mins).padStart(2, '0')}:${String(whole).padStart(2, '0')}.${tenth}`;
-}
-
-export function parseClockInput(raw: string): number | null {
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  const parts = trimmed.split(':');
-  if (parts.length === 1) {
-    const secs = Number(parts[0]);
-    return Number.isFinite(secs) && secs >= 0 ? secs : null;
-  }
-  if (parts.length === 2) {
-    const m = Number(parts[0]);
-    const s = Number(parts[1]);
-    if (Number.isFinite(m) && Number.isFinite(s) && m >= 0 && s >= 0 && s < 60) {
-      return m * 60 + s;
-    }
-    return null;
-  }
-  if (parts.length === 3) {
-    const h = Number(parts[0]);
-    const m = Number(parts[1]);
-    const s = Number(parts[2]);
-    if (Number.isFinite(h) && Number.isFinite(m) && Number.isFinite(s) && h >= 0 && m >= 0 && m < 60 && s >= 0 && s < 60) {
-      return h * 3600 + m * 60 + s;
-    }
-    return null;
-  }
-  return null;
-}
-
-export function openLibraryMediaPlayer(opts: MediaPlayerOptions): void {
-  closeLibraryMediaPlayer();
-
+function mountPlayerCore(opts: InternalPlayerMountOptions): () => void {
+  const { host, mode } = opts;
   const queue: LibraryVideo[] = opts.playlist.length > 0 ? [...opts.playlist] : [opts.item];
   let currentIndex = Math.max(
     0,
-    queue.findIndex((v) => v.id === opts.item.id)
+    queue.findIndex((v) => v.id === opts.item.id),
   );
   let currentItem: LibraryVideo = queue[currentIndex] ?? opts.item;
 
-  let trimOpen = false;
+  let trimOpen = opts.initialTrimOpen;
+  let totalDuration = Math.max(1, currentItem.durationSecs || 10);
   let trimStart = 0;
-  let trimEnd = Math.max(1, currentItem.durationSecs || 10);
-  let totalDuration = Math.max(1, currentItem.durationSecs || 0);
+  let trimEnd = totalDuration;
   let previewingTrim = false;
   let trimmingNow = false;
   let isLooping = false;
@@ -110,15 +94,6 @@ export function openLibraryMediaPlayer(opts: MediaPlayerOptions): void {
   let previewCurrentTime = 0;
   let previewPlaying = false;
 
-  const overlay = document.createElement('div');
-  overlay.id = 'libraryMediaPlayerOverlay';
-  overlay.className = 'player-overlay';
-  overlay.setAttribute('role', 'dialog');
-  overlay.setAttribute('aria-modal', 'true');
-  overlay.setAttribute('aria-label', 'Built-in Library Media Player');
-  document.body.appendChild(overlay);
-  activeOverlay = overlay;
-
   const isDesktop = api.isDesktop();
 
   function stopPreviewSimulation() {
@@ -130,7 +105,7 @@ export function openLibraryMediaPlayer(opts: MediaPlayerOptions): void {
   }
 
   function getMediaEl(): HTMLMediaElement | null {
-    return overlay.querySelector('#playerMediaEl') as HTMLMediaElement | null;
+    return host.querySelector('#playerMediaEl') as HTMLMediaElement | null;
   }
 
   function releaseMediaHandle() {
@@ -178,28 +153,34 @@ export function openLibraryMediaPlayer(opts: MediaPlayerOptions): void {
         if (previewingTrim && (media.currentTime < trimStart || media.currentTime >= trimEnd - 0.05)) {
           media.currentTime = trimStart;
         }
-        void media.play().catch(() => {});
+        void media.play().catch(() => {
+          opts.onNotify('Playback could not start in the built-in viewer. Try External player.', true);
+        });
       } else {
         media.pause();
       }
+      syncTimelineDOM();
       return;
     }
-    // Web preview fallback simulation so player & trimmer are testable in browser preview
+
     if (previewPlaying) {
       stopPreviewSimulation();
     } else {
-      if (previewingTrim && (previewCurrentTime < trimStart || previewCurrentTime >= trimEnd - 0.1)) {
-        previewCurrentTime = trimStart;
-      }
       previewPlaying = true;
+      if (previewingTrim && (previewCurrentTime < trimStart || previewCurrentTime >= trimEnd - 0.05)) {
+        previewCurrentTime = trimStart;
+      } else if (previewCurrentTime >= totalDuration - 0.1) {
+        previewCurrentTime = 0;
+      }
       previewTimer = setInterval(() => {
         previewCurrentTime += 0.1 * playbackRate;
-        const limit = previewingTrim ? trimEnd : totalDuration;
-        if (previewCurrentTime >= limit) {
-          if (isLooping || previewingTrim) {
-            previewCurrentTime = previewingTrim ? trimStart : 0;
+        if (previewingTrim && previewCurrentTime >= trimEnd) {
+          previewCurrentTime = trimStart;
+        } else if (previewCurrentTime >= totalDuration) {
+          if (isLooping) {
+            previewCurrentTime = 0;
           } else {
-            previewCurrentTime = limit;
+            previewCurrentTime = totalDuration;
             stopPreviewSimulation();
           }
         }
@@ -209,142 +190,147 @@ export function openLibraryMediaPlayer(opts: MediaPlayerOptions): void {
     syncTimelineDOM();
   }
 
-  function syncTimelineDOM() {
+  function isCurrentlyPlaying(): boolean {
     const media = getMediaEl();
-    const playing = isDesktop && media ? !media.paused && !media.ended : previewPlaying;
+    if (media && isDesktop) {
+      return !media.paused && !media.ended;
+    }
+    return previewPlaying;
+  }
+
+  function syncTimelineDOM() {
     const cur = currentTimeValue();
     const dur = Math.max(0.1, totalDuration);
     const pct = Math.min(100, Math.max(0, (cur / dur) * 100));
 
-    const playBtn = overlay.querySelector('#playerPlayBtn') as HTMLButtonElement | null;
+    const scrubFill = host.querySelector('#playerScrubFill') as HTMLElement | null;
+    const playhead = host.querySelector('#playerPlayhead') as HTMLElement | null;
+    const curLabel = host.querySelector('#playerCurrentTime');
+    const durLabel = host.querySelector('#playerDurationTime');
+    const playBtn = host.querySelector('#playerPlayBtn');
+    const centerPlayBtn = host.querySelector('#playerCenterPlayBtn');
+    const stageEl = host.querySelector('#playerStage');
+    const bufferFill = host.querySelector('#playerBufferFill') as HTMLElement | null;
+
+    if (scrubFill) scrubFill.style.width = `${pct}%`;
+    if (playhead) playhead.style.left = `${pct}%`;
+    if (curLabel) curLabel.textContent = formatPreciseTime(cur);
+    if (durLabel) durLabel.textContent = formatPreciseTime(totalDuration);
+
+    const media = getMediaEl();
+    if (bufferFill && media && isDesktop && media.buffered.length > 0 && dur > 0) {
+      const bufEnd = media.buffered.end(media.buffered.length - 1);
+      bufferFill.style.width = `${Math.min(100, (bufEnd / dur) * 100)}%`;
+    }
+
+    const playing = isCurrentlyPlaying();
     if (playBtn) {
       playBtn.setAttribute('aria-label', playing ? 'Pause' : 'Play');
       playBtn.innerHTML = playing
         ? '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>'
         : '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="6,4 20,12 6,20"/></svg>';
     }
-
-    const stagePlayBadge = overlay.querySelector('#playerCenterPlayBtn') as HTMLButtonElement | null;
-    if (stagePlayBadge) {
-      stagePlayBadge.classList.toggle('hidden', playing || trimmingNow);
+    if (centerPlayBtn) {
+      centerPlayBtn.classList.toggle('is-playing', playing);
     }
-
-    const eqWrap = overlay.querySelector('.player-audio-bars');
-    if (eqWrap) {
-      eqWrap.classList.toggle('playing', playing);
-    }
-
-    const curTimeEl = overlay.querySelector('#playerCurrentTime');
-    if (curTimeEl) curTimeEl.textContent = formatPreciseTime(cur);
-
-    const durTimeEl = overlay.querySelector('#playerDurationTime');
-    if (durTimeEl) durTimeEl.textContent = formatPreciseTime(totalDuration);
-
-    const progressFill = overlay.querySelector('#playerScrubFill') as HTMLElement | null;
-    if (progressFill) progressFill.style.width = `${pct}%`;
-
-    const playhead = overlay.querySelector('#playerPlayhead') as HTMLElement | null;
-    if (playhead) playhead.style.left = `${pct}%`;
-
-    if (media && isDesktop && media.buffered.length > 0) {
-      const bufEnd = media.buffered.end(media.buffered.length - 1);
-      const bufPct = Math.min(100, Math.max(0, (bufEnd / dur) * 100));
-      const bufEl = overlay.querySelector('#playerBufferFill') as HTMLElement | null;
-      if (bufEl) bufEl.style.width = `${bufPct}%`;
+    if (stageEl) {
+      stageEl.classList.toggle('is-playing', playing);
     }
 
     syncTrimOverlayDOM();
   }
 
   function syncTrimOverlayDOM() {
-    const dur = Math.max(0.1, totalDuration);
-    const startPct = Math.min(100, Math.max(0, (trimStart / dur) * 100));
-    const endPct = Math.min(100, Math.max(startPct, (trimEnd / dur) * 100));
+    const { startPct, endPct, widthPct, rightMaskPct } = computeTrimPercentages(
+      { start: trimStart, end: trimEnd },
+      totalDuration,
+    );
 
-    const region = overlay.querySelector('#playerTrimRegion') as HTMLElement | null;
+    const leftMask = host.querySelector('#playerTrimMaskLeft') as HTMLElement | null;
+    const rightMask = host.querySelector('#playerTrimMaskRight') as HTMLElement | null;
+    const region = host.querySelector('#playerTrimRegion') as HTMLElement | null;
+    const startHandle = host.querySelector('#playerTrimStartHandle') as HTMLElement | null;
+    const endHandle = host.querySelector('#playerTrimEndHandle') as HTMLElement | null;
+    const startInput = host.querySelector('#playerTrimStartInput') as HTMLInputElement | null;
+    const endInput = host.querySelector('#playerTrimEndInput') as HTMLInputElement | null;
+    const keptLabel = host.querySelector('#playerTrimKeptDuration');
+
+    if (leftMask) leftMask.style.width = `${startPct}%`;
+    if (rightMask) rightMask.style.width = `${rightMaskPct}%`;
     if (region) {
       region.style.left = `${startPct}%`;
-      region.style.width = `${Math.max(0.5, endPct - startPct)}%`;
+      region.style.width = `${widthPct}%`;
     }
-    const leftMask = overlay.querySelector('#playerTrimMaskLeft') as HTMLElement | null;
-    if (leftMask) leftMask.style.width = `${startPct}%`;
-    const rightMask = overlay.querySelector('#playerTrimMaskRight') as HTMLElement | null;
-    if (rightMask) rightMask.style.width = `${Math.max(0, 100 - endPct)}%`;
-
-    const startHandle = overlay.querySelector('#playerTrimStartHandle') as HTMLElement | null;
     if (startHandle) startHandle.style.left = `${startPct}%`;
-    const endHandle = overlay.querySelector('#playerTrimEndHandle') as HTMLElement | null;
     if (endHandle) endHandle.style.left = `${endPct}%`;
 
-    const startInput = overlay.querySelector('#playerTrimStartInput') as HTMLInputElement | null;
     if (startInput && document.activeElement !== startInput) {
       startInput.value = formatEditableClock(trimStart);
     }
-    const endInput = overlay.querySelector('#playerTrimEndInput') as HTMLInputElement | null;
     if (endInput && document.activeElement !== endInput) {
       endInput.value = formatEditableClock(trimEnd);
     }
-    const keptEl = overlay.querySelector('#playerTrimKeptDuration');
-    if (keptEl) {
+    if (keptLabel) {
       const kept = Math.max(0, trimEnd - trimStart);
-      keptEl.textContent = `${formatPreciseTime(kept)} (${kept.toFixed(1)}s)`;
+      keptLabel.textContent = `${formatPreciseTime(kept)} (${kept.toFixed(1)}s)`;
     }
   }
 
   function syncControlStateDOM() {
-    const shell = overlay.querySelector('.player-shell');
+    const shell = host.querySelector('.player-shell');
     if (shell) shell.classList.toggle('trim-open', trimOpen);
 
-    const timeline = overlay.querySelector('#playerTimeline');
+    const timeline = host.querySelector('#playerTimeline');
     if (timeline) timeline.classList.toggle('trim-active', trimOpen);
 
-    overlay.querySelectorAll('.player-trim-only').forEach((el) => {
+    host.querySelectorAll('.player-trim-only').forEach((el) => {
       el.classList.toggle('hidden', !trimOpen);
     });
 
-    const trimToggleBtn = overlay.querySelector('#playerTrimToggleBtn');
+    const trimToggleBtn = host.querySelector('#playerTrimToggleBtn');
     if (trimToggleBtn) {
       trimToggleBtn.classList.toggle('primary', trimOpen);
-      const label = trimToggleBtn.querySelector('span');
-      if (label) label.textContent = trimOpen ? 'Close Trimmer' : 'Trim Clip';
+      const labelSpan = trimToggleBtn.querySelector('span');
+      if (labelSpan) labelSpan.textContent = trimOpen ? 'Hide Trimmer' : 'Open Trimmer';
     }
 
-    const previewBtn = overlay.querySelector('#playerPreviewTrimBtn');
+    const previewBtn = host.querySelector('#playerPreviewTrimBtn');
     if (previewBtn) {
       previewBtn.classList.toggle('primary', previewingTrim);
-      previewBtn.textContent = previewingTrim ? 'Stop preview' : 'Preview trim';
+      previewBtn.textContent = previewingTrim ? 'Stop Preview' : 'Preview Selection';
     }
 
-    const muteBtn = overlay.querySelector('#playerMuteBtn');
+    const muteBtn = host.querySelector('#playerMuteBtn');
+    const volSlider = host.querySelector('#playerVolumeSlider') as HTMLInputElement | null;
     if (muteBtn) {
-      const mutedVisual = isMuted || volume === 0;
-      muteBtn.setAttribute('aria-label', mutedVisual ? 'Unmute' : 'Mute');
-      muteBtn.innerHTML = mutedVisual
-        ? '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>'
-        : '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>';
+      muteBtn.setAttribute('aria-label', isMuted ? 'Unmute' : 'Mute');
+      muteBtn.innerHTML =
+        isMuted || volume === 0
+          ? '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>'
+          : '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>';
+    }
+    if (volSlider) {
+      volSlider.value = String(isMuted ? 0 : volume);
     }
 
-    const slider = overlay.querySelector('#playerVolumeSlider') as HTMLInputElement | null;
-    if (slider && document.activeElement !== slider) {
-      slider.value = String(isMuted ? 0 : volume);
-    }
-
-    const loopBtn = overlay.querySelector('#playerLoopBtn');
+    const loopBtn = host.querySelector('#playerLoopBtn');
     if (loopBtn) loopBtn.classList.toggle('active', isLooping);
 
     syncTrimOverlayDOM();
   }
 
-  function clampTrimBounds(nextStart: number, nextEnd: number) {
-    const maxD = Math.max(1, totalDuration);
-    const minSpan = Math.min(0.5, maxD);
-    let s = Math.max(0, Math.min(maxD - minSpan, nextStart));
-    let e = Math.max(s + minSpan, Math.min(maxD, nextEnd));
-    if (e - s < minSpan) {
-      s = Math.max(0, e - minSpan);
-    }
-    trimStart = Number(s.toFixed(2));
-    trimEnd = Number(e.toFixed(2));
+  function applyTrimBounds(nextStart: number, nextEnd: number) {
+    const clamped = clampTrimRange(nextStart, nextEnd, totalDuration);
+    trimStart = clamped.start;
+    trimEnd = clamped.end;
+    syncTrimOverlayDOM();
+  }
+
+  function nudgeTrim(edge: 'start' | 'end', deltaSecs: number) {
+    const next = nudgeTrimBoundary({ start: trimStart, end: trimEnd }, edge, deltaSecs, totalDuration);
+    trimStart = next.start;
+    trimEnd = next.end;
+    seekTo(edge === 'start' ? trimStart : trimEnd);
     syncTrimOverlayDOM();
   }
 
@@ -352,13 +338,14 @@ export function openLibraryMediaPlayer(opts: MediaPlayerOptions): void {
     releaseMediaHandle();
     currentIndex = (index + queue.length) % queue.length;
     currentItem = queue[currentIndex];
-    totalDuration = Math.max(1, currentItem.durationSecs || 0);
+    totalDuration = Math.max(1, currentItem.durationSecs || 10);
     trimStart = 0;
     trimEnd = totalDuration;
     previewingTrim = false;
     previewCurrentTime = 0;
     mediaLoadError = '';
     cacheBust = Date.now();
+    opts.onSelectClip?.(currentItem);
     render();
   }
 
@@ -380,7 +367,7 @@ export function openLibraryMediaPlayer(opts: MediaPlayerOptions): void {
         currentItem.id,
         trimStart,
         trimEnd,
-        replaceOriginal
+        replaceOriginal,
       );
 
       if (replaceOriginal) {
@@ -394,7 +381,6 @@ export function openLibraryMediaPlayer(opts: MediaPlayerOptions): void {
       totalDuration = Math.max(1, updated.durationSecs || Math.round(trimEnd - trimStart));
       trimStart = 0;
       trimEnd = totalDuration;
-      trimOpen = false;
       previewCurrentTime = 0;
       cacheBust = Date.now();
       mediaLoadError = '';
@@ -402,7 +388,7 @@ export function openLibraryMediaPlayer(opts: MediaPlayerOptions): void {
       opts.onNotify(
         replaceOriginal
           ? `Clip updated instantly (${formatDuration(updated.durationSecs)}).`
-          : `Saved trimmed copy "${updated.fileName}".`
+          : `Saved trimmed copy "${updated.fileName}".`,
       );
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -413,6 +399,48 @@ export function openLibraryMediaPlayer(opts: MediaPlayerOptions): void {
     }
   }
 
+  function renderQueueSidebar(): string {
+    if (mode !== 'embedded') return '';
+    return `
+      <aside class="player-queue-rail" aria-label="Library clips">
+        <div class="player-queue-head">
+          <div>
+            <h3>Library Clips</h3>
+            <span class="subtitle">${queue.length} ${queue.length === 1 ? 'file' : 'files'} ready to play or trim</span>
+          </div>
+        </div>
+        <div class="player-queue-list">
+          ${queue
+            .map((clip, idx) => {
+              const isActive = clip.id === currentItem.id;
+              const thumb =
+                clip.thumbnailUrl ||
+                generatePosterDataUri(clip.title, clip.platform, clip.quality, clip.audioOnly);
+              return `
+                <button
+                  class="player-queue-item ${isActive ? 'active' : ''}"
+                  type="button"
+                  data-player-select-idx="${idx}"
+                  aria-current="${isActive ? 'true' : 'false'}"
+                >
+                  <div class="player-queue-thumb">
+                    <img src="${escapeHtml(thumb)}" alt="" loading="lazy" />
+                    <span class="thumb-duration mono">${escapeHtml(formatDuration(clip.durationSecs))}</span>
+                  </div>
+                  <div class="player-queue-meta">
+                    <strong class="player-queue-title" title="${escapeHtml(clip.title)}">${escapeHtml(clip.title)}</strong>
+                    <span class="player-queue-sub">${escapeHtml(clip.audioOnly ? 'MP3 Audio' : clip.resolution)} · ${escapeHtml(formatBytes(clip.fileSizeBytes))}</span>
+                    <span class="player-queue-sub">${escapeHtml(clip.slotName)}${clip.trimLabel ? ` · Trim ${escapeHtml(clip.trimLabel)}` : ''}</span>
+                  </div>
+                </button>
+              `;
+            })
+            .join('')}
+        </div>
+      </aside>
+    `;
+  }
+
   function render() {
     const poster =
       currentItem.thumbnailUrl ||
@@ -420,14 +448,15 @@ export function openLibraryMediaPlayer(opts: MediaPlayerOptions): void {
         currentItem.title,
         currentItem.platform,
         currentItem.quality,
-        currentItem.audioOnly
+        currentItem.audioOnly,
       );
     const mediaSrc = isDesktop ? api.getMediaSrc(currentItem.filePath, cacheBust) : '';
     const hasPrev = queue.length > 1;
     const hasNext = queue.length > 1;
+    const keptSecs = Math.max(0, trimEnd - trimStart);
 
-    overlay.innerHTML = `
-      <div class="player-shell ${trimOpen ? 'trim-open' : ''}">
+    const playerCardHtml = `
+      <div class="player-shell ${mode === 'embedded' ? 'player-shell-embedded' : ''} ${trimOpen ? 'trim-open' : ''}">
         <header class="player-header">
           <div class="player-title-block">
             <h2 class="player-title" title="${escapeHtml(currentItem.fileName)}">${escapeHtml(currentItem.title)}</h2>
@@ -444,8 +473,12 @@ export function openLibraryMediaPlayer(opts: MediaPlayerOptions): void {
           </div>
           <div class="player-header-actions">
             <button id="playerRevealBtn" class="btn sm" type="button">Show in folder</button>
-            <button id="playerExternalBtn" class="btn sm" type="button" title="Open in Windows default media player">External player</button>
-            <button id="playerCloseBtn" class="btn sm" type="button" aria-label="Close player">Close</button>
+            <button id="playerExternalBtn" class="btn sm" type="button" title="Open in system default media player">External player</button>
+            ${
+              mode === 'modal'
+                ? '<button id="playerCloseBtn" class="btn sm" type="button" aria-label="Close player">Close</button>'
+                : ''
+            }
           </div>
         </header>
 
@@ -456,7 +489,7 @@ export function openLibraryMediaPlayer(opts: MediaPlayerOptions): void {
                 <div class="player-busy-overlay" role="status">
                   <div class="player-spinner" aria-hidden="true"></div>
                   <strong>Trimming &amp; updating clip...</strong>
-                  <span>Optimizing cut boundaries with FFmpeg so playback stays instant.</span>
+                  <span>Optimizing cut boundaries so playback stays instant.</span>
                 </div>
               `
               : currentItem.audioOnly
@@ -495,7 +528,7 @@ export function openLibraryMediaPlayer(opts: MediaPlayerOptions): void {
                           ${
                             mediaLoadError
                               ? escapeHtml(mediaLoadError)
-                              : 'Interactive timeline &amp; trim preview (plays local files natively in the Windows desktop app).'
+                              : 'Interactive timeline &amp; clip trimmer studio (plays local files natively in the Windows desktop app).'
                           }
                         </div>
                       </div>
@@ -568,13 +601,13 @@ export function openLibraryMediaPlayer(opts: MediaPlayerOptions): void {
             </div>
 
             <div class="player-transport-right">
-              <button id="playerTrimToggleBtn" class="btn sm ${trimOpen ? 'primary' : ''}" type="button" title="Trim this clip and update it instantly">
+              <button id="playerTrimToggleBtn" class="btn sm ${trimOpen ? 'primary' : ''}" type="button" title="Show or hide integrated clip trimmer">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
                   <circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/>
                   <line x1="20" y1="4" x2="8.12" y2="15.88"/><line x1="14.47" y1="14.48" x2="20" y2="20"/>
                   <line x1="8.12" y1="8.12" x2="12" y2="12"/>
                 </svg>
-                <span>${trimOpen ? 'Close Trimmer' : 'Trim Clip'}</span>
+                <span>${trimOpen ? 'Hide Trimmer' : 'Open Trimmer'}</span>
               </button>
 
               <button id="playerLoopBtn" class="player-icon-btn ${isLooping ? 'active' : ''}" type="button" title="Loop playback" aria-label="Loop playback">
@@ -597,41 +630,63 @@ export function openLibraryMediaPlayer(opts: MediaPlayerOptions): void {
             </div>
           </div>
 
-          <div class="player-trim-bar player-trim-only ${trimOpen ? '' : 'hidden'}">
-            <div class="player-trim-inputs">
-              <div class="player-trim-field">
-                <label for="playerTrimStartInput">Start</label>
-                <div class="player-trim-input-group">
-                  <input id="playerTrimStartInput" class="mono" type="text" value="${formatEditableClock(trimStart)}" aria-label="Trim start time" />
-                  <button id="playerSetInBtn" class="btn sm" type="button" title="Set start to current playhead (I)">Use playhead</button>
-                </div>
-              </div>
-              <div class="player-trim-field">
-                <label for="playerTrimEndInput">End</label>
-                <div class="player-trim-input-group">
-                  <input id="playerTrimEndInput" class="mono" type="text" value="${formatEditableClock(trimEnd)}" aria-label="Trim end time" />
-                  <button id="playerSetOutBtn" class="btn sm" type="button" title="Set end to current playhead (O)">Use playhead</button>
-                </div>
+          <section class="player-trim-bar player-trim-only ${trimOpen ? '' : 'hidden'}" aria-label="Clip trimmer">
+            <div class="player-trim-bar-head">
+              <div>
+                <strong>Clip Trimmer</strong>
+                <span class="subtitle">Drag the timeline handles or use the fine controls below to pick the exact segment you want to keep.</span>
               </div>
               <div class="player-trim-summary">
-                <span class="player-trim-summary-label">New length</span>
-                <strong id="playerTrimKeptDuration" class="mono">${formatPreciseTime(Math.max(0, trimEnd - trimStart))} (${Math.max(0, trimEnd - trimStart).toFixed(1)}s)</strong>
+                <span class="player-trim-summary-label">Selected clip</span>
+                <strong id="playerTrimKeptDuration" class="mono">${formatPreciseTime(keptSecs)} (${keptSecs.toFixed(1)}s)</strong>
               </div>
             </div>
+
+            <div class="player-trim-inputs">
+              <div class="player-trim-field">
+                <label for="playerTrimStartInput">Start point</label>
+                <div class="player-trim-input-group">
+                  <button class="btn sm mono player-nudge-btn" type="button" data-trim-nudge="start:-1" aria-label="Move trim start back 1 second" ${trimmingNow ? 'disabled' : ''}>-1s</button>
+                  <button class="btn sm mono player-nudge-btn" type="button" data-trim-nudge="start:-0.1" aria-label="Move trim start back 0.1 seconds" ${trimmingNow ? 'disabled' : ''}>-0.1s</button>
+                  <input id="playerTrimStartInput" class="mono" type="text" value="${formatEditableClock(trimStart)}" aria-label="Trim start time" />
+                  <button class="btn sm mono player-nudge-btn" type="button" data-trim-nudge="start:0.1" aria-label="Move trim start forward 0.1 seconds" ${trimmingNow ? 'disabled' : ''}>+0.1s</button>
+                  <button class="btn sm mono player-nudge-btn" type="button" data-trim-nudge="start:1" aria-label="Move trim start forward 1 second" ${trimmingNow ? 'disabled' : ''}>+1s</button>
+                  <button id="playerSetInBtn" class="btn sm" type="button" title="Set start to current playhead (I)" ${trimmingNow ? 'disabled' : ''}>Set to Now</button>
+                </div>
+              </div>
+
+              <div class="player-trim-field">
+                <label for="playerTrimEndInput">End point</label>
+                <div class="player-trim-input-group">
+                  <button class="btn sm mono player-nudge-btn" type="button" data-trim-nudge="end:-1" aria-label="Move trim end back 1 second" ${trimmingNow ? 'disabled' : ''}>-1s</button>
+                  <button class="btn sm mono player-nudge-btn" type="button" data-trim-nudge="end:-0.1" aria-label="Move trim end back 0.1 seconds" ${trimmingNow ? 'disabled' : ''}>-0.1s</button>
+                  <input id="playerTrimEndInput" class="mono" type="text" value="${formatEditableClock(trimEnd)}" aria-label="Trim end time" />
+                  <button class="btn sm mono player-nudge-btn" type="button" data-trim-nudge="end:0.1" aria-label="Move trim end forward 0.1 seconds" ${trimmingNow ? 'disabled' : ''}>+0.1s</button>
+                  <button class="btn sm mono player-nudge-btn" type="button" data-trim-nudge="end:1" aria-label="Move trim end forward 1 second" ${trimmingNow ? 'disabled' : ''}>+1s</button>
+                  <button id="playerSetOutBtn" class="btn sm" type="button" title="Set end to current playhead (O)" ${trimmingNow ? 'disabled' : ''}>Set to Now</button>
+                </div>
+              </div>
+            </div>
+
             <div class="player-trim-actions">
               <button id="playerPreviewTrimBtn" class="btn sm ${previewingTrim ? 'primary' : ''}" type="button" ${trimmingNow ? 'disabled' : ''}>
-                ${previewingTrim ? 'Stop preview' : 'Preview trim'}
+                ${previewingTrim ? 'Stop Preview' : 'Preview Selection'}
               </button>
               <button id="playerResetTrimBtn" class="btn sm" type="button" ${trimmingNow ? 'disabled' : ''}>Reset</button>
-              <button id="playerTrimSaveCopyBtn" class="btn sm" type="button" ${trimmingNow ? 'disabled' : ''}>Save as new clip</button>
+              <button id="playerTrimSaveCopyBtn" class="btn sm" type="button" ${trimmingNow ? 'disabled' : ''}>Save as New Clip</button>
               <button id="playerTrimReplaceBtn" class="btn sm primary" type="button" ${trimmingNow ? 'disabled' : ''}>
-                ${trimmingNow ? 'Updating...' : 'Update clip instantly'}
+                ${trimmingNow ? 'Trimming...' : 'Replace Original'}
               </button>
             </div>
-          </div>
+          </section>
         </div>
       </div>
     `;
+
+    host.innerHTML =
+      mode === 'embedded'
+        ? `<div class="player-workspace-grid">${playerCardHtml}${renderQueueSidebar()}</div>`
+        : playerCardHtml;
 
     bindEvents();
     syncTimelineDOM();
@@ -662,10 +717,7 @@ export function openLibraryMediaPlayer(opts: MediaPlayerOptions): void {
       media.addEventListener('timeupdate', () => {
         if (previewingTrim && media.currentTime >= trimEnd) {
           media.currentTime = trimStart;
-          if (!isLooping) {
-            // Keep looping during trim preview so user can fine-tune the cut smoothly
-            void media.play().catch(() => {});
-          }
+          void media.play().catch(() => {});
         }
         syncTimelineDOM();
       });
@@ -675,14 +727,15 @@ export function openLibraryMediaPlayer(opts: MediaPlayerOptions): void {
       media.addEventListener('pause', () => syncTimelineDOM());
       media.addEventListener('ended', () => syncTimelineDOM());
       media.addEventListener('error', () => {
-        mediaLoadError = 'Could not decode this codec in the built-in player. Click "External player" above to open it in Windows Media Player.';
+        mediaLoadError =
+          'Could not decode this codec in the built-in player. Click "External player" above to open it in your system media player.';
         render();
       });
 
       if (!currentItem.audioOnly) {
         media.addEventListener('click', () => togglePlayPause());
         media.addEventListener('dblclick', () => {
-          const stage = overlay.querySelector('#playerStage') as HTMLElement | null;
+          const stage = host.querySelector('#playerStage') as HTMLElement | null;
           if (!stage) return;
           if (document.fullscreenElement) {
             void document.exitFullscreen().catch(() => {});
@@ -693,60 +746,75 @@ export function openLibraryMediaPlayer(opts: MediaPlayerOptions): void {
       }
     }
 
-    overlay.querySelector('#playerCloseBtn')?.addEventListener('click', () => closeLibraryMediaPlayer());
-    overlay.querySelector('#playerRevealBtn')?.addEventListener('click', () => opts.onRevealFolder(currentItem));
-    overlay.querySelector('#playerExternalBtn')?.addEventListener('click', () => opts.onOpenExternal(currentItem));
-    overlay.querySelector('#playerPlayBtn')?.addEventListener('click', () => togglePlayPause());
-    overlay.querySelector('#playerCenterPlayBtn')?.addEventListener('click', () => togglePlayPause());
-    overlay.querySelector('#playerBack5Btn')?.addEventListener('click', () => seekTo(currentTimeValue() - 5));
-    overlay.querySelector('#playerFwd5Btn')?.addEventListener('click', () => seekTo(currentTimeValue() + 5));
-    overlay.querySelector('#playerPrevBtn')?.addEventListener('click', () => loadClip(currentIndex - 1));
-    overlay.querySelector('#playerNextBtn')?.addEventListener('click', () => loadClip(currentIndex + 1));
+    // Header actions
+    host.querySelector('#playerCloseBtn')?.addEventListener('click', () => {
+      if (!trimmingNow) opts.onRequestClose?.();
+    });
+    host.querySelector('#playerRevealBtn')?.addEventListener('click', () => {
+      opts.onRevealFolder(currentItem);
+    });
+    host.querySelector('#playerExternalBtn')?.addEventListener('click', () => {
+      opts.onOpenExternal(currentItem);
+    });
 
-    overlay.querySelector('#playerMuteBtn')?.addEventListener('click', () => {
+    // Queue clip switcher (embedded studio)
+    host.querySelectorAll('[data-player-select-idx]').forEach((el) => {
+      (el as HTMLButtonElement).onclick = () => {
+        if (trimmingNow) return;
+        const idx = Number((el as HTMLElement).dataset.playerSelectIdx);
+        if (Number.isInteger(idx) && idx !== currentIndex) {
+          loadClip(idx);
+        }
+      };
+    });
+
+    // Transport buttons
+    host.querySelector('#playerPlayBtn')?.addEventListener('click', () => togglePlayPause());
+    host.querySelector('#playerCenterPlayBtn')?.addEventListener('click', () => togglePlayPause());
+    host.querySelector('#playerBack5Btn')?.addEventListener('click', () => seekTo(currentTimeValue() - 5));
+    host.querySelector('#playerFwd5Btn')?.addEventListener('click', () => seekTo(currentTimeValue() + 5));
+    host.querySelector('#playerPrevBtn')?.addEventListener('click', () => {
+      if (!trimmingNow) loadClip(currentIndex - 1);
+    });
+    host.querySelector('#playerNextBtn')?.addEventListener('click', () => {
+      if (!trimmingNow) loadClip(currentIndex + 1);
+    });
+
+    host.querySelector('#playerMuteBtn')?.addEventListener('click', () => {
       isMuted = !isMuted;
       const m = getMediaEl();
       if (m) m.muted = isMuted;
       syncControlStateDOM();
     });
 
-    const volSlider = overlay.querySelector('#playerVolumeSlider') as HTMLInputElement | null;
-    if (volSlider) {
-      volSlider.addEventListener('input', () => {
-        const nextVol = Number(volSlider.value);
-        volume = Number.isFinite(nextVol) ? Math.min(1, Math.max(0, nextVol)) : 1;
-        isMuted = volume === 0;
-        const m = getMediaEl();
-        if (m) {
-          m.volume = volume;
-          m.muted = isMuted;
-        }
-        syncControlStateDOM();
-      });
-    }
+    const volSlider = host.querySelector('#playerVolumeSlider') as HTMLInputElement | null;
+    volSlider?.addEventListener('input', () => {
+      volume = Number(volSlider.value);
+      isMuted = volume === 0;
+      const m = getMediaEl();
+      if (m) {
+        m.volume = volume;
+        m.muted = isMuted;
+      }
+      syncControlStateDOM();
+    });
 
-    const speedSel = overlay.querySelector('#playerSpeedSel') as HTMLSelectElement | null;
-    if (speedSel) {
-      speedSel.addEventListener('change', () => {
-        const next = Number(speedSel.value);
-        if (Number.isFinite(next) && next > 0) {
-          playbackRate = next;
-          const m = getMediaEl();
-          if (m) m.playbackRate = playbackRate;
-        }
-      });
-    }
-
-    overlay.querySelector('#playerLoopBtn')?.addEventListener('click', () => {
+    host.querySelector('#playerLoopBtn')?.addEventListener('click', () => {
       isLooping = !isLooping;
       const m = getMediaEl();
       if (m) m.loop = isLooping && !previewingTrim;
-      const btn = overlay.querySelector('#playerLoopBtn');
-      btn?.classList.toggle('active', isLooping);
+      syncControlStateDOM();
     });
 
-    overlay.querySelector('#playerFullscreenBtn')?.addEventListener('click', () => {
-      const stage = overlay.querySelector('#playerStage') as HTMLElement | null;
+    const speedSel = host.querySelector('#playerSpeedSel') as HTMLSelectElement | null;
+    speedSel?.addEventListener('change', () => {
+      playbackRate = Number(speedSel.value) || 1;
+      const m = getMediaEl();
+      if (m) m.playbackRate = playbackRate;
+    });
+
+    host.querySelector('#playerFullscreenBtn')?.addEventListener('click', () => {
+      const stage = host.querySelector('#playerStage') as HTMLElement | null;
       if (!stage) return;
       if (document.fullscreenElement) {
         void document.exitFullscreen().catch(() => {});
@@ -755,90 +823,118 @@ export function openLibraryMediaPlayer(opts: MediaPlayerOptions): void {
       }
     });
 
-    overlay.querySelector('#playerTrimToggleBtn')?.addEventListener('click', () => {
+    host.querySelector('#playerTrimToggleBtn')?.addEventListener('click', () => {
+      if (trimmingNow) return;
       trimOpen = !trimOpen;
       if (!trimOpen) {
         previewingTrim = false;
         const m = getMediaEl();
         if (m) m.loop = isLooping;
       }
-      if (trimOpen && trimEnd <= trimStart) {
-        trimStart = 0;
-        trimEnd = Math.max(1, totalDuration);
-      }
       syncControlStateDOM();
     });
 
-    // Interactive timeline scrubbing + draggable trim handles
-    const timeline = overlay.querySelector('#playerTimeline') as HTMLElement | null;
-    const hoverTip = overlay.querySelector('#playerHoverTip') as HTMLElement | null;
+    // Interactive timeline scrubbing + drag handles for Start/End trim
+    const timeline = host.querySelector('#playerTimeline') as HTMLElement | null;
+    const hoverTip = host.querySelector('#playerHoverTip') as HTMLElement | null;
+    const startHandle = host.querySelector('#playerTrimStartHandle') as HTMLElement | null;
+    const endHandle = host.querySelector('#playerTrimEndHandle') as HTMLElement | null;
+
     if (timeline) {
-      const timeFromPointer = (clientX: number): number => {
+      let dragMode: 'seek' | 'start' | 'end' | null = null;
+
+      const timeFromClientX = (clientX: number): number => {
         const rect = timeline.getBoundingClientRect();
         if (rect.width <= 0) return 0;
         const ratio = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
         return ratio * Math.max(0.1, totalDuration);
       };
 
-      timeline.addEventListener('pointermove', (e) => {
-        if (!hoverTip) return;
-        const rect = timeline.getBoundingClientRect();
-        const ratio = rect.width > 0 ? Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width)) : 0;
-        hoverTip.textContent = formatPreciseTime(ratio * Math.max(0.1, totalDuration));
-        hoverTip.style.left = `${ratio * 100}%`;
-      });
-
-      let dragMode: 'scrub' | 'trimStart' | 'trimEnd' | null = null;
-
-      const onPointerMove = (e: PointerEvent) => {
-        if (!dragMode) return;
-        const t = timeFromPointer(e.clientX);
-        if (dragMode === 'scrub') {
+      const applyDrag = (clientX: number) => {
+        const t = timeFromClientX(clientX);
+        if (dragMode === 'seek') {
           seekTo(t);
-        } else if (dragMode === 'trimStart') {
-          clampTrimBounds(t, trimEnd);
+        } else if (dragMode === 'start') {
+          const maxStart = Math.max(0, trimEnd - 0.5);
+          applyTrimBounds(Math.min(t, maxStart), trimEnd);
           seekTo(trimStart);
-        } else if (dragMode === 'trimEnd') {
-          clampTrimBounds(trimStart, t);
+        } else if (dragMode === 'end') {
+          const minEnd = Math.min(totalDuration, trimStart + 0.5);
+          applyTrimBounds(trimStart, Math.max(t, minEnd));
           seekTo(trimEnd);
         }
       };
 
+      const onPointerMove = (e: PointerEvent) => {
+        if (!dragMode) return;
+        applyDrag(e.clientX);
+      };
       const onPointerUp = () => {
         dragMode = null;
         window.removeEventListener('pointermove', onPointerMove);
         window.removeEventListener('pointerup', onPointerUp);
       };
 
-      const startDrag = (mode: 'scrub' | 'trimStart' | 'trimEnd', e: PointerEvent) => {
+      const startDrag = (nextMode: 'seek' | 'start' | 'end', e: PointerEvent) => {
+        if (trimmingNow) return;
         e.preventDefault();
         e.stopPropagation();
-        dragMode = mode;
-        onPointerMove(e);
+        dragMode = nextMode;
+        applyDrag(e.clientX);
         window.addEventListener('pointermove', onPointerMove);
         window.addEventListener('pointerup', onPointerUp);
       };
 
       timeline.addEventListener('pointerdown', (e) => {
-        const target = e.target as HTMLElement;
-        if (target.id === 'playerTrimStartHandle') {
-          startDrag('trimStart', e);
-        } else if (target.id === 'playerTrimEndHandle') {
-          startDrag('trimEnd', e);
-        } else {
-          startDrag('scrub', e);
+        if (e.target === startHandle || e.target === endHandle) return;
+        startDrag('seek', e);
+      });
+
+      startHandle?.addEventListener('pointerdown', (e) => startDrag('start', e));
+      endHandle?.addEventListener('pointerdown', (e) => startDrag('end', e));
+
+      timeline.addEventListener('pointermove', (e) => {
+        if (!hoverTip) return;
+        const rect = timeline.getBoundingClientRect();
+        if (rect.width <= 0) return;
+        const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+        hoverTip.textContent = formatPreciseTime(ratio * totalDuration);
+        hoverTip.style.left = `${ratio * 100}%`;
+      });
+
+      timeline.addEventListener('keydown', (e) => {
+        if (e.key === 'ArrowLeft') {
+          e.preventDefault();
+          seekTo(currentTimeValue() - 5);
+        } else if (e.key === 'ArrowRight') {
+          e.preventDefault();
+          seekTo(currentTimeValue() + 5);
         }
       });
     }
 
+    // Fine-tune trim nudge buttons (-1s, -0.1s, +0.1s, +1s)
+    host.querySelectorAll('[data-trim-nudge]').forEach((el) => {
+      (el as HTMLButtonElement).onclick = () => {
+        if (trimmingNow) return;
+        const raw = (el as HTMLElement).dataset.trimNudge || '';
+        const [edge, deltaStr] = raw.split(':');
+        const delta = Number(deltaStr);
+        if ((edge === 'start' || edge === 'end') && Number.isFinite(delta)) {
+          nudgeTrim(edge, delta);
+        }
+      };
+    });
+
     // Trim panel buttons & inputs
-    const startInput = overlay.querySelector('#playerTrimStartInput') as HTMLInputElement | null;
-    const endInput = overlay.querySelector('#playerTrimEndInput') as HTMLInputElement | null;
+    const startInput = host.querySelector('#playerTrimStartInput') as HTMLInputElement | null;
+    const endInput = host.querySelector('#playerTrimEndInput') as HTMLInputElement | null;
 
     startInput?.addEventListener('change', () => {
       const parsed = parseClockInput(startInput.value);
       if (parsed !== null) {
-        clampTrimBounds(parsed, trimEnd);
+        const maxStart = Math.max(0, trimEnd - 0.5);
+        applyTrimBounds(Math.min(parsed, maxStart), trimEnd);
         seekTo(trimStart);
       } else {
         startInput.value = formatEditableClock(trimStart);
@@ -848,31 +944,34 @@ export function openLibraryMediaPlayer(opts: MediaPlayerOptions): void {
     endInput?.addEventListener('change', () => {
       const parsed = parseClockInput(endInput.value);
       if (parsed !== null) {
-        clampTrimBounds(trimStart, parsed);
+        const minEnd = Math.min(totalDuration, trimStart + 0.5);
+        applyTrimBounds(trimStart, Math.max(parsed, minEnd));
         seekTo(trimEnd);
       } else {
         endInput.value = formatEditableClock(trimEnd);
       }
     });
 
-    overlay.querySelector('#playerSetInBtn')?.addEventListener('click', () => {
-      clampTrimBounds(currentTimeValue(), trimEnd);
+    host.querySelector('#playerSetInBtn')?.addEventListener('click', () => {
+      const maxStart = Math.max(0, trimEnd - 0.5);
+      applyTrimBounds(Math.min(currentTimeValue(), maxStart), trimEnd);
     });
 
-    overlay.querySelector('#playerSetOutBtn')?.addEventListener('click', () => {
-      clampTrimBounds(trimStart, currentTimeValue());
+    host.querySelector('#playerSetOutBtn')?.addEventListener('click', () => {
+      const minEnd = Math.min(totalDuration, trimStart + 0.5);
+      applyTrimBounds(trimStart, Math.max(currentTimeValue(), minEnd));
     });
 
-    overlay.querySelector('#playerResetTrimBtn')?.addEventListener('click', () => {
+    host.querySelector('#playerResetTrimBtn')?.addEventListener('click', () => {
       previewingTrim = false;
       const m = getMediaEl();
       if (m) m.loop = isLooping;
-      clampTrimBounds(0, totalDuration);
+      applyTrimBounds(0, totalDuration);
       seekTo(0);
       syncControlStateDOM();
     });
 
-    overlay.querySelector('#playerPreviewTrimBtn')?.addEventListener('click', () => {
+    host.querySelector('#playerPreviewTrimBtn')?.addEventListener('click', () => {
       previewingTrim = !previewingTrim;
       const m = getMediaEl();
       if (previewingTrim) {
@@ -892,22 +991,14 @@ export function openLibraryMediaPlayer(opts: MediaPlayerOptions): void {
       syncControlStateDOM();
     });
 
-    overlay.querySelector('#playerTrimReplaceBtn')?.addEventListener('click', () => {
+    host.querySelector('#playerTrimReplaceBtn')?.addEventListener('click', () => {
       void executeTrim(true);
     });
 
-    overlay.querySelector('#playerTrimSaveCopyBtn')?.addEventListener('click', () => {
+    host.querySelector('#playerTrimSaveCopyBtn')?.addEventListener('click', () => {
       void executeTrim(false);
     });
   }
-
-  // Backdrop click closes modal (unless actively trimming)
-  const onBackdropClick = (e: MouseEvent) => {
-    if (e.target === overlay && !trimmingNow) {
-      closeLibraryMediaPlayer();
-    }
-  };
-  overlay.addEventListener('click', onBackdropClick);
 
   // Studio keyboard shortcuts
   const onKeyDown = (e: KeyboardEvent) => {
@@ -919,9 +1010,9 @@ export function openLibraryMediaPlayer(opts: MediaPlayerOptions): void {
       return;
     }
 
-    if (e.key === 'Escape' && !trimmingNow) {
+    if (mode === 'modal' && e.key === 'Escape' && !trimmingNow) {
       e.preventDefault();
-      closeLibraryMediaPlayer();
+      opts.onRequestClose?.();
       return;
     }
     if (trimmingNow) return;
@@ -953,17 +1044,17 @@ export function openLibraryMediaPlayer(opts: MediaPlayerOptions): void {
         trimOpen = true;
         syncControlStateDOM();
       }
-      clampTrimBounds(currentTimeValue(), trimEnd);
+      applyTrimBounds(Math.min(currentTimeValue(), Math.max(0, trimEnd - 0.5)), trimEnd);
     } else if (e.key.toLowerCase() === 'o') {
       e.preventDefault();
       if (!trimOpen) {
         trimOpen = true;
         syncControlStateDOM();
       }
-      clampTrimBounds(trimStart, currentTimeValue());
+      applyTrimBounds(trimStart, Math.max(currentTimeValue(), Math.min(totalDuration, trimStart + 0.5)));
     } else if (e.key.toLowerCase() === 'f' && !currentItem.audioOnly && isDesktop) {
       e.preventDefault();
-      const stage = overlay.querySelector('#playerStage') as HTMLElement | null;
+      const stage = host.querySelector('#playerStage') as HTMLElement | null;
       if (stage) {
         if (document.fullscreenElement) {
           void document.exitFullscreen().catch(() => {});
@@ -973,13 +1064,88 @@ export function openLibraryMediaPlayer(opts: MediaPlayerOptions): void {
       }
     }
   };
-  window.addEventListener('keydown', onKeyDown);
 
-  activeCleanup = () => {
+  window.addEventListener('keydown', onKeyDown);
+  render();
+
+  return () => {
     window.removeEventListener('keydown', onKeyDown);
-    overlay.removeEventListener('click', onBackdropClick);
     releaseMediaHandle();
   };
+}
 
-  render();
+export function mountEmbeddedMediaPlayer(
+  host: HTMLElement,
+  opts: EmbeddedMediaPlayerOptions,
+): () => void {
+  const activeItem = resolveActivePlayerClip(opts.playlist, opts.activeVideoId);
+  if (!activeItem) {
+    host.innerHTML = `
+      <section class="surface-panel">
+        <div class="empty-state-block">
+          <h3>Built-in Media Player &amp; Clip Trimmer</h3>
+          <p class="subtitle">Download any video or audio clip and it will open right here with timeline scrubbing, playback speed, and an integrated clip trimmer.</p>
+          <button id="emptyPlayerGoDownloaderBtn" class="btn primary" type="button">Download your first clip</button>
+        </div>
+      </section>
+    `;
+    const btn = host.querySelector('#emptyPlayerGoDownloaderBtn');
+    const onGo = () => opts.onGoDownloader();
+    btn?.addEventListener('click', onGo);
+    return () => {
+      btn?.removeEventListener('click', onGo);
+    };
+  }
+
+  return mountPlayerCore({
+    host,
+    mode: 'embedded',
+    item: activeItem,
+    playlist: opts.playlist,
+    initialTrimOpen: true,
+    onRevealFolder: opts.onRevealFolder,
+    onOpenExternal: opts.onOpenExternal,
+    onClipUpdated: opts.onClipUpdated,
+    onNotify: opts.onNotify,
+    onSelectClip: opts.onSelectClip,
+  });
+}
+
+export function openLibraryMediaPlayer(opts: MediaPlayerOptions): void {
+  closeLibraryMediaPlayer();
+
+  const overlay = document.createElement('div');
+  overlay.id = 'libraryMediaPlayerOverlay';
+  overlay.className = 'player-overlay';
+  overlay.setAttribute('role', 'dialog');
+  overlay.setAttribute('aria-modal', 'true');
+  overlay.setAttribute('aria-label', 'Built-in Library Media Player');
+  document.body.appendChild(overlay);
+  activeOverlay = overlay;
+
+  const coreCleanup = mountPlayerCore({
+    host: overlay,
+    mode: 'modal',
+    item: opts.item,
+    playlist: opts.playlist,
+    initialTrimOpen: opts.initialTrimOpen ?? true,
+    onRevealFolder: opts.onRevealFolder,
+    onOpenExternal: opts.onOpenExternal,
+    onClipUpdated: opts.onClipUpdated,
+    onNotify: opts.onNotify,
+    onSelectClip: opts.onSelectClip,
+    onRequestClose: () => closeLibraryMediaPlayer(),
+  });
+
+  const onBackdropClick = (e: MouseEvent) => {
+    if (e.target === overlay) {
+      closeLibraryMediaPlayer();
+    }
+  };
+  overlay.addEventListener('click', onBackdropClick);
+
+  activeOverlayCleanup = () => {
+    overlay.removeEventListener('click', onBackdropClick);
+    coreCleanup();
+  };
 }

@@ -120,9 +120,14 @@ class AndroidUpdater(
         }
 
         val updatesDir = File(appContext.cacheDir, "updates").apply { mkdirs() }
-        // Clean any older cached APKs before downloading the new one
-        updatesDir.listFiles()?.forEach { f ->
-            if (f.isFile && (f.extension == "apk" || f.extension == "tmp")) f.delete()
+        // Clean any older cached APKs across internal & external cache dirs before downloading the new one
+        listOfNotNull(updatesDir, appContext.externalCacheDir?.let { File(it, "updates") }).forEach { dir ->
+            dir.listFiles()?.forEach { f ->
+                val ext = f.extension.lowercase(java.util.Locale.US)
+                if (f.isFile && (ext == "apk" || ext == "tmp" || ext == "part")) {
+                    f.delete()
+                }
+            }
         }
 
         val targetApk = File(updatesDir, "ClipDownloader-${info.latestVersion}.apk")

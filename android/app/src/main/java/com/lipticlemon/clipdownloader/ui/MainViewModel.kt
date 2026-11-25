@@ -94,8 +94,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val loadedSettings = app.repository.loadSettings()
             DownloadCoordinator.updateSettings(loadedSettings)
+            val cleanupReport = runCatching { app.repository.cleanupOldUpdateFiles() }.getOrNull()
             DownloadCoordinator.refreshLibraryAndHistory()
-            _ui.update { it.copy(lastSyncTimeMs = System.currentTimeMillis()) }
+            _ui.update {
+                it.copy(
+                    lastSyncTimeMs = System.currentTimeMillis(),
+                    lastCleanupReport = cleanupReport ?: it.lastCleanupReport,
+                )
+            }
 
             // Check mandatory security update feed
             app.updater.checkForUpdates().onSuccess { info ->
@@ -311,8 +317,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectSection(section: WorkspaceSection) {
-        _ui.update { it.copy(section = section) }
-        if (section == WorkspaceSection.LIBRARY) {
+        _ui.update { st ->
+            val nextPlayerId = if (section == WorkspaceSection.PLAYER) {
+                val clips = coordinatorState.value.library
+                val currentValid = st.activePlayerVideoId?.takeIf { id -> clips.any { it.id == id } }
+                currentValid ?: clips.firstOrNull()?.id
+            } else {
+                st.activePlayerVideoId
+            }
+            st.copy(section = section, activePlayerVideoId = nextPlayerId)
+        }
+        if (section == WorkspaceSection.LIBRARY || section == WorkspaceSection.PLAYER) {
             syncLibraryNow()
         }
     }
@@ -436,11 +451,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun updateLibrarySortMode(sort: LibrarySortMode) = _ui.update { it.copy(librarySortMode = sort) }
 
     fun openMediaPlayer(videoId: String) {
-        _ui.update { it.copy(activePlayerVideoId = videoId) }
+        _ui.update { it.copy(activePlayerVideoId = videoId, section = WorkspaceSection.PLAYER) }
     }
 
     fun closeMediaPlayer() {
-        _ui.update { it.copy(activePlayerVideoId = null) }
+        _ui.update { it.copy(section = WorkspaceSection.LIBRARY) }
     }
 
     fun deleteLibraryVideo(video: LibraryVideo) {
@@ -582,20 +597,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun testCompletionSound() {
         viewModelScope.launch {
-            SoundEffects.playDownloadCompleteChime(enabled = true)
-        }
-    }
-
-    fun cleanupOldUpdateFilesNow() {
-        viewModelScope.launch {
-            val report = app.repository.cleanupOldUpdateFiles()
-            _ui.update { it.copy(lastCleanupReport = report) }
-            val msg = if (report.filesRemoved > 0) {
-                "Cleaned ${report.filesRemoved} old files (${AppLogic.formatBytes(report.bytesFreed)} freed)."
-            } else {
-                "Storage is already clean — no old update files found."
+            val ok = SoundEffects.playDownloadCompleteChime(enabled = true)
+            if (!ok) {
+                DownloadCoordinator.pushToast("Raise Media volume to hear the completion chime.")
             }
-            DownloadCoordinator.pushToast(msg)
         }
     }
 

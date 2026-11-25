@@ -13,11 +13,11 @@ import {
 } from '../src/releases';
 
 test('normalizeDisplayVersion formats valid semver tags and rejects unsafe inputs', () => {
-  assert.equal(normalizeDisplayVersion('2.1.0'), 'v2.1.0');
+  assert.equal(normalizeDisplayVersion('2.2.0'), 'v2.2.0');
   assert.equal(normalizeDisplayVersion('v2.3.1'), 'v2.3.1');
   assert.equal(normalizeDisplayVersion('V3.0.0-beta.1'), 'v3.0.0-beta.1');
-  assert.equal(normalizeDisplayVersion('   '), 'v2.1.0');
-  assert.equal(normalizeDisplayVersion('<script>alert(1)</script>'), 'v2.1.0');
+  assert.equal(normalizeDisplayVersion('   '), DEFAULT_ANDROID_RELEASE.version);
+  assert.equal(normalizeDisplayVersion('<script>alert(1)</script>'), DEFAULT_ANDROID_RELEASE.version);
 });
 
 test('sanitizeTrustedApkUrl accepts HTTPS .apk packages and rejects insecure or traversal URLs', () => {

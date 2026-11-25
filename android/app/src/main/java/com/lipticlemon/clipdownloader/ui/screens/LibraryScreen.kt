@@ -8,12 +8,14 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -23,6 +25,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
@@ -75,6 +78,7 @@ fun LibraryScreen(
     onSortModeChange: (LibrarySortMode) -> Unit,
     onSyncNow: () -> Unit,
     onOpenPlayer: (LibraryVideo) -> Unit,
+    onShowInFolder: (LibraryVideo) -> Unit,
     onShareFile: (LibraryVideo) -> Unit,
     onDeleteVideo: (LibraryVideo) -> Unit,
 ) {
@@ -106,7 +110,6 @@ fun LibraryScreen(
     ) {
         item {
             Spacer(Modifier.height(8.dp))
-            // Overview Metrics Card (2x2 clean grid, zero overlap on narrow screens)
             Card(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 shape = RoundedCornerShape(18.dp),
@@ -118,41 +121,42 @@ fun LibraryScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Column {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text("Media Library", style = MaterialTheme.typography.titleLarge)
                             Text(
-                                text = "Automatic Storage Sync · Active",
+                                text = "Synced with device storage",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = AccentEmerald,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                         IconButton(onClick = onSyncNow) {
-                            Icon(Icons.Rounded.Refresh, contentDescription = "Sync storage")
+                            Icon(Icons.Rounded.Refresh, contentDescription = "Refresh library")
                         }
                     }
 
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        MetricTile("Saved Media", "${coord.library.size}", Modifier.weight(1f))
-                        MetricTile("Total Storage", AppLogic.formatBytes(totalBytes), Modifier.weight(1f))
-                        MetricTile("Total Runtime", AppLogic.formatDuration(totalSecs), Modifier.weight(1f))
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        MetricTile("Clips", "${coord.library.size}", Modifier.weight(1f))
+                        MetricTile("Storage", AppLogic.formatBytes(totalBytes), Modifier.weight(1f))
+                        MetricTile("Runtime", AppLogic.formatDuration(totalSecs), Modifier.weight(1f))
                     }
                 }
             }
         }
 
-        // Search & Filter Controls
         item {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
                     value = ui.librarySearch,
                     onValueChange = onSearchChange,
-                    placeholder = { Text("Search clips by title, slot, or quality...") },
+                    placeholder = { Text("Search clips...", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
                     singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth(),
                 )
 
-                // Slot filter strip
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -162,18 +166,17 @@ fun LibraryScreen(
                     FilterChip(
                         selected = ui.librarySlotFilter == null,
                         onClick = { onSlotFilterChange(null) },
-                        label = { Text("All Slots") },
+                        label = { Text("All Folders", maxLines = 1, softWrap = false) },
                     )
                     settings.folderNames.forEachIndexed { idx, name ->
                         FilterChip(
                             selected = ui.librarySlotFilter == idx,
                             onClick = { onSlotFilterChange(idx) },
-                            label = { Text(name) },
+                            label = { Text(name, maxLines = 1, softWrap = false) },
                         )
                     }
                 }
 
-                // Format + Sort strip
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -184,14 +187,14 @@ fun LibraryScreen(
                         FilterChip(
                             selected = ui.libraryFormatFilter == fmt,
                             onClick = { onFormatFilterChange(fmt) },
-                            label = { Text(fmt.label) },
+                            label = { Text(fmt.label, maxLines = 1, softWrap = false) },
                         )
                     }
                     LibrarySortMode.entries.forEach { sort ->
                         FilterChip(
                             selected = ui.librarySortMode == sort,
                             onClick = { onSortModeChange(sort) },
-                            label = { Text("Sort: ${sort.label}") },
+                            label = { Text("Sort: ${sort.label}", maxLines = 1, softWrap = false) },
                         )
                     }
                 }
@@ -202,7 +205,7 @@ fun LibraryScreen(
             item {
                 Card(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(18.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(
@@ -218,7 +221,7 @@ fun LibraryScreen(
                         )
                         Text("No media clips found", style = MaterialTheme.typography.titleMedium)
                         Text(
-                            text = "Downloaded videos and MP3s automatically appear here and stay synced with device storage.",
+                            text = "Downloaded videos and MP3s appear here automatically and open right inside the built-in Player & Trimmer.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -232,6 +235,7 @@ fun LibraryScreen(
                     showThumbnails = settings.ui.showThumbnails,
                     confirmBeforeDelete = settings.ui.confirmBeforeDelete,
                     onPlay = { onOpenPlayer(video) },
+                    onShowInFolder = { onShowInFolder(video) },
                     onShare = { onShareFile(video) },
                     onDelete = { onDeleteVideo(video) },
                 )
@@ -255,6 +259,7 @@ private fun MetricTile(label: String, value: String, modifier: Modifier = Modifi
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
+            softWrap = false,
             overflow = TextOverflow.Ellipsis,
         )
         Text(
@@ -262,6 +267,7 @@ private fun MetricTile(label: String, value: String, modifier: Modifier = Modifi
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.Bold,
             maxLines = 1,
+            softWrap = false,
             overflow = TextOverflow.Ellipsis,
         )
     }
@@ -273,6 +279,7 @@ private fun LibraryMediaCard(
     showThumbnails: Boolean,
     confirmBeforeDelete: Boolean,
     onPlay: () -> Unit,
+    onShowInFolder: () -> Unit,
     onShare: () -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -284,7 +291,6 @@ private fun LibraryMediaCard(
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            // 16:9 Thumbnail / Audio Stage with clean non-overlapping duration badge
             if (showThumbnails) {
                 val bitmap = remember(video.thumbnailPath) {
                     video.thumbnailPath?.takeIf { File(it).exists() }?.let { path ->
@@ -315,12 +321,11 @@ private fun LibraryMediaCard(
                         )
                     }
 
-                    // Center play overlay button
                     Box(
                         modifier = Modifier
-                            .size(48.dp)
-                            .clip(RoundedCornerShape(24.dp))
-                            .background(Color.Black.copy(alpha = 0.56f)),
+                            .size(50.dp)
+                            .clip(RoundedCornerShape(25.dp))
+                            .background(Color.Black.copy(alpha = 0.58f)),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
@@ -331,7 +336,6 @@ private fun LibraryMediaCard(
                         )
                     }
 
-                    // Bottom-right duration badge (never overlaps title or format)
                     val durationLabel = AppLogic.formatDuration(video.durationSeconds)
                     if (durationLabel != "—") {
                         Text(
@@ -360,7 +364,6 @@ private fun LibraryMediaCard(
                     overflow = TextOverflow.Ellipsis,
                 )
 
-                // Clean unboxed metadata row separated by middots (zero overlap at any width)
                 val resolutionText = if (video.width != null && video.height != null && video.width > 0 && video.height > 0) {
                     "${video.width}×${video.height}"
                 } else {
@@ -374,20 +377,14 @@ private fun LibraryMediaCard(
                     overflow = TextOverflow.Ellipsis,
                 )
 
-                // Compact specs bar (Length, Size, Codec/Bitrate)
-                val codecText = buildString {
-                    append(video.videoCodec ?: video.audioCodec ?: video.format)
-                    if (video.bitrateKbps != null && video.bitrateKbps > 0) {
-                        append(" · ${video.bitrateKbps} kbps")
-                    }
-                }
                 Text(
-                    text = "Length ${AppLogic.formatDuration(video.durationSeconds)} · Size ${AppLogic.formatBytes(video.fileSize)} · $codecText",
+                    text = "${AppLogic.formatDuration(video.durationSeconds)} · ${AppLogic.formatBytes(video.fileSize)}",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
 
-                // Action Row
                 if (confirmingDelete) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -395,12 +392,15 @@ private fun LibraryMediaCard(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = "Delete from device?",
+                            text = "Delete from phone?",
                             style = MaterialTheme.typography.bodySmall,
                             color = AccentRose,
                             modifier = Modifier.weight(1f),
                         )
-                        TextButton(onClick = { confirmingDelete = false }) { Text("Cancel") }
+                        TextButton(
+                            onClick = { confirmingDelete = false },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                        ) { Text("Cancel", maxLines = 1, softWrap = false) }
                         Button(
                             onClick = {
                                 confirmingDelete = false
@@ -408,39 +408,69 @@ private fun LibraryMediaCard(
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = AccentRose),
                             shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                            modifier = Modifier.heightIn(min = 40.dp),
                         ) {
-                            Text("Delete")
+                            Text("Delete", maxLines = 1, softWrap = false)
                         }
                     }
                 } else {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
                             onClick = onPlay,
-                            modifier = Modifier.weight(1.2f).height(42.dp),
-                            shape = RoundedCornerShape(10.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 46.dp),
                         ) {
-                            Icon(Icons.Rounded.ContentCut, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.size(6.dp))
-                            Text("Play & Trim")
+                            Icon(Icons.Rounded.ContentCut, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.size(8.dp))
+                            Text("Play & Trim Clip", maxLines = 1, softWrap = false)
                         }
-                        OutlinedButton(
-                            onClick = onShare,
-                            modifier = Modifier.weight(0.9f).height(42.dp),
-                            shape = RoundedCornerShape(10.dp),
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.size(4.dp))
-                            Text("Share")
-                        }
-                        IconButton(
-                            onClick = {
-                                if (confirmBeforeDelete) confirmingDelete = true else onDelete()
+                            OutlinedButton(
+                                onClick = onShowInFolder,
+                                shape = RoundedCornerShape(11.dp),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 44.dp),
+                            ) {
+                                Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.size(5.dp))
+                                Text("Folder", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                             }
-                        ) {
-                            Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete", tint = AccentRose)
+                            OutlinedButton(
+                                onClick = onShare,
+                                shape = RoundedCornerShape(11.dp),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 44.dp),
+                            ) {
+                                Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.size(5.dp))
+                                Text("Share", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    if (confirmBeforeDelete) confirmingDelete = true else onDelete()
+                                },
+                                shape = RoundedCornerShape(11.dp),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = AccentRose),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 44.dp),
+                            ) {
+                                Icon(Icons.Rounded.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.size(5.dp))
+                                Text("Delete", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                            }
                         }
                     }
                 }

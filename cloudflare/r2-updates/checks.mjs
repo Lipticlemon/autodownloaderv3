@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import worker from './worker.mjs';
+import { pruneOldR2Objects, selectKeysToDelete } from './prune-old-releases.mjs';
 
 function makeMockR2(entries) {
   const map = new Map(Object.entries(entries));
@@ -127,5 +128,98 @@ assert.equal((await worker.fetch(new Request('https://autodownloader-r2.example.
 assert.equal((await worker.fetch(new Request('https://autodownloader-r2.example.workers.dev/v2/latest.json'), slEnv)).status, 403);
 assert.equal((await worker.fetch(new Request('https://autodownloader-r2.example.workers.dev/v2/latest.json', { headers: { 'x-safeline-origin-secret': slEnv.SAFELINE_ORIGIN_SECRET } }), slEnv)).status, 200);
 
-console.log('PASS R2 update & engine proxy worker checks (including HSTS, Edge L7 WAF, CrowdSec bouncer, and SafeLine origin-lock)');
+// 11. Old-release pruning selector & API guardrails
+assert.deepEqual(
+  selectKeysToDelete({
+    prefix: 'v2/packages/',
+    keepKeys: ['v2/packages/Clip-Downloader_2.2.0_x64-setup.exe'],
+    existingKeys: [
+      'v2/packages/Clip-Downloader_2.0.0_x64-setup.exe',
+      'v2/packages/Clip-Downloader_2.1.0_x64-setup.exe',
+      'v2/packages/Clip-Downloader_2.2.0_x64-setup.exe',
+      'v2/latest.json',
+      'android/packages/Clip-Downloader-2.1.0-android.apk',
+    ],
+  }),
+  [
+    'v2/packages/Clip-Downloader_2.0.0_x64-setup.exe',
+    'v2/packages/Clip-Downloader_2.1.0_x64-setup.exe',
+  ],
+);
+
+assert.throws(
+  () =>
+    selectKeysToDelete({
+      prefix: 'v2/',
+      keepKeys: ['v2/packages/Clip-Downloader_2.2.0_x64-setup.exe'],
+      existingKeys: ['v2/packages/Clip-Downloader_2.2.0_x64-setup.exe'],
+    }),
+  /disallowed prefix/i,
+);
+
+assert.throws(
+  () =>
+    selectKeysToDelete({
+      prefix: 'android/packages/',
+      keepKeys: ['android/packages/Clip-Downloader-2.2.0-android.apk'],
+      existingKeys: ['android/packages/Clip-Downloader-2.1.0-android.apk'],
+    }),
+  /Safety abort/i,
+);
+
+{
+  const deletedUrls = [];
+  let listCalls = 0;
+  const mockFetch = async (url, init = {}) => {
+    if ((init.method || 'GET') === 'GET') {
+      listCalls += 1;
+      if (listCalls === 1) {
+        return new Response(
+          JSON.stringify({
+            success: true,
+            result: [{ key: 'android/packages/Clip-Downloader-2.0.0-android.apk' }],
+            result_info: { is_truncated: true, cursor: 'page-2' },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          success: true,
+          result: [
+            { key: 'android/packages/Clip-Downloader-2.1.0-android.apk' },
+            { key: 'android/packages/Clip-Downloader-2.2.0-android.apk' },
+          ],
+          result_info: { is_truncated: false },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }
+    if (init.method === 'DELETE') {
+      deletedUrls.push(String(url));
+      return new Response(JSON.stringify({ success: true }), { status: 200 });
+    }
+    return new Response('Method Not Allowed', { status: 405 });
+  };
+
+  const pruneResult = await pruneOldR2Objects({
+    accountId: '9896a4c0c345223437f41149b497c25e',
+    apiToken: 'test-token-value',
+    bucket: 'autodownloader',
+    prefix: 'android/packages/',
+    keepKeys: ['android/packages/Clip-Downloader-2.2.0-android.apk'],
+    fetchImpl: mockFetch,
+  });
+
+  assert.equal(listCalls, 2);
+  assert.deepEqual(pruneResult.deleted, [
+    'android/packages/Clip-Downloader-2.0.0-android.apk',
+    'android/packages/Clip-Downloader-2.1.0-android.apk',
+  ]);
+  assert.equal(deletedUrls.length, 2);
+  assert.ok(deletedUrls[0].endsWith('/objects/android/packages/Clip-Downloader-2.0.0-android.apk'));
+}
+
+console.log('PASS R2 update & engine proxy worker checks (including HSTS, Edge L7 WAF, CrowdSec bouncer, SafeLine origin-lock, and old-release pruning)');
+
 

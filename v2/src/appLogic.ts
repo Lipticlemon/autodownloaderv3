@@ -57,7 +57,7 @@ export interface LibraryFilterState {
   sortBy: 'newest' | 'largest' | 'longest' | 'name';
 }
 
-export const CURRENT_APP_VERSION = '2.1.0';
+export const CURRENT_APP_VERSION = '2.2.0';
 export const DEFAULT_SLOT_NAMES = ['Slot 1', 'Slot 2', 'Slot 3', 'Slot 4', 'Slot 5'] as const;
 
 export function defaultUiPreferences(): UiPreferences {

@@ -131,15 +131,21 @@ class AppRepository(
             val seenPaths = HashSet<String>()
 
             settings.folderPaths.forEachIndexed { slotIdx, folderPath ->
-                val dir = File(folderPath)
-                if (!dir.exists() || !dir.isDirectory) return@forEachIndexed
                 val slotName = settings.folderNames.getOrElse(slotIdx) { "Folder ${slotIdx + 1}" }
-                dir.listFiles()?.forEach { file ->
-                    if (!file.isFile) return@forEach
-                    val ext = file.extension.lowercase(Locale.US)
-                    if (ext !in mediaExtensions || file.name.startsWith(".")) return@forEach
-                    val absPath = file.absolutePath
-                    if (!seenPaths.add(absPath)) return@forEach
+                val safeSlot = slotName.replace(Regex("""[^A-Za-z0-9 _-]"""), "").trim().ifBlank { "Default" }
+                val candidateDirs = listOf(
+                    File(folderPath),
+                    File(File(appContext.filesDir, "ClipDownloader"), safeSlot),
+                ).distinctBy { it.absolutePath }
+
+                candidateDirs.forEach { dir ->
+                    if (!dir.exists() || !dir.isDirectory) return@forEach
+                    dir.listFiles()?.forEach { file ->
+                        if (!file.isFile) return@forEach
+                        val ext = file.extension.lowercase(Locale.US)
+                        if (ext !in mediaExtensions || file.name.startsWith(".")) return@forEach
+                        val absPath = file.absolutePath
+                        if (!seenPaths.add(absPath)) return@forEach
 
                     val hist = historyByPath[absPath]
                     val format = if (ext == "mp3" || ext == "m4a") "MP3" else "MP4"
@@ -177,6 +183,7 @@ class AppRepository(
                             thumbnailPath = thumb,
                         )
                     )
+                    }
                 }
             }
 
@@ -260,27 +267,39 @@ class AppRepository(
     }
 
     /**
-     * Deletes old downloaded APK update installers, temporary trim leftovers, and stale caches
-     * to save device storage automatically after updates or when triggered in Settings.
+     * Automatically deletes old downloaded APK update installers, temporary trim leftovers,
+     * and stale caches across internal & external dirs during installation, updates, and startup.
      */
     suspend fun cleanupOldUpdateFiles(): UpdateCleanupReport = withContext(Dispatchers.IO) {
         var removed = 0
         var freed = 0L
 
-        val updatesDir = File(appContext.cacheDir, "updates")
-        if (updatesDir.exists() && updatesDir.isDirectory) {
-            updatesDir.listFiles()?.forEach { file ->
-                if (file.isFile && (file.extension.equals("apk", ignoreCase = true) || file.extension.equals("tmp", ignoreCase = true))) {
-                    val size = file.length()
-                    if (file.delete()) {
-                        removed++
-                        freed += size
+        val versionMarker = File(dataDir, "installed-version.txt")
+        val previousMarker = runCatching { versionMarker.readText().trim() }.getOrDefault("")
+        val currentMarker = "${com.lipticlemon.clipdownloader.BuildConfig.APP_VERSION_NAME}#${com.lipticlemon.clipdownloader.BuildConfig.VERSION_CODE}"
+        val versionChanged = previousMarker.isNotEmpty() && previousMarker != currentMarker
+
+        val updateDirs = listOfNotNull(
+            File(appContext.cacheDir, "updates"),
+            File(appContext.filesDir, "updates"),
+            appContext.externalCacheDir?.let { File(it, "updates") },
+        )
+        updateDirs.forEach { updatesDir ->
+            if (updatesDir.exists() && updatesDir.isDirectory) {
+                updatesDir.listFiles()?.forEach { file ->
+                    val ext = file.extension.lowercase(Locale.US)
+                    if (file.isFile && (ext == "apk" || ext == "tmp" || ext == "part" || ext == "sig")) {
+                        val size = file.length()
+                        if (file.delete()) {
+                            removed++
+                            freed += size
+                        }
                     }
                 }
             }
         }
 
-        // Remove orphaned temporary trim/part files inside folder slots
+        // Remove orphaned temporary trim/part files inside folder slots (never real user media)
         val settings = loadSettings()
         settings.folderPaths.forEach { path ->
             val dir = File(path)
@@ -297,9 +316,10 @@ class AppRepository(
             }
         }
 
-        // Prune stale thumbnail cache older than 14 days
+        // Prune stale thumbnail cache (purge older than 14 days, or older than 24h after an upgrade)
         val thumbsDir = File(appContext.cacheDir, "thumbnails")
-        val cutoff = System.currentTimeMillis() - 14L * 24L * 3600L * 1000L
+        val maxAgeMs = if (versionChanged) 24L * 3600L * 1000L else 14L * 24L * 3600L * 1000L
+        val cutoff = System.currentTimeMillis() - maxAgeMs
         if (thumbsDir.exists() && thumbsDir.isDirectory) {
             thumbsDir.listFiles()?.forEach { f ->
                 if (f.isFile && f.lastModified() < cutoff) {
@@ -311,6 +331,8 @@ class AppRepository(
                 }
             }
         }
+
+        runCatching { writeAtomic(versionMarker, currentMarker) }
 
         UpdateCleanupReport(filesRemoved = removed, bytesFreed = freed)
     }

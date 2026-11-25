@@ -4,11 +4,13 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -45,6 +47,7 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.lipticlemon.clipdownloader.model.LicenseDetails
 import com.lipticlemon.clipdownloader.model.LicenseStatus
@@ -95,10 +98,11 @@ fun LicenseDetailsSheet(
                 )
                 Button(
                     onClick = onSwitchOrActivate,
-                    modifier = Modifier.fillMaxWidth().height(48.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                     shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                 ) {
-                    Text("Enter License Key")
+                    Text("Enter License Key", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             } else {
                 val expires = licenseDetails?.expiresAt ?: licenseStatus?.expiresAt ?: "Active"
@@ -166,17 +170,23 @@ fun LicenseDetailsSheet(
                             resetReason = ""
                         },
                         enabled = !resetBusy && resetReason.trim().length >= 5,
-                        modifier = Modifier.weight(1f).height(46.dp),
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                         shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                     ) {
-                        Text(if (resetBusy) "Sending..." else "Submit Reset")
+                        Text(
+                            text = if (resetBusy) "Sending..." else "Submit Reset",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                     OutlinedButton(
                         onClick = onSwitchOrActivate,
-                        modifier = Modifier.height(46.dp),
+                        modifier = Modifier.heightIn(min = 48.dp),
                         shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                     ) {
-                        Text("Switch Key")
+                        Text("Switch Key", maxLines = 1, softWrap = false)
                     }
                 }
             }
@@ -227,13 +237,16 @@ fun ReferralSheet(
                         Text("Your Referral Code", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Text(
                                 text = referralStatus.code.ifBlank { "Generating..." },
                                 style = MaterialTheme.typography.titleLarge,
                                 fontFamily = FontFamily.Monospace,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
                             )
                             OutlinedButton(
                                 onClick = {
@@ -241,10 +254,11 @@ fun ReferralSheet(
                                     copied = true
                                 },
                                 shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                             ) {
                                 Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.size(6.dp))
-                                Text(if (copied) "Copied" else "Copy")
+                                Text(if (copied) "Copied" else "Copy", maxLines = 1, softWrap = false)
                             }
                         }
                         Text(
@@ -279,10 +293,11 @@ fun ReferralSheet(
                         friendCode = ""
                     },
                     enabled = !busy && friendCode.isNotBlank(),
-                    modifier = Modifier.fillMaxWidth().height(46.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                     shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                 ) {
-                    Text(if (busy) "Redeeming..." else "Redeem Code")
+                    Text(if (busy) "Redeeming..." else "Redeem Code", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             } else {
                 Text(
@@ -375,12 +390,13 @@ fun MandatoryUpdateLockoutOverlay(
                     onClick = onDownloadAndInstall,
                     enabled = progress == null && !info.downloadUrl.isNullOrBlank(),
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
-                    modifier = Modifier.fillMaxWidth().height(48.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
                     shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                 ) {
                     Icon(Icons.Rounded.SystemUpdate, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.size(8.dp))
-                    Text("Download & Install Verified Update")
+                    Text("Download & Install Update", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         }

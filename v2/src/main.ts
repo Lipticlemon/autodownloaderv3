@@ -15,7 +15,6 @@ import {
   CURRENT_APP_VERSION,
   detectPlatformFromUrl,
   extractFirstDownloadableUrl,
-  filterAndSortLibrary,
   formatBytes,
   formatDuration,
   generatePosterDataUri,
@@ -30,7 +29,7 @@ import {
 } from './floatingWindow';
 import { renderLibraryView } from './libraryView';
 import { openLicenseModal } from './licenseModal';
-import { closeLibraryMediaPlayer, openLibraryMediaPlayer } from './mediaPlayer';
+import { closeLibraryMediaPlayer, mountEmbeddedMediaPlayer } from './mediaPlayer';
 import { openReferralModal } from './referralModal';
 import { renderSettingsView } from './settingsView';
 import { playDownloadCompleteSound } from './soundEffects';
@@ -58,7 +57,7 @@ const QUALITY_VALUES = ['Best', '1080p', '720p'] as const;
 const WEBSITE_PRICING_URL = 'https://clip-downloader.digital-world-9896a4.workers.dev/#pricing';
 
 type AccessMode = 'licensed' | 'referral';
-type MainView = 'downloader' | 'library' | 'settings';
+type MainView = 'downloader' | 'library' | 'player' | 'settings';
 type LowerPanelTab = 'queue' | 'history' | 'logs';
 
 const app = document.getElementById('app')!;
@@ -101,6 +100,9 @@ let confirmDeleteId: string | null = null;
 let deletingId: string | null = null;
 let librarySyncing = false;
 let lastSyncMessage = 'Synced with File Explorer';
+let activePlayerVideoId: string | null = null;
+let lastCompletedVideo: LibraryVideo | null = null;
+let unmountEmbeddedPlayer: (() => void) | null = null;
 
 // Settings UI state
 let slotEditError = '';
@@ -565,30 +567,24 @@ async function handleOpenExternalMediaFile(item: LibraryVideo) {
 }
 
 function handleOpenMediaFile(item: LibraryVideo) {
-  const activePlaylist = filterAndSortLibrary(libraryItems, libraryFilter);
-  const playlist = activePlaylist.some((v) => v.id === item.id) ? activePlaylist : libraryItems;
-  openLibraryMediaPlayer({
-    item,
-    playlist,
-    onRevealFolder: (clip) => {
-      void handleRevealInExplorer(clip.filePath, clip.folder);
-    },
-    onOpenExternal: (clip) => {
-      void handleOpenExternalMediaFile(clip);
-    },
-    onClipUpdated: (updated, replacedOriginal) => {
-      if (replacedOriginal) {
-        libraryItems = libraryItems.map((v) => (v.id === updated.id ? updated : v));
-      } else {
-        libraryItems = [updated, ...libraryItems.filter((v) => v.id !== updated.id)];
-      }
-      syncHistoryMetadataFromLibrary(libraryItems);
-      renderMain();
-    },
-    onNotify: (message, isError) => {
-      showToast(message, Boolean(isError));
-    },
-  });
+  closeLibraryMediaPlayer();
+  activePlayerVideoId = item.id;
+  currentView = 'player';
+  confirmDeleteId = null;
+  renderMain();
+}
+
+function findLibraryVideoForHistory(entry: HistoryEntry): LibraryVideo | null {
+  if (entry.libraryId) {
+    const byId = libraryItems.find((v) => v.id === entry.libraryId);
+    if (byId) return byId;
+  }
+  if (entry.filePath) {
+    const norm = normalizeComparePath(entry.filePath);
+    const byPath = libraryItems.find((v) => normalizeComparePath(v.filePath) === norm);
+    if (byPath) return byPath;
+  }
+  return null;
 }
 
 function libraryFingerprint(items: LibraryVideo[]): string {
@@ -1053,9 +1049,14 @@ function renderHistoryPanel(): string {
               </div>
             </div>
             <div class="queue-item-actions">
-              <button class="btn sm" type="button" data-history-open="${escapeHtml(entry.id)}">Folder</button>
+              ${
+                findLibraryVideoForHistory(entry)
+                  ? `<button class="btn sm primary" type="button" data-history-play="${escapeHtml(entry.id)}">Play &amp; Trim</button>`
+                  : ''
+              }
+              <button class="btn sm" type="button" data-history-open="${escapeHtml(entry.id)}">Show in folder</button>
               <button class="btn sm" type="button" data-history-copy="${escapeHtml(entry.id)}">Copy link</button>
-              <button class="btn sm primary" type="button" data-history-requeue="${escapeHtml(entry.id)}">Re-queue</button>
+              <button class="btn sm" type="button" data-history-requeue="${escapeHtml(entry.id)}">Re-queue</button>
               ${
                 entry.libraryId || entry.filePath
                   ? `<button class="btn sm danger-ghost" type="button" data-history-delete="${escapeHtml(entry.id)}">Delete</button>`
@@ -1251,6 +1252,7 @@ async function executeDownloadItem(item: QueueItem): Promise<boolean> {
     completedItemByJobId.delete(item.id);
     if (completedItem) {
       libraryItems = [completedItem, ...libraryItems.filter((v) => v.id !== completedItem.id)];
+      lastCompletedVideo = completedItem;
     } else {
       void syncLibraryFromDisk(true);
     }
@@ -1463,6 +1465,16 @@ function renderDownloaderView(): string {
       </div>
       <div class="progress-track"><div id="progressFill" class="progress-fill" style="width:${Math.min(100, Math.max(0, progressState.percent))}%"></div></div>
       <div id="detailText" class="subtitle">${escapeHtml(progressState.detail)}</div>
+      ${
+        lastCompletedVideo && !busy
+          ? `
+            <div class="progress-quick-actions">
+              <button id="completedPlayTrimBtn" class="btn sm primary" type="button">Play &amp; Trim "${escapeHtml(lastCompletedVideo.title)}"</button>
+              <button id="completedRevealBtn" class="btn sm" type="button">Show in folder</button>
+            </div>
+          `
+          : ''
+      }
 
       <div class="subtabs">
         <div class="subtab-group" role="tablist" aria-label="Activity views">
@@ -1506,6 +1518,10 @@ function renderMain() {
     unbindFloatingDrag();
     unbindFloatingDrag = null;
   }
+  if (unmountEmbeddedPlayer) {
+    unmountEmbeddedPlayer();
+    unmountEmbeddedPlayer = null;
+  }
 
   const busy = Boolean(currentJobId) || queueRunning;
   const queuedCount = queueItems.filter((item) => item.status === 'queued').length;
@@ -1538,13 +1554,17 @@ function renderMain() {
       ? 'Downloader'
       : currentView === 'library'
         ? 'Library'
-        : 'Settings';
+        : currentView === 'player'
+          ? 'Media Player'
+          : 'Settings';
   const viewSubtitle =
     currentView === 'downloader'
       ? 'Paste links, trim clips, and queue downloads'
       : currentView === 'library'
         ? `${libraryItems.length} downloaded ${libraryItems.length === 1 ? 'file' : 'files'} · Synced with File Explorer`
-        : 'Customize visible tools, folder slots, and app preferences';
+        : currentView === 'player'
+          ? 'Built-in media viewer with integrated clip trimmer'
+          : 'Customize visible tools, folder slots, and app preferences';
 
   const bodyHtml =
     currentView === 'downloader'
@@ -1559,13 +1579,15 @@ function renderMain() {
             syncing: librarySyncing,
             lastSyncMessage,
           })
-        : renderSettingsView({
-            settings,
-            checkingUpdates: manualCheckingUpdates,
-            updateStatusText,
-            slotEditError,
-            savedNotice: settingsSavedNotice,
-          });
+        : currentView === 'player'
+          ? '<div id="embeddedMediaPlayerHost"></div>'
+          : renderSettingsView({
+              settings,
+              checkingUpdates: manualCheckingUpdates,
+              updateStatusText,
+              slotEditError,
+              savedNotice: settingsSavedNotice,
+            });
 
   app.innerHTML = `
     <div class="app-shell">
@@ -1594,6 +1616,14 @@ function renderMain() {
               <span>Library</span>
             </span>
             <span class="nav-count mono">${libraryItems.length}</span>
+          </button>
+
+          <button class="nav-item ${currentView === 'player' ? 'active' : ''}" data-nav="player" type="button">
+            <span class="nav-item-left">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="10"/><polygon points="10 8 16 12 10 16 10 8"/></svg>
+              <span>Media Player</span>
+            </span>
+            ${libraryItems.length > 0 ? `<span class="nav-count mono">${libraryItems.length}</span>` : ''}
           </button>
 
           <button class="nav-item ${currentView === 'settings' ? 'active' : ''}" data-nav="settings" type="button">
@@ -1890,7 +1920,7 @@ function bindMainHandlers() {
       if (target && target !== currentView) {
         currentView = target;
         confirmDeleteId = null;
-        if (target === 'library') {
+        if (target === 'library' || target === 'player') {
           void syncLibraryFromDisk(true);
         }
         renderMain();
@@ -2186,6 +2216,29 @@ function bindMainHandlers() {
       renderMain();
     });
 
+    document.getElementById('completedPlayTrimBtn')?.addEventListener('click', () => {
+      if (lastCompletedVideo) handleOpenMediaFile(lastCompletedVideo);
+    });
+
+    document.getElementById('completedRevealBtn')?.addEventListener('click', () => {
+      if (lastCompletedVideo) {
+        void handleRevealInExplorer(lastCompletedVideo.filePath, lastCompletedVideo.folder);
+      }
+    });
+
+    document.querySelectorAll('[data-history-play]').forEach((el) => {
+      (el as HTMLButtonElement).onclick = () => {
+        const entry = historyEntries.find((h) => h.id === (el as HTMLElement).dataset.historyPlay);
+        if (!entry) return;
+        const clip = findLibraryVideoForHistory(entry);
+        if (clip) {
+          handleOpenMediaFile(clip);
+        } else {
+          showToast('Clip file is no longer in Library.', true);
+        }
+      };
+    });
+
     document.querySelectorAll('[data-history-open]').forEach((el) => {
       (el as HTMLButtonElement).onclick = () => {
         const entry = historyEntries.find((h) => h.id === (el as HTMLElement).dataset.historyOpen);
@@ -2354,6 +2407,43 @@ function bindMainHandlers() {
         if (item) void handleDeleteVideo(item.id, item.title);
       };
     });
+  }
+
+  // ---------- Embedded Media Player & Clip Trimmer bindings ----------
+  if (currentView === 'player') {
+    const host = document.getElementById('embeddedMediaPlayerHost');
+    if (host) {
+      unmountEmbeddedPlayer = mountEmbeddedMediaPlayer(host, {
+        playlist: libraryItems,
+        activeVideoId: activePlayerVideoId,
+        onRevealFolder: (clip) => {
+          void handleRevealInExplorer(clip.filePath, clip.folder);
+        },
+        onOpenExternal: (clip) => {
+          void handleOpenExternalMediaFile(clip);
+        },
+        onClipUpdated: (updated, replacedOriginal) => {
+          if (replacedOriginal) {
+            libraryItems = libraryItems.map((v) => (v.id === updated.id ? updated : v));
+          } else {
+            libraryItems = [updated, ...libraryItems.filter((v) => v.id !== updated.id)];
+          }
+          activePlayerVideoId = updated.id;
+          syncHistoryMetadataFromLibrary(libraryItems);
+          renderMain();
+        },
+        onSelectClip: (clip) => {
+          activePlayerVideoId = clip.id;
+        },
+        onNotify: (message, isError) => {
+          showToast(message, Boolean(isError));
+        },
+        onGoDownloader: () => {
+          currentView = 'downloader';
+          renderMain();
+        },
+      });
+    }
   }
 
   // ---------- Settings view bindings ----------

@@ -7,7 +7,6 @@ import android.media.MediaMetadataRetriever
 import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
-import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
@@ -169,26 +168,44 @@ object AppLogic {
         return Result.success(start to end)
     }
 
-    fun buildVideoFormatSelector(quality: Int, h264Compat: Boolean, policy: RuntimePolicy? = null): String {
+    fun buildVideoFormatSelector(
+        quality: Int,
+        h264Compat: Boolean,
+        policy: RuntimePolicy? = null,
+        hasFfmpeg: Boolean = true,
+    ): String {
         val maxHeight = when (quality) {
             1 -> 1080
             2 -> 720
             else -> null
         }
-        if (maxHeight == null && policy != null) {
+        if (!hasFfmpeg) {
+            return when (maxHeight) {
+                1080 -> "best[height<=1080][ext=mp4]/best[height<=1080]/best"
+                720 -> "best[height<=720][ext=mp4]/best[height<=720]/best"
+                else -> "best[ext=mp4]/best"
+            }
+        }
+        val heightFilter = maxHeight?.let { "[height<=$it]" } ?: ""
+        if (policy != null) {
             val signed = if (h264Compat) policy.formatH264 else policy.formatStandard
-            if (signed.isNotBlank()) return signed
+            if (signed.isNotBlank()) {
+                val resolved = signed.replace("{filter}", heightFilter).trim()
+                if (resolved.isNotBlank() && !resolved.contains('{') && !resolved.contains('}')) {
+                    return resolved
+                }
+            }
         }
         return if (h264Compat) {
             when (maxHeight) {
-                1080 -> "bestvideo[height<=1080][vcodec^=avc1]+bestaudio[ext=m4a]/bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/best[height<=1080][ext=mp4]/best[height<=1080]"
-                720 -> "bestvideo[height<=720][vcodec^=avc1]+bestaudio[ext=m4a]/bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/best[height<=720][ext=mp4]/best[height<=720]"
+                1080 -> "bestvideo[height<=1080][vcodec^=avc1]+bestaudio[ext=m4a]/bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/best[height<=1080][ext=mp4]/best[height<=1080]/best"
+                720 -> "bestvideo[height<=720][vcodec^=avc1]+bestaudio[ext=m4a]/bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/best[height<=720][ext=mp4]/best[height<=720]/best"
                 else -> "bestvideo[vcodec^=avc1]+bestaudio[ext=m4a]/bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best"
             }
         } else {
             when (maxHeight) {
-                1080 -> "bestvideo[height<=1080]+bestaudio/best[height<=1080]"
-                720 -> "bestvideo[height<=720]+bestaudio/best[height<=720]"
+                1080 -> "bestvideo[height<=1080]+bestaudio/best[height<=1080]/best"
+                720 -> "bestvideo[height<=720]+bestaudio/best[height<=720]/best"
                 else -> "bestvideo+bestaudio/best"
             }
         }
@@ -272,6 +289,35 @@ object AppLogic {
             else -> "${h}p"
         }
     }
+
+    fun publicRelativeFolderFor(formatOrExt: String, slotName: String): String {
+        val cleanExt = formatOrExt.trim().lowercase(Locale.US)
+        val isAudio = cleanExt == "mp3" || cleanExt == "m4a"
+        val safeSlot = slotName.replace(Regex("""[^A-Za-z0-9 _-]"""), "").trim().ifBlank { "Default" }
+        val rootDir = if (isAudio) "Music" else "Movies"
+        return "$rootDir/ClipDownloader/$safeSlot"
+    }
+
+    fun nudgeTrimRange(
+        startSec: Float,
+        endSec: Float,
+        edgeStart: Boolean,
+        deltaSec: Float,
+        totalSec: Float,
+        minSpanSec: Float = 0.25f,
+    ): Pair<Float, Float> {
+        val maxD = totalSec.coerceAtLeast(1f)
+        val minSpan = minSpanSec.coerceIn(0.1f, maxD)
+        val curStart = startSec.coerceIn(0f, (maxD - minSpan).coerceAtLeast(0f))
+        val curEnd = endSec.coerceIn((curStart + minSpan).coerceAtMost(maxD), maxD)
+        return if (edgeStart) {
+            val nextStart = (curStart + deltaSec).coerceIn(0f, (curEnd - minSpan).coerceAtLeast(0f))
+            nextStart to curEnd
+        } else {
+            val nextEnd = (curEnd + deltaSec).coerceIn((curStart + minSpan).coerceAtMost(maxD), maxD)
+            curStart to nextEnd
+        }
+    }
 }
 
 data class ProbedMediaInfo(
@@ -293,23 +339,34 @@ data class DownloadExecutionResult(
 class MediaCoreEngine(context: Context) {
     private val appContext = context.applicationContext
     private val initialized = AtomicBoolean(false)
+    private val ffmpegReady = AtomicBoolean(false)
     private val initLock = Any()
 
     fun ensureInitialized(): Result<Unit> {
         if (initialized.get()) return Result.success(Unit)
         synchronized(initLock) {
             if (initialized.get()) return Result.success(Unit)
-            return runCatching {
-                YoutubeDL.getInstance().init(appContext)
-                runCatching { FFmpeg.getInstance().init(appContext) }
-                initialized.set(true)
-            }.recoverCatching { err ->
-                throw IllegalStateException(
-                    SecurityGuard.sanitizeEngineText(
-                        err.message ?: "Could not initialize Media Core runtime."
-                    )
-                )
+            var lastErr: Throwable? = null
+            for (attempt in 0..1) {
+                val res = runCatching {
+                    YoutubeDL.getInstance().init(appContext)
+                    val ffOk = runCatching { FFmpeg.getInstance().init(appContext) }.isSuccess
+                    ffmpegReady.set(ffOk)
+                    initialized.set(true)
+                }
+                if (res.isSuccess) return Result.success(Unit)
+                lastErr = res.exceptionOrNull()
+                // Self-heal once if an earlier interrupted install/crash left corrupted unpacked files
+                if (attempt == 0) {
+                    runCatching {
+                        File(appContext.noBackupFilesDir, "youtubedl-android").deleteRecursively()
+                    }
+                }
             }
+            val msg = SecurityGuard.sanitizeEngineText(
+                lastErr?.message ?: "Could not initialize Media Core runtime."
+            )
+            return Result.failure(IllegalStateException(msg.ifBlank { "Could not initialize Media Core runtime." }))
         }
     }
 
@@ -336,18 +393,24 @@ class MediaCoreEngine(context: Context) {
             return@withContext Result.failure(it)
         }
 
-        val outDir = File(request.outputDir)
-        if (!outDir.exists() && !outDir.mkdirs()) {
-            return@withContext Result.failure(IllegalStateException("Could not create destination folder."))
+        var outDir = File(request.outputDir)
+        if ((!outDir.exists() && !outDir.mkdirs()) || !outDir.canWrite()) {
+            // Safe internal fallback if external app directory is temporarily unmounted
+            val safeSlot = request.slotName.replace(Regex("""[^A-Za-z0-9 _-]"""), "").trim().ifBlank { "Default" }
+            outDir = File(File(appContext.filesDir, "ClipDownloader"), safeSlot)
+            if (!outDir.exists() && !outDir.mkdirs()) {
+                return@withContext Result.failure(IllegalStateException("Could not create destination folder."))
+            }
         }
 
         val beforeSnapshot = outDir.listFiles()?.map { it.absolutePath to it.lastModified() }?.toMap().orEmpty()
         val template = if (customName.isNotEmpty()) {
             File(outDir, "$customName.%(ext)s").absolutePath
         } else {
-            File(outDir, "%(title).110B.%(ext)s").absolutePath
+            File(outDir, "%(title).80B.%(ext)s").absolutePath
         }
 
+        val hasFfmpeg = ffmpegReady.get()
         val policy = SecurityGuard.activeRuntimePolicy()
         val maxFragments = (policy?.maxFragments ?: 4).coerceIn(1, 8)
 
@@ -355,25 +418,39 @@ class MediaCoreEngine(context: Context) {
             addOption("-o", template)
             addOption("--no-mtime")
             addOption("--restrict-filenames")
+            addOption("--socket-timeout", "30")
+            addOption("--retries", "3")
+            addOption("--fragment-retries", "3")
             addOption("-N", maxFragments.toString())
             if (!request.playlist) {
                 addOption("--no-playlist")
             }
             if (request.audioOnly) {
-                addOption("-x")
-                addOption("--audio-format", "mp3")
-                addOption("--audio-quality", "0")
-                addOption("--embed-thumbnail")
-                addOption("--add-metadata")
+                if (hasFfmpeg) {
+                    addOption("-x")
+                    addOption("--audio-format", "mp3")
+                    addOption("--audio-quality", "0")
+                    addOption("--add-metadata")
+                } else {
+                    addOption("-f", "bestaudio[ext=m4a]/bestaudio/best")
+                }
             } else {
-                val selector = AppLogic.buildVideoFormatSelector(request.quality, request.h264Compat, policy)
+                val selector = AppLogic.buildVideoFormatSelector(
+                    quality = request.quality,
+                    h264Compat = request.h264Compat,
+                    policy = policy,
+                    hasFfmpeg = hasFfmpeg,
+                )
                 addOption("-f", selector)
-                addOption("--merge-output-format", "mp4")
-                if (request.h264Compat) {
-                    addOption("--recode-video", "mp4")
+                if (hasFfmpeg) {
+                    addOption("--merge-output-format", "mp4")
+                    if (request.h264Compat) {
+                        // Lossless fast container remux (avoids slow/OOM CPU video re-encoding on phones)
+                        addOption("--remux-video", "mp4")
+                    }
                 }
             }
-            if (trimStart != null || trimEnd != null) {
+            if (hasFfmpeg && (trimStart != null || trimEnd != null)) {
                 val startStr = trimStart?.let { formatSectionSec(it) } ?: "0"
                 val endStr = trimEnd?.let { formatSectionSec(it) } ?: "inf"
                 addOption("--download-sections", "*$startStr-$endStr")
@@ -390,31 +467,34 @@ class MediaCoreEngine(context: Context) {
                 isActive = true,
             )
         )
-        onLog("Media Core started download task (${if (request.audioOnly) "MP3 Audio" else "MP4 Video"}).")
+        onLog("Media Core started download task (${if (request.audioOnly) "MP3 Audio" else "MP4 Video"}). ")
 
         val execResult = runCatching {
-            YoutubeDL.getInstance().execute(coreRequest, jobId) { progress, etaSeconds, line ->
-                val safeLine = SecurityGuard.sanitizeEngineText(line)
-                if (safeLine.isNotBlank()) {
-                    onLog(safeLine)
-                }
-                val pct = if (progress >= 0f) progress.coerceIn(0f, 99f) else 15f
-                val stage = when {
-                    safeLine.contains("merger", ignoreCase = true) || safeLine.contains("mux", ignoreCase = true) -> "Processing"
-                    safeLine.contains("extract", ignoreCase = true) -> "Extracting audio"
-                    pct > 0f -> "Downloading"
-                    else -> "Preparing"
-                }
-                val etaDetail = if (etaSeconds > 0L) "ETA ${AppLogic.formatDuration(etaSeconds)}" else safeLine.take(72)
-                onProgress(
-                    DownloadProgress(
-                        jobId = jobId,
-                        stage = stage,
-                        percent = pct,
-                        detail = etaDetail.ifBlank { "Working..." },
-                        isActive = true,
+            YoutubeDL.getInstance().execute(coreRequest, jobId) { progress, etaSeconds, rawLine ->
+                // Guard callback completely because YoutubeDL invokes it on a raw StreamProcessExtractor Thread
+                runCatching {
+                    val safeLine = SecurityGuard.sanitizeEngineText(rawLine.orEmpty())
+                    if (safeLine.isNotBlank()) {
+                        onLog(safeLine)
+                    }
+                    val pct = if (progress.isFinite() && progress >= 0f) progress.coerceIn(0f, 99f) else 15f
+                    val stage = when {
+                        safeLine.contains("merger", ignoreCase = true) || safeLine.contains("mux", ignoreCase = true) -> "Processing"
+                        safeLine.contains("extract", ignoreCase = true) -> "Extracting audio"
+                        pct > 0f -> "Downloading"
+                        else -> "Preparing"
+                    }
+                    val etaDetail = if (etaSeconds > 0L) "ETA ${AppLogic.formatDuration(etaSeconds)}" else safeLine.take(72)
+                    onProgress(
+                        DownloadProgress(
+                            jobId = jobId,
+                            stage = stage,
+                            percent = pct,
+                            detail = etaDetail.ifBlank { "Working..." },
+                            isActive = true,
+                        )
                     )
-                )
+                }
             }
         }
 
@@ -649,18 +729,13 @@ class MediaCoreEngine(context: Context) {
         runCatching {
             val ext = file.extension.lowercase(Locale.US)
             val isAudio = ext == "mp3" || ext == "m4a"
-            val safeSlot = slotName.replace(Regex("""[^A-Za-z0-9 _-]"""), "").trim().ifBlank { "Default" }
+            val relDir = AppLogic.publicRelativeFolderFor(ext, slotName)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val resolver = appContext.contentResolver
                 val collection = if (isAudio) {
                     MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
                 } else {
                     MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-                }
-                val relDir = if (isAudio) {
-                    "${Environment.DIRECTORY_MUSIC}/ClipDownloader/$safeSlot"
-                } else {
-                    "${Environment.DIRECTORY_MOVIES}/ClipDownloader/$safeSlot"
                 }
                 val mime = when (ext) {
                     "mp3" -> "audio/mpeg"

@@ -106,7 +106,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           npm install
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          npx --yes tsx --test v2/tests/appLogic.test.ts v2/tests/freeClipSecurity.test.ts v2/tests/webRuntime.test.ts
+          npx --yes tsx --test v2/tests/appLogic.test.ts v2/tests/freeClipSecurity.test.ts v2/tests/webRuntime.test.ts v2/tests/mediaPlayerLogic.test.ts
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm run build --workspace=clip-downloader-v2
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -407,4 +407,6 @@ jobs:
             Write-Host 'LICENSE_SIGNING_PRIVATE_KEY not set — publishing unsigned manifest metadata (updater .sig still active).'
           }
           npx --yes wrangler r2 object put 'autodownloader/v2/latest.json' --file 'latest-v2.json' --content-type 'application/json; charset=utf-8' --remote
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node cloudflare/r2-updates/prune-old-releases.mjs --bucket autodownloader --prefix v2/packages/ --keep "v2/packages/$pkgName"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

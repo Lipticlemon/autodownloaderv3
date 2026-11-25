@@ -332,14 +332,30 @@ fn is_stale_app_data_file(name_lower: &str) -> bool {
         || (name_lower.ends_with(".exe") && (name_lower.contains("setup") || name_lower.contains("update")))
 }
 
+fn is_stale_download_folder_temp(name_lower: &str) -> bool {
+    name_lower.starts_with(".clip-trim-")
+        || name_lower.starts_with(".clip-backup-")
+        || name_lower.ends_with(".clip-lock")
+        || name_lower.ends_with(".part")
+        || name_lower.ends_with(".ytdl")
+}
+
 fn cleanup_old_update_files_in(
     app_data_dir: &Path,
     legacy_data_dir: Option<&Path>,
     temp_dir: &Path,
     exe_dir: Option<&Path>,
+    download_folders: &[PathBuf],
     has_encrypted_vault: bool,
 ) -> UpdateCleanupReport {
     let mut report = UpdateCleanupReport::default();
+
+    let ver_marker = app_data_dir.join("installed-version.txt");
+    let previous_version = fs::read_to_string(&ver_marker)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
+    let version_changed = !previous_version.is_empty() && previous_version != CURRENT_APP_VERSION;
 
     // 1. Clean stale temp/backup/installer artifacts inside app data directory
     if let Ok(entries) = fs::read_dir(app_data_dir) {
@@ -426,8 +442,33 @@ fn cleanup_old_update_files_in(
         }
     }
 
+    // 5. Clean orphaned temp/trim/lock files inside configured download folders (never user videos)
+    for folder in download_folders {
+        if !folder.is_dir() {
+            continue;
+        }
+        if let Ok(entries) = fs::read_dir(folder) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if !p.is_file() {
+                    continue;
+                }
+                if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
+                    let lower = name.to_ascii_lowercase();
+                    if is_stale_download_folder_temp(&lower) {
+                        remove_path_tracked(&p, &mut report);
+                    }
+                }
+            }
+        }
+    }
+
+    // 6. On version upgrade, also clear stale versioned installer caches under app_data_dir
+    if version_changed {
+        let _ = fs::remove_dir_all(app_data_dir.join("EBWebView").join("Default").join("Code Cache"));
+    }
+
     // Record current installed version so post-update upgrades are tracked
-    let ver_marker = app_data_dir.join("installed-version.txt");
     let _ = fs::create_dir_all(app_data_dir);
     let _ = fs::write(&ver_marker, CURRENT_APP_VERSION);
 
@@ -435,7 +476,7 @@ fn cleanup_old_update_files_in(
 }
 
 /// Removes stale update packages, temporary installer caches, `.old`/`.bak` files,
-/// and old unencrypted runtime binaries to reclaim disk space whenever an update arrives.
+/// orphaned temp/trim files, and old unencrypted runtime binaries whenever an update arrives.
 pub fn cleanup_old_update_files() -> UpdateCleanupReport {
     let local_app_data = dirs::data_local_dir().unwrap_or_else(|| PathBuf::from("."));
     let app_data_dir = local_app_data.join("Clip Downloader");
@@ -445,6 +486,21 @@ pub fn cleanup_old_update_files() -> UpdateCleanupReport {
         .ok()
         .and_then(|p| p.parent().map(|d| d.to_path_buf()));
 
+    let current_settings = crate::settings::load_or_migrate(&crate::settings::settings_path());
+    let mut download_folders: Vec<PathBuf> = current_settings
+        .folder_slots
+        .iter()
+        .map(|s| s.path.trim())
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
+        .collect();
+    if !current_settings.download_folder.trim().is_empty() {
+        let main_dir = PathBuf::from(current_settings.download_folder.trim());
+        if !download_folders.iter().any(|d| d == &main_dir) {
+            download_folders.push(main_dir);
+        }
+    }
+
     let has_encrypted_vault = crate::vault::has_encrypted_core_vault();
 
     cleanup_old_update_files_in(
@@ -452,6 +508,7 @@ pub fn cleanup_old_update_files() -> UpdateCleanupReport {
         Some(&legacy_data_dir),
         &temp_dir,
         exe_dir.as_deref(),
+        &download_folders,
         has_encrypted_vault,
     )
 }
@@ -530,29 +587,42 @@ mod tests {
         fs::write(exe_dir.join("clip-downloader.exe.old"), vec![0u8; 1024]).unwrap();
         fs::write(legacy_dir.join("runtime").join("clip-engine.exe"), vec![0u8; 8192]).unwrap();
 
+        let dl_dir = root.join("Downloads");
+        fs::create_dir_all(&dl_dir).unwrap();
+        fs::write(dl_dir.join("My Saved Clip.mp4"), vec![1u8; 2048]).unwrap();
+        fs::write(dl_dir.join(".clip-trim-1234.mp4"), vec![0u8; 1024]).unwrap();
+        fs::write(app_dir.join("installed-version.txt"), b"2.1.0").unwrap();
+
         let report = cleanup_old_update_files_in(
             &app_dir,
             Some(&legacy_dir),
             &temp_dir,
             Some(&exe_dir),
+            &[dl_dir.clone()],
             true,
         );
-        assert!(report.files_removed >= 6);
-        assert!(report.bytes_freed >= 19_000);
+        assert!(report.files_removed >= 7);
+        assert!(report.bytes_freed >= 20_000);
 
         // User data preserved
         assert!(app_dir.join("settings.json").is_file());
         assert!(app_dir.join("library.json").is_file());
         assert!(app_dir.join("license.dat").is_file());
         assert!(temp_dir.join("unrelated-user-file.txt").is_file());
+        assert!(dl_dir.join("My Saved Clip.mp4").is_file());
 
-        // Old files and unencrypted runtime removed
+        // Old files, stale trim temp, and unencrypted runtime removed
         assert!(!app_dir.join("runtime").exists());
         assert!(!app_dir.join("settings.json.abc.tmp").exists());
         assert!(!app_dir.join("Clip-Downloader_2.0.0_x64-setup.exe").exists());
         assert!(!temp_dir.join("Clip-Downloader_2.0.9_x64-setup.exe").exists());
         assert!(!exe_dir.join("clip-downloader.exe.old").exists());
         assert!(!legacy_dir.join("runtime").exists());
+        assert!(!dl_dir.join(".clip-trim-1234.mp4").exists());
+        assert_eq!(
+            fs::read_to_string(app_dir.join("installed-version.txt")).unwrap(),
+            CURRENT_APP_VERSION
+        );
 
         let _ = fs::remove_dir_all(&root);
     }

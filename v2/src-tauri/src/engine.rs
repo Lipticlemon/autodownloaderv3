@@ -467,7 +467,14 @@ fn parse_gui_meta_line(
     ffprobe_path: Option<&Path>,
 ) -> Option<LibraryVideo> {
     let parts: Vec<&str> = rest.splitn(10, '\t').collect();
-    let filepath = parse_opt_str(parts.first())?;
+    let raw_filepath = parse_opt_str(parts.first())?;
+    let resolved_path = library::resolve_existing_media_path(&raw_filepath, Some(&req.folder))
+        .unwrap_or_else(|| PathBuf::from(&raw_filepath));
+    let filepath = if cfg!(target_os = "windows") {
+        library::format_windows_explorer_path(&resolved_path)
+    } else {
+        resolved_path.to_string_lossy().into_owned()
+    };
     let path_obj = Path::new(&filepath);
     let file_name = path_obj
         .file_name()
@@ -559,6 +566,7 @@ pub fn run_download(app: AppHandle, active: Arc<Mutex<HashMap<String, u32>>>, re
     updater_guard::ensure_not_locked()?;
     crate::security::verify_runtime_integrity()?;
 
+    let download_started_at = std::time::SystemTime::now();
     let url = validate_url(&req.url)?;
     let folder = PathBuf::from(&req.folder);
     let custom = normalize_file_name(req.file_name.as_deref())?;
@@ -764,6 +772,20 @@ pub fn run_download(app: AppHandle, active: Arc<Mutex<HashMap<String, u32>>>, re
     let capped_single_free_ok =
         !is_licensed && completed_files_count == 1 && status.code() == Some(101);
     if status.success() || capped_single_free_ok {
+        if last_completed_item.is_none() {
+            if let Some(recovered) = recover_newest_saved_media(
+                &folder,
+                download_started_at,
+                &req,
+                &url,
+                trim_label.clone(),
+                ffprobe_path.as_deref(),
+            ) {
+                let _ = library::record_downloaded_video(recovered.clone());
+                last_completed_item = Some(recovered);
+                completed_files_count = completed_files_count.max(1);
+            }
+        }
         if is_licensed {
             crate::license::enqueue_licensed_download(completed_files_count.max(1));
         }
@@ -789,6 +811,99 @@ pub fn run_download(app: AppHandle, active: Arc<Mutex<HashMap<String, u32>>>, re
         let err_detail = last_stderr_error.lock().ok().and_then(|g| g.clone());
         Err(extract_clean_error_detail(err_detail.as_deref()))
     }
+}
+
+fn recover_newest_saved_media(
+    folder: &Path,
+    started_at: std::time::SystemTime,
+    req: &DownloadRequest,
+    clean_url: &str,
+    trim_label: Option<String>,
+    ffprobe_path: Option<&Path>,
+) -> Option<LibraryVideo> {
+    let entries = fs::read_dir(folder).ok()?;
+    let threshold = started_at.checked_sub(Duration::from_secs(3)).unwrap_or(started_at);
+    let mut best: Option<(std::time::SystemTime, PathBuf, u64)> = None;
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if !p.is_file() {
+            continue;
+        }
+        let ext = p
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
+        if !matches!(ext.as_str(), "mp4" | "mp3" | "m4a" | "mkv" | "webm" | "mov") {
+            continue;
+        }
+        if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
+            if name.starts_with(".clip-trim-") || name.ends_with(".part") || name.ends_with(".ytdl") {
+                continue;
+            }
+        }
+        let meta = fs::metadata(&p).ok()?;
+        let modified = meta.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+        if modified < threshold {
+            continue;
+        }
+        if best.as_ref().map(|(t, _, _)| modified > *t).unwrap_or(true) {
+            best = Some((modified, p, meta.len()));
+        }
+    }
+    let (_, path_buf, size_bytes) = best?;
+    let filepath = if cfg!(target_os = "windows") {
+        library::format_windows_explorer_path(&path_buf)
+    } else {
+        path_buf.to_string_lossy().into_owned()
+    };
+    let file_name = path_buf
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| filepath.clone());
+    let title = req.file_name.clone().unwrap_or_else(|| {
+        path_buf
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| file_name.clone())
+    });
+    let probed = library::probe_media_metadata(&path_buf, ffprobe_path);
+    let ext = path_buf
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or(if req.audio_only { "mp3" } else { "mp4" })
+        .to_ascii_uppercase();
+    let slot_index = req.slot_index.unwrap_or(0).min(4);
+    let slot_name = req
+        .slot_name
+        .clone()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| format!("Slot {}", slot_index + 1));
+
+    Some(LibraryVideo {
+        id: format!("lib-{}", uuid::Uuid::new_v4()),
+        title,
+        file_name,
+        file_path: filepath,
+        folder: req.folder.clone(),
+        slot_index,
+        slot_name,
+        source_url: clean_url.to_string(),
+        platform: detect_platform_name(clean_url),
+        quality: if req.audio_only { "MP3 Audio".into() } else { req.quality.clone() },
+        resolution: format_resolution_label(probed.width, probed.height, req.audio_only),
+        width: probed.width,
+        height: probed.height,
+        duration_secs: probed.duration_secs,
+        file_size_bytes: size_bytes,
+        format: ext,
+        codec: if req.audio_only { "MP3 Audio".into() } else { "H.264 / AAC".into() },
+        audio_only: req.audio_only,
+        editor_ready: !req.audio_only && req.editor_ready,
+        trim_label,
+        thumbnail_url: None,
+        downloaded_at: current_iso_utc(),
+    })
 }
 
 fn kill_process_tree(pid: u32) {

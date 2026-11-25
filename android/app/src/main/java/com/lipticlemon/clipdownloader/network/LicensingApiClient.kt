@@ -17,6 +17,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -24,7 +25,6 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import okhttp3.ConnectionSpec
@@ -40,6 +40,10 @@ class LicensingApiClient {
         isLenient = true
         coerceInputValues = true
     }
+
+    private fun JsonElement?.strOrNull(): String? = (this as? JsonPrimitive)?.contentOrNull
+    private fun JsonElement?.intValOrNull(): Int? = (this as? JsonPrimitive)?.intOrNull
+    private fun JsonElement?.longValOrNull(): Long? = (this as? JsonPrimitive)?.longOrNull
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
@@ -96,10 +100,10 @@ class LicensingApiClient {
             return Result.failure(IllegalStateException("Could not verify your license. Check your internet connection and try again."))
         }
 
-        val status = body["status"]?.jsonPrimitive?.contentOrNull ?: "invalid"
-        val message = body["message"]?.jsonPrimitive?.contentOrNull ?: ""
-        val minVersion = body["minVersion"]?.jsonPrimitive?.contentOrNull
-        val expiresAt = body["expiresAt"]?.jsonPrimitive?.contentOrNull
+        val status = body["status"].strOrNull() ?: "invalid"
+        val message = body["message"].strOrNull() ?: ""
+        val minVersion = body["minVersion"].strOrNull()
+        val expiresAt = body["expiresAt"].strOrNull()
 
         if (status == "update_required") {
             val info = MandatoryUpdateInfo(
@@ -146,10 +150,10 @@ class LicensingApiClient {
                 status = status,
                 message = message,
                 expiresAt = expiresAt,
-                days = body["days"]?.jsonPrimitive?.intOrNull,
-                maxDevices = body["maxDevices"]?.jsonPrimitive?.intOrNull,
-                activeDevices = body["activeDevices"]?.jsonPrimitive?.intOrNull,
-                activatedAt = body["activatedAt"]?.jsonPrimitive?.contentOrNull,
+                days = body["days"].intValOrNull(),
+                maxDevices = body["maxDevices"].intValOrNull(),
+                activeDevices = body["activeDevices"].intValOrNull(),
+                activatedAt = body["activatedAt"].strOrNull(),
                 resetRequest = resetRequest,
                 minVersion = minVersion,
             )
@@ -168,10 +172,10 @@ class LicensingApiClient {
         val (code, body) = postJson("$licenseBase/api/session/heartbeat", payload).getOrElse {
             return Result.failure(IllegalStateException("Heartbeat network check skipped."))
         }
-        val status = body["status"]?.jsonPrimitive?.contentOrNull ?: "invalid"
+        val status = body["status"].strOrNull() ?: "invalid"
         if (status == "update_required") {
-            val minVer = body["minVersion"]?.jsonPrimitive?.contentOrNull ?: "latest"
-            val reason = body["message"]?.jsonPrimitive?.contentOrNull
+            val minVer = body["minVersion"].strOrNull() ?: "latest"
+            val reason = body["message"].strOrNull()
                 ?: "This version of Clip Downloader is outdated and disabled for security."
             SecurityGuard.triggerUpdateLockout(
                 MandatoryUpdateInfo(
@@ -184,11 +188,11 @@ class LicensingApiClient {
             return Result.failure(SecurityException("SECURITY_LOCKOUT: $reason"))
         }
         if (code !in 200..299 || status != "active") {
-            val msg = body["message"]?.jsonPrimitive?.contentOrNull ?: "Your license session is no longer active."
+            val msg = body["message"].strOrNull() ?: "Your license session is no longer active."
             SecurityGuard.invalidateSession()
             return Result.failure(SecurityException(msg))
         }
-        val expiresAt = body["expiresAt"]?.jsonPrimitive?.contentOrNull
+        val expiresAt = body["expiresAt"].strOrNull()
         val pubKey = SecurityGuard.pinnedPublicKeyB64()
         if (pubKey.isNotEmpty()) {
             val nowSecs = SecurityGuard.currentUnixSecs()
@@ -242,7 +246,7 @@ class LicensingApiClient {
             return Result.failure(IllegalStateException("Could not reach the license server."))
         }
         if (code !in 200..299) {
-            val err = body["error"]?.jsonPrimitive?.contentOrNull ?: "Could not load license details."
+            val err = body["error"].strOrNull() ?: "Could not load license details."
             return Result.failure(IllegalStateException(err))
         }
         return runCatching {
@@ -264,7 +268,7 @@ class LicensingApiClient {
             return Result.failure(IllegalStateException("Could not reach the license server."))
         }
         if (code !in 200..299) {
-            val err = body["error"]?.jsonPrimitive?.contentOrNull ?: "Could not submit device reset request."
+            val err = body["error"].strOrNull() ?: "Could not submit device reset request."
             return Result.failure(IllegalStateException(err))
         }
         val reqEl = body["resetRequest"]
@@ -315,10 +319,10 @@ class LicensingApiClient {
     }
 
     private fun parseCloudPreferences(raw: JsonObject, fallback: CloudPreferences): CloudPreferences {
-        val rev = (raw["revision"]?.jsonPrimitive?.longOrNull ?: 0L).coerceAtLeast(0L)
-        val quality = raw["quality"]?.jsonPrimitive?.intOrNull?.takeIf { it in 0..2 } ?: fallback.quality
+        val rev = (raw["revision"].longValOrNull() ?: 0L).coerceAtLeast(0L)
+        val quality = raw["quality"].intValOrNull()?.takeIf { it in 0..2 } ?: fallback.quality
         val namesEl = raw["names"] as? JsonArray
-        val names = namesEl?.mapNotNull { it.jsonPrimitive.contentOrNull }?.takeIf { it.isNotEmpty() }
+        val names = namesEl?.mapNotNull { it.strOrNull() }?.takeIf { it.isNotEmpty() }
             ?: fallback.names
         return CloudPreferences(revision = rev, quality = quality, names = names)
     }
@@ -332,7 +336,7 @@ class LicensingApiClient {
             return Result.failure(IllegalStateException("Could not load referral clip balance."))
         }
         if (code !in 200..299) {
-            val err = body["error"]?.jsonPrimitive?.contentOrNull ?: "Could not load referral clip balance."
+            val err = body["error"].strOrNull() ?: "Could not load referral clip balance."
             return Result.failure(IllegalStateException(err))
         }
         return runCatching { json.decodeFromJsonElement<ReferralStatus>(body) }
@@ -349,7 +353,7 @@ class LicensingApiClient {
             return Result.failure(IllegalStateException("Could not redeem referral code."))
         }
         if (httpCode !in 200..299) {
-            val err = body["error"]?.jsonPrimitive?.contentOrNull ?: "Could not redeem referral code."
+            val err = body["error"].strOrNull() ?: "Could not redeem referral code."
             return Result.failure(IllegalStateException(err))
         }
         return runCatching { json.decodeFromJsonElement<ReferralRedeemResponse>(body) }
@@ -377,10 +381,11 @@ class LicensingApiClient {
             return Result.failure(IllegalStateException("Could not authorize free clip download."))
         }
 
-        if (body["status"]?.jsonPrimitive?.contentOrNull == "update_required") {
-            val minVer = body["minVersion"]?.jsonPrimitive?.contentOrNull ?: "latest"
-            val reason = body["error"]?.jsonPrimitive?.contentOrNull
-                ?: body["message"]?.jsonPrimitive?.contentOrNull
+        // Safely inspect status ONLY when it is a JSON string primitive; on HTTP 200 it is a JsonObject!
+        if (body["status"].strOrNull() == "update_required") {
+            val minVer = body["minVersion"].strOrNull() ?: "latest"
+            val reason = body["error"].strOrNull()
+                ?: body["message"].strOrNull()
                 ?: "This version of Clip Downloader is outdated and disabled for security."
             SecurityGuard.triggerUpdateLockout(
                 MandatoryUpdateInfo(
@@ -394,7 +399,7 @@ class LicensingApiClient {
         }
 
         if (code !in 200..299) {
-            val err = body["error"]?.jsonPrimitive?.contentOrNull ?: "No referral clip credits remaining."
+            val err = body["error"].strOrNull() ?: "No referral clip credits remaining."
             return Result.failure(IllegalStateException(err))
         }
 

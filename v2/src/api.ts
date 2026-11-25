@@ -242,7 +242,10 @@ export const api = {
   revealInExplorer: async (filePath: string, fallbackFolder?: string): Promise<{ ok: boolean; error?: string }> => {
     if (isTauriRuntime()) {
       try {
-        await invoke<void>('reveal_in_explorer', { filePath });
+        await invoke<void>('reveal_in_explorer', {
+          filePath,
+          fallbackFolder: fallbackFolder ?? null,
+        });
         return { ok: true };
       } catch (err) {
         if (fallbackFolder) {

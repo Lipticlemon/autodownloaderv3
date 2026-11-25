@@ -486,7 +486,7 @@ pub fn ensure_folder_exists(folder: &str) -> Result<String, String> {
 }
 
 #[allow(dead_code)]
-fn format_windows_explorer_path(path: &Path) -> String {
+pub(crate) fn format_windows_explorer_path(path: &Path) -> String {
     let resolved = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let raw = resolved.to_string_lossy();
     let stripped = if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
@@ -501,6 +501,91 @@ fn format_windows_explorer_path(path: &Path) -> String {
         .chars()
         .filter(|c| !c.is_control() && *c != '"')
         .collect()
+}
+
+pub(crate) fn resolve_existing_media_path(file_path: &str, fallback_folder: Option<&str>) -> Option<PathBuf> {
+    let trimmed = file_path.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let direct = PathBuf::from(trimmed);
+    if direct.is_file() {
+        return Some(direct);
+    }
+
+    let file_name = direct.file_name();
+    let stem = direct.file_stem().and_then(|s| s.to_str());
+    let mut search_dirs: Vec<PathBuf> = Vec::new();
+    if let Some(parent) = direct.parent() {
+        if !parent.as_os_str().is_empty() && parent.is_dir() {
+            search_dirs.push(parent.to_path_buf());
+        }
+    }
+    if let Some(fb) = fallback_folder.map(str::trim).filter(|s| !s.is_empty()) {
+        let fb_path = PathBuf::from(fb);
+        if fb_path.is_dir() && !search_dirs.iter().any(|d| d == &fb_path) {
+            search_dirs.push(fb_path);
+        }
+    }
+
+    const FALLBACK_EXTS: &[&str] = &["mp4", "mp3", "m4a", "mkv", "webm", "mov", "avi", "wav", "flac"];
+    for dir in &search_dirs {
+        if let Some(name) = file_name {
+            let exact = dir.join(name);
+            if exact.is_file() {
+                return Some(exact);
+            }
+        }
+        if let Some(stem_str) = stem {
+            for ext in FALLBACK_EXTS {
+                let candidate = dir.join(format!("{stem_str}.{ext}"));
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "windows")]
+fn reveal_file_win32_shell(path: &Path) -> Result<(), String> {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::System::Com::{
+        CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
+    };
+    use windows_sys::Win32::UI::Shell::{ILCreateFromPathW, ILFree, SHOpenFolderAndSelectItems};
+
+    let win_path = format_windows_explorer_path(path);
+    let wide: Vec<u16> = OsStr::new(&win_path)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+
+    unsafe {
+        let co_hr = CoInitializeEx(
+            std::ptr::null(),
+            (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32,
+        );
+        let should_uninit = co_hr >= 0;
+        let pidl = ILCreateFromPathW(wide.as_ptr());
+        if pidl.is_null() {
+            if should_uninit {
+                CoUninitialize();
+            }
+            return Err("Could not locate file in Windows Shell.".into());
+        }
+        let hr = SHOpenFolderAndSelectItems(pidl.cast_const(), 0, std::ptr::null(), 0);
+        ILFree(pidl.cast_const());
+        if should_uninit {
+            CoUninitialize();
+        }
+        if hr < 0 {
+            return Err(format!("SHOpenFolderAndSelectItems failed (0x{:08x}).", hr as u32));
+        }
+    }
+    Ok(())
 }
 
 pub fn open_folder_native(folder: &str) -> Result<(), String> {
@@ -532,28 +617,46 @@ pub fn open_folder_native(folder: &str) -> Result<(), String> {
     }
 }
 
-pub fn reveal_in_explorer_native(file_path: &str) -> Result<(), String> {
+pub fn reveal_in_explorer_native(file_path: &str, fallback_folder: Option<&str>) -> Result<(), String> {
     let trimmed = file_path.trim();
     if trimmed.is_empty() {
+        if let Some(fb) = fallback_folder.map(str::trim).filter(|s| !s.is_empty()) {
+            return open_folder_native(fb);
+        }
         return Err("File path is empty.".into());
     }
-    let path = PathBuf::from(trimmed);
-    if !path.exists() {
-        if let Some(parent) = path.parent() {
-            if parent.exists() {
-                return open_folder_native(&parent.to_string_lossy());
+
+    let resolved_file = resolve_existing_media_path(trimmed, fallback_folder);
+    let path = match resolved_file {
+        Some(existing) => existing,
+        None => {
+            let direct = PathBuf::from(trimmed);
+            if direct.is_dir() {
+                return open_folder_native(&direct.to_string_lossy());
             }
+            if let Some(parent) = direct.parent() {
+                if parent.is_dir() {
+                    return open_folder_native(&parent.to_string_lossy());
+                }
+            }
+            if let Some(fb) = fallback_folder.map(str::trim).filter(|s| !s.is_empty()) {
+                let fb_path = PathBuf::from(fb);
+                if fb_path.is_dir() {
+                    return open_folder_native(fb);
+                }
+            }
+            return Err("File no longer exists on disk.".into());
         }
-        return Err("File no longer exists on disk.".into());
-    }
-    if path.is_dir() {
-        return open_folder_native(&path.to_string_lossy());
-    }
+    };
+
     #[cfg(target_os = "windows")]
     {
+        if reveal_file_win32_shell(&path).is_ok() {
+            return Ok(());
+        }
         use std::os::windows::process::CommandExt;
         let win_path = format_windows_explorer_path(&path);
-        // explorer.exe requires /select,"C:\path with spaces\file.mp4" without outer quotes around /select,
+        // Fallback when COM Shell cannot select the PIDL directly
         Command::new("explorer.exe")
             .raw_arg(format!("/select,\"{win_path}\""))
             .spawn()
@@ -578,7 +681,8 @@ pub fn reveal_in_explorer_native(file_path: &str) -> Result<(), String> {
 }
 
 pub fn open_media_file_native(file_path: &str, settings: &AppSettings) -> Result<(), String> {
-    let path = PathBuf::from(file_path.trim());
+    let path = resolve_existing_media_path(file_path, None)
+        .unwrap_or_else(|| PathBuf::from(file_path.trim()));
     if !path.is_file() {
         return Err("This video file was deleted or moved from disk.".into());
     }
@@ -1098,5 +1202,26 @@ mod tests {
         assert_eq!(format_trim_clock(5.2), "00:05");
         assert_eq!(format_trim_clock(125.9), "02:05");
         assert_eq!(format_trim_clock(3665.0), "1:01:05");
+    }
+
+    #[test]
+    fn resolves_existing_media_path_across_remuxed_extensions_and_fallback_folder() {
+        let dir = std::env::temp_dir().join(format!("clip-resolve-{}", uuid::Uuid::new_v4().simple()));
+        fs::create_dir_all(&dir).unwrap();
+        let final_mp4 = dir.join("Best, Clip [abc].mp4");
+        fs::write(&final_mp4, b"video").unwrap();
+
+        let pre_remux = dir.join("Best, Clip [abc].webm");
+        let resolved = resolve_existing_media_path(&pre_remux.to_string_lossy(), None);
+        assert_eq!(resolved.as_deref(), Some(final_mp4.as_path()));
+
+        let moved_hint = std::env::temp_dir().join("nonexistent-dir").join("Best, Clip [abc].mp4");
+        let resolved_fb = resolve_existing_media_path(
+            &moved_hint.to_string_lossy(),
+            Some(&dir.to_string_lossy()),
+        );
+        assert_eq!(resolved_fb.as_deref(), Some(final_mp4.as_path()));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
