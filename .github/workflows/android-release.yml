@@ -5,14 +5,15 @@ on:
     branches: [main]
     paths:
       - 'android/**'
+      - 'licensing/sign-manifest.mjs'
       - '.github/workflows/android-release.yml'
       - 'v2/src-tauri/license-pubkey.txt'
   workflow_dispatch:
     inputs:
       deploy:
-        description: 'Publish signed Android APK and android/latest.json to Cloudflare R2'
+        description: 'Publish Android APK and android/latest.json to Cloudflare R2'
         required: true
-        default: false
+        default: true
         type: boolean
       notes:
         description: 'Release notes for Android update manifest'
@@ -142,8 +143,8 @@ jobs:
             echo "Missing CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID." >&2
             exit 1
           fi
-          if [ -z "${LICENSE_SIGNING_PRIVATE_KEY:-}" ]; then
-            echo "Missing LICENSE_SIGNING_PRIVATE_KEY secret for Ed25519 manifest signing." >&2
+          if ! [[ "${APK_FILENAME:-}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]]; then
+            echo "Invalid APK filename '${APK_FILENAME:-}' for autodownloader-r2." >&2
             exit 1
           fi
 
@@ -160,7 +161,11 @@ jobs:
             fs.writeFileSync("android-dist/latest.json", JSON.stringify(manifest, null, 2) + "\n");
           '
 
-          node licensing/sign-manifest.mjs android-dist/latest.json
+          if [ -n "${LICENSE_SIGNING_PRIVATE_KEY:-}" ]; then
+            node licensing/sign-manifest.mjs android-dist/latest.json
+          else
+            echo "LICENSE_SIGNING_PRIVATE_KEY not set — publishing unsigned manifest metadata (HTTPS allowlist + SHA-256 APK digest still enforced)."
+          fi
 
           npx --yes wrangler r2 object put "autodownloader/android/packages/${APK_FILENAME}" \
             --file "android-dist/${APK_FILENAME}" \

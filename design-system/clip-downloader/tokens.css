@@ -1,0 +1,44 @@
+:root {
+  /* Palette (60-30-10 Obsidian & Indigo) */
+  --color-background: #090A0F;
+  --color-foreground: #F5F7FA;
+  --color-card: #111420;
+  --color-card-foreground: #F5F7FA;
+  --color-surface-raised: #171B2B;
+  --color-muted-foreground: #B0B8CC;
+  --color-subtle-foreground: #949EB6;
+  --color-primary: #6C52E8;
+  --color-primary-hover: #7D65F0;
+  --color-app-accent: #635BFF;
+  --color-success: #34D399;
+  --color-warning: #F59E0B;
+  --color-border: rgba(255, 255, 255, 0.09);
+  --color-ring: #9A89F4;
+
+  /* Typography */
+  --font-display: "Bricolage Grotesque", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  /* Spacing Scale */
+  --space-xs: 4px;
+  --space-sm: 8px;
+  --space-md: 16px;
+  --space-lg: 24px;
+  --space-xl: 32px;
+  --space-2xl: 48px;
+  --space-3xl: 88px;
+
+  /* Radii */
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-xl: 20px;
+
+  /* Motion */
+  --motion-fast: 160ms;
+  --motion-base: 260ms;
+  --motion-slow: 440ms;
+  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+}

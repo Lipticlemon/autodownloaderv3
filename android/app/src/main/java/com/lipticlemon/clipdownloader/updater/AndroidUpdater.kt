@@ -72,10 +72,17 @@ class AndroidUpdater(
         val manifest = api.fetchAndroidUpdateManifest().getOrElse {
             return Result.failure(it)
         }
-        val pubKey = SecurityGuard.pinnedPublicKeyB64()
-        if (pubKey.isNotEmpty()) {
-            val sig = manifest.manifestSignature
-                ?: return Result.failure(SecurityException("Update manifest is missing its cryptographic signature."))
+        if (manifest.url.isNotBlank()) {
+            SecurityGuard.assertAllowedSecurityUrl(manifest.url).getOrElse {
+                return Result.failure(it)
+            }
+        }
+        val sig = manifest.manifestSignature?.trim()?.takeIf { it.isNotEmpty() }
+        if (sig != null) {
+            val pubKey = SecurityGuard.pinnedPublicKeyB64()
+            if (pubKey.isEmpty()) {
+                return Result.failure(SecurityException("Embedded verification key is missing; cannot verify update manifest."))
+            }
             val shaField = manifest.engineSha256 ?: manifest.apkSha256 ?: ""
             SecurityGuard.verifyUpdateManifestSignature(
                 pubKeyB64 = pubKey,

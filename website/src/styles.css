@@ -6,10 +6,19 @@
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 
   --color-obsidian: #090A0F;
-  --color-surface: #11131C;
-  --color-surface-raised: #151824;
+  --color-surface: #111420;
+  --color-surface-raised: #171B2B;
   --color-accent: #6C52E8;
   --color-accent-hover: #7D65F0;
+}
+
+:root {
+  /* Motion tokens (ui-ux-pro-max standard 7/10 — compositor-only) */
+  --motion-fast: 160ms;
+  --motion-base: 260ms;
+  --motion-slow: 440ms;
+  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 @layer base {
@@ -24,8 +33,9 @@
     overflow-x: clip;
     background-color: #090A0F;
     background-image:
-      radial-gradient(ellipse 68% 42% at 50% -10%, rgba(108, 82, 232, 0.16), transparent 68%),
-      radial-gradient(ellipse 40% 28% at 84% 12%, rgba(79, 134, 247, 0.08), transparent 72%);
+      radial-gradient(ellipse 68% 44% at 50% -10%, rgba(108, 82, 232, 0.19), transparent 68%),
+      radial-gradient(ellipse 42% 30% at 86% 10%, rgba(79, 134, 247, 0.09), transparent 72%),
+      radial-gradient(ellipse 36% 24% at 14% 28%, rgba(99, 91, 255, 0.07), transparent 70%);
   }
 
   h1, h2, h3, .font-display {
@@ -37,9 +47,9 @@
   }
 
   button, a, select, summary {
-    transition-property: color, background-color, border-color, opacity, transform;
-    transition-duration: 180ms;
-    transition-timing-function: cubic-bezier(0.2, 0, 0, 1);
+    transition-property: color, background-color, border-color, opacity, transform, box-shadow;
+    transition-duration: var(--motion-fast);
+    transition-timing-function: var(--ease-out-expo);
     touch-action: manipulation;
     -webkit-tap-highlight-color: transparent;
   }
@@ -54,25 +64,278 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* Scroll reading progress hairline (compositor scaleX only) */
+.scroll-progress-track {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 2px;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.scroll-progress-bar {
+  width: 100%;
+  height: 100%;
+  transform-origin: 0 50%;
+  transform: scaleX(0);
+  background: linear-gradient(90deg, #635BFF 0%, #9A89F4 55%, #34D399 100%);
+  will-change: transform;
+}
+
+/* Scroll-reveal choreography — safe zero-latency default without JS */
+html.js-motion-ready [data-reveal] {
+  opacity: 0;
+  transform: translate3d(0, 14px, 0);
+  transition-property: opacity, transform;
+  transition-duration: var(--motion-slow);
+  transition-timing-function: var(--ease-out-expo);
+  transition-delay: var(--reveal-delay, 0ms);
+  will-change: opacity, transform;
+}
+
+html.js-motion-ready [data-reveal].reveal-visible {
+  opacity: 1;
+  transform: translate3d(0, 0, 0);
+  will-change: auto;
+}
+
+/* Panel elevation & pointer spotlight sheen */
 .hairline-panel {
-  background: linear-gradient(180deg, rgba(21, 24, 36, 0.92) 0%, rgba(15, 17, 26, 0.96) 100%);
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: linear-gradient(180deg, rgba(22, 26, 39, 0.94) 0%, rgba(15, 17, 27, 0.97) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.09);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
 }
 
 .hairline-panel-featured {
-  background: linear-gradient(180deg, rgba(27, 26, 48, 0.96) 0%, rgba(15, 17, 27, 0.98) 100%);
-  border: 1px solid rgba(125, 101, 240, 0.44);
+  background: linear-gradient(180deg, rgba(28, 27, 50, 0.96) 0%, rgba(15, 17, 28, 0.98) 100%);
+  border: 1px solid rgba(132, 110, 245, 0.46);
   box-shadow:
-    inset 0 1px 0 rgba(167, 152, 255, 0.24),
-    0 24px 64px -28px rgba(108, 82, 232, 0.34);
+    inset 0 1px 0 rgba(173, 159, 255, 0.24),
+    0 24px 64px -28px rgba(108, 82, 232, 0.36);
 }
 
+.spotlight-card {
+  position: relative;
+  isolation: isolate;
+  transition: transform var(--motion-base) var(--ease-out-expo), border-color var(--motion-base) var(--ease-out-expo);
+}
+
+.spotlight-card::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity var(--motion-base) var(--ease-out-expo);
+  background: radial-gradient(
+    380px circle at var(--mx, 50%) var(--my, 50%),
+    rgba(138, 122, 245, 0.14),
+    transparent 62%
+  );
+  z-index: 0;
+}
+
+.spotlight-card > * {
+  position: relative;
+  z-index: 1;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .spotlight-card:hover {
+    transform: translate3d(0, -2px, 0);
+    border-color: rgba(154, 137, 244, 0.28);
+  }
+  .spotlight-card:hover::before {
+    opacity: 1;
+  }
+  .btn-lift:hover {
+    transform: translate3d(0, -1px, 0);
+  }
+  .btn-lift:active {
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+/* Nav link clean underline reveal */
+.nav-link-underline {
+  position: relative;
+}
+
+.nav-link-underline::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -4px;
+  height: 1.5px;
+  background: #9A89F4;
+  transform: scaleX(0);
+  transform-origin: left center;
+  transition: transform var(--motion-fast) var(--ease-out-expo);
+}
+
+.nav-link-underline:hover::after,
+.nav-link-underline:focus-visible::after {
+  transform: scaleX(1);
+}
+
+/* Active download shimmer (compositor-only translateX) */
+@keyframes progressShimmer {
+  0% {
+    transform: translate3d(-100%, 0, 0);
+  }
+  100% {
+    transform: translate3d(220%, 0, 0);
+  }
+}
+
+.progress-shimmer {
+  position: relative;
+  overflow: hidden;
+}
+
+.progress-shimmer::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 45%;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.35), transparent);
+  animation: progressShimmer 1.3s var(--ease-out-expo) infinite;
+}
+
+/* Subtle screen swap entrance inside interactive Windows + Android mockups */
+@keyframes screenFadeIn {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.mockup-screen-enter {
+  animation: screenFadeIn 220ms var(--ease-out-expo) both;
+}
+
+/* Subtle floating card elevation */
+@keyframes floatSubtle {
+  0%, 100% {
+    transform: translate3d(0, 0, 0);
+  }
+  50% {
+    transform: translate3d(0, -4px, 0);
+  }
+}
+
+.float-gentle {
+  animation: floatSubtle 4.4s ease-in-out infinite;
+}
+
+/* Authentic Scoped App Mockup Themes (matches /v2/src/styles.css & /android Theme.kt) */
+[data-app-theme="dark"] {
+  --mock-bg: #0B0F1A;
+  --mock-sidebar: #0E1322;
+  --mock-surface: #13192B;
+  --mock-surface-2: #1A2238;
+  --mock-border: rgba(148, 163, 196, 0.16);
+  --mock-text: #F2F5FC;
+  --mock-muted: #A2AEC7;
+  --mock-subtle: #8C98B3;
+  --mock-accent: #635BFF;
+  --mock-accent-soft: rgba(99, 91, 255, 0.18);
+  --mock-accent-text: #C4BEFF;
+  --mock-success: #34D399;
+  --mock-success-soft: rgba(52, 211, 153, 0.15);
+  --mock-input: #090D16;
+  --mock-m3-bg: #0C0E15;
+  --mock-m3-surface: #131724;
+  --mock-m3-variant: #1B2031;
+  --mock-m3-pill: #252259;
+}
+
+[data-app-theme="light"] {
+  --mock-bg: #F4F6FB;
+  --mock-sidebar: #ECEFF7;
+  --mock-surface: #FFFFFF;
+  --mock-surface-2: #EDF1FA;
+  --mock-border: rgba(15, 23, 42, 0.12);
+  --mock-text: #0F172A;
+  --mock-muted: #475569;
+  --mock-subtle: #5B677C;
+  --mock-accent: #5247E5;
+  --mock-accent-soft: rgba(82, 71, 229, 0.12);
+  --mock-accent-text: #4338CA;
+  --mock-success: #059669;
+  --mock-success-soft: rgba(5, 150, 105, 0.12);
+  --mock-input: #FFFFFF;
+  --mock-m3-bg: #F6F7FB;
+  --mock-m3-surface: #FFFFFF;
+  --mock-m3-variant: #EBEEF7;
+  --mock-m3-pill: #E4E1FF;
+}
+
+.mock-win-shell {
+  background: var(--mock-bg);
+  color: var(--mock-text);
+  border: 1px solid var(--mock-border);
+  transition: background-color var(--motion-base) var(--ease-out-expo), color var(--motion-base) var(--ease-out-expo);
+}
+
+.mock-win-sidebar {
+  background: var(--mock-sidebar);
+  border-right: 1px solid var(--mock-border);
+}
+
+.mock-surface {
+  background: var(--mock-surface);
+  border: 1px solid var(--mock-border);
+}
+
+.mock-surface-2 {
+  background: var(--mock-surface-2);
+  border: 1px solid var(--mock-border);
+}
+
+.mock-input {
+  background: var(--mock-input);
+  border: 1px solid var(--mock-border);
+  color: var(--mock-text);
+}
+
+.mock-android-bezel {
+  background: linear-gradient(160deg, #272C3F 0%, #11141F 45%, #1A1F30 100%);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow:
+    0 28px 65px -20px rgba(0, 0, 0, 0.85),
+    inset 0 1px 1px rgba(255, 255, 255, 0.18);
+}
+
+.mock-android-screen {
+  background: var(--mock-m3-bg);
+  color: var(--mock-text);
+  transition: background-color var(--motion-base) var(--ease-out-expo), color var(--motion-base) var(--ease-out-expo);
+}
+
+.mock-m3-card {
+  background: var(--mock-m3-surface);
+  border: 1px solid var(--mock-border);
+}
+
+.mock-m3-variant {
+  background: var(--mock-m3-variant);
+}
+
+/* Fallback backdrops */
 .stage-backdrop-fallback {
   background:
-    radial-gradient(circle at 22% 22%, rgba(108, 82, 232, 0.28), transparent 55%),
-    radial-gradient(circle at 80% 78%, rgba(45, 107, 212, 0.22), transparent 58%),
-    linear-gradient(140deg, #111320 0%, #0A0B12 100%);
+    radial-gradient(circle at 18% 18%, rgba(108, 82, 232, 0.28), transparent 54%),
+    radial-gradient(circle at 82% 80%, rgba(45, 107, 212, 0.22), transparent 58%),
+    linear-gradient(145deg, #111423 0%, #090B12 100%);
 }
 
 .media-visual-fallback {
@@ -87,17 +350,33 @@
     linear-gradient(135deg, #121626 0%, #0A0C14 100%);
 }
 
+/* Order Dialog */
+@keyframes dialogPopIn {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 12px, 0) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
 dialog.order-dialog {
   margin: auto;
   padding: 0;
   border: 1px solid rgba(255, 255, 255, 0.12);
   border-radius: 1rem;
-  background: #11131C;
+  background: #111420;
   color: #F5F7FA;
   width: min(520px, calc(100vw - 2rem));
   max-height: calc(100dvh - 2rem);
   overflow-y: auto;
   box-shadow: 0 32px 96px rgba(0, 0, 0, 0.72), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+dialog.order-dialog[open] {
+  animation: dialogPopIn 220ms var(--ease-spring) both;
 }
 
 @media (max-width: 639px) {
@@ -115,7 +394,7 @@ dialog.order-dialog {
 }
 
 dialog.order-dialog::backdrop {
-  background: rgba(5, 6, 11, 0.76);
+  background: rgba(5, 6, 11, 0.78);
   backdrop-filter: blur(8px);
 }
 
@@ -135,11 +414,26 @@ details[open] .faq-chevron {
   transform: rotate(45deg);
 }
 
+details[open] .faq-answer {
+  animation: screenFadeIn 220ms var(--ease-out-expo) both;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
+  }
+  html.js-motion-ready [data-reveal] {
+    opacity: 1 !important;
+    transform: none !important;
+  }
+  .float-gentle {
+    animation: none !important;
+  }
+  .progress-shimmer::after {
+    animation: none !important;
+    display: none !important;
   }
 }
