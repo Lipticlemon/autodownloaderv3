@@ -11,11 +11,18 @@ import {
 } from './currency';
 
 import { DEFAULT_LICENSE_API_ORIGIN, resolveSiteApiOrigin } from './domains';
+import {
+  ANDROID_MANIFEST_URL,
+  AndroidManifestPayload,
+  AndroidReleaseInfo,
+  resolveAndroidRelease,
+} from './releases';
 
 export interface SyncedSitePayload {
   config: SiteConfig;
   referral: ReferralPublicConfig;
   visitor: VisitorCurrencyState;
+  android: AndroidReleaseInfo;
   syncedFromEditor: boolean;
 }
 
@@ -92,20 +99,28 @@ export async function loadSyncedSiteData(): Promise<SyncedSitePayload> {
     ? `${apiOrigin}/api/public/site?country=${encodeURIComponent(countryOverride)}`
     : `${apiOrigin}/api/public/site`;
 
-  const remote = await fetchJsonWithTimeout<{
-    config?: SiteConfig;
-    referral?: Partial<ReferralPublicConfig>;
-    visitor?: {
-      country?: string;
-      currency?: string;
-      rateSource?: 'live' | 'live-cached' | 'fallback';
-      detectedBy?: 'ip' | 'override' | 'default';
-      rates?: Record<string, number>;
-    };
-  }>(endpoint, 3200);
+  const [remote, androidManifest] = await Promise.all([
+    fetchJsonWithTimeout<{
+      config?: SiteConfig;
+      referral?: Partial<ReferralPublicConfig>;
+      visitor?: {
+        country?: string;
+        currency?: string;
+        rateSource?: 'live' | 'live-cached' | 'fallback';
+        detectedBy?: 'ip' | 'override' | 'default';
+        rates?: Record<string, number>;
+      };
+    }>(endpoint, 3200),
+    fetchJsonWithTimeout<AndroidManifestPayload>(ANDROID_MANIFEST_URL, 2600),
+  ]);
 
   if (remote && remote.config && Array.isArray(remote.config.plans) && remote.config.plans.length > 0) {
     const config = remote.config;
+    const android = resolveAndroidRelease({
+      manifest: androidManifest,
+      configuredDownloadUrl: config.androidDownloadUrl,
+      configuredVersion: config.androidVersion,
+    });
     let country = remote.visitor?.country || 'US';
     let detectedBy: VisitorCurrencyState['detectedBy'] = remote.visitor?.detectedBy || 'default';
     let currency = remote.visitor?.currency || countryToCurrency(country, config.baseCurrency);
@@ -143,6 +158,7 @@ export async function loadSyncedSiteData(): Promise<SyncedSitePayload> {
         detectedBy,
         rates,
       },
+      android,
       syncedFromEditor: true,
     };
   }
@@ -150,6 +166,11 @@ export async function loadSyncedSiteData(): Promise<SyncedSitePayload> {
   // Graceful fallback when /api/public/site is not yet deployed on Cloudflare:
   // still detects visitor IP country and fetches live exchange rates.
   const config = DEFAULT_SITE_CONFIG;
+  const android = resolveAndroidRelease({
+    manifest: androidManifest,
+    configuredDownloadUrl: config.androidDownloadUrl,
+    configuredVersion: config.androidVersion,
+  });
   let country = countryOverride || '';
   let detectedBy: VisitorCurrencyState['detectedBy'] = countryOverride ? 'override' : 'default';
 
@@ -184,6 +205,7 @@ export async function loadSyncedSiteData(): Promise<SyncedSitePayload> {
       detectedBy,
       rates: fx.rates,
     },
+    android,
     syncedFromEditor: false,
   };
 }

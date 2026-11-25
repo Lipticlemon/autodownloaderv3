@@ -9,6 +9,7 @@ export interface PreviewPreset {
   quality: string;
   formatLabel: string;
   folder: string;
+  androidFolder: string;
   sizeLabel: string;
   duration: string;
   speedLabel: string;
@@ -24,6 +25,7 @@ export const PREVIEW_PRESETS: PreviewPreset[] = [
     quality: '2160p · 60fps MP4',
     formatLabel: 'Original Video + AAC',
     folder: 'C:\\Users\\Studio\\Videos\\Client Clips',
+    androidFolder: 'Movies/ClipDownloader/Client Clips',
     sizeLabel: '184.2 MB',
     duration: '06:42',
     speedLabel: '42.6 MB/s',
@@ -37,6 +39,7 @@ export const PREVIEW_PRESETS: PreviewPreset[] = [
     quality: '1080p · Vertical MP4',
     formatLabel: 'Clean MP4 (H.264)',
     folder: 'C:\\Users\\Studio\\Videos\\Social Cuts',
+    androidFolder: 'Movies/ClipDownloader/Social Cuts',
     sizeLabel: '24.8 MB',
     duration: '00:38',
     speedLabel: '31.4 MB/s',
@@ -50,6 +53,7 @@ export const PREVIEW_PRESETS: PreviewPreset[] = [
     quality: '1080p · Original MP4',
     formatLabel: 'MP4 Video',
     folder: 'C:\\Users\\Studio\\Videos\\References',
+    androidFolder: 'Movies/ClipDownloader/References',
     sizeLabel: '18.4 MB',
     duration: '00:29',
     speedLabel: '29.8 MB/s',
@@ -63,6 +67,7 @@ export const PREVIEW_PRESETS: PreviewPreset[] = [
     quality: '320 kbps · Stereo MP3',
     formatLabel: 'Audio Only (MP3)',
     folder: 'C:\\Users\\Studio\\Music\\Soundbeds',
+    androidFolder: 'Music/ClipDownloader/Soundbeds',
     sizeLabel: '14.6 MB',
     duration: '06:18',
     speedLabel: '19.2 MB/s',
@@ -70,6 +75,7 @@ export const PREVIEW_PRESETS: PreviewPreset[] = [
 ];
 
 export interface PreviewState {
+  platform: 'windows' | 'android';
   activePresetId: PreviewPreset['id'];
   running: boolean;
   progress: number;
@@ -77,9 +83,17 @@ export interface PreviewState {
   floatingPreviewOpen: boolean;
 }
 
-export function renderAppPreviewStage(state: PreviewState, releaseVersion: string): string {
+export function renderAppPreviewStage(
+  state: PreviewState,
+  releaseVersion: string,
+  androidVersion = releaseVersion
+): string {
   const preset =
     PREVIEW_PRESETS.find((item) => item.id === state.activePresetId) ?? PREVIEW_PRESETS[0];
+
+  const isAndroid = state.platform === 'android';
+  const activeVersion = isAndroid ? androidVersion : releaseVersion;
+  const activeFolder = isAndroid ? preset.androidFolder : preset.folder;
 
   const statusText = state.completed
     ? `Saved ${preset.filename} (${preset.sizeLabel})`
@@ -93,7 +107,7 @@ export function renderAppPreviewStage(state: PreviewState, releaseVersion: strin
     <div class="relative overflow-hidden rounded-2xl border border-white/10 stage-backdrop-fallback p-2.5 sm:p-6 lg:p-8 shadow-[0_32px_90px_-30px_rgba(0,0,0,0.85)]">
       <img
         src="/images/hero-backdrop.jpg"
-        alt="Ambient studio workspace surface behind the Clip Downloader desktop window"
+        alt="Ambient studio workspace surface behind the Clip Downloader application preview"
         referrerpolicy="no-referrer"
         class="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-55"
         onerror="this.style.display='none'"
@@ -106,19 +120,47 @@ export function renderAppPreviewStage(state: PreviewState, releaseVersion: strin
       <div
         class="relative mx-auto max-w-4xl overflow-hidden rounded-xl border border-white/12 bg-[#0D1018]/95 backdrop-blur-md shadow-[0_24px_70px_rgba(0,0,0,0.72)]"
         data-testid="app-preview-window"
+        data-preview-platform="${state.platform}"
       >
-        <!-- Native desktop window chrome -->
+        <!-- App preview chrome + Windows / Android switcher -->
         <div class="flex flex-col gap-3 border-b border-white/8 bg-[#121520]/95 px-3.5 py-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:px-4">
-          <div class="flex items-center gap-2.5 sm:gap-3 min-w-0">
+          <div class="flex flex-wrap items-center gap-2.5 sm:gap-3 min-w-0">
             <div class="flex items-center gap-1.5" aria-hidden="true">
               <span class="h-2.5 w-2.5 rounded-full bg-white/18"></span>
               <span class="h-2.5 w-2.5 rounded-full bg-white/18"></span>
               <span class="h-2.5 w-2.5 rounded-full bg-white/18"></span>
             </div>
             <span class="truncate text-xs font-medium text-[#CBD2E4]">
-              Clip Downloader
+              Clip Downloader ${isAndroid ? 'Android' : 'Desktop'}
             </span>
-            <span class="font-mono text-[11px] text-[#7D859B]">${escapeHtml(releaseVersion)}</span>
+            <span class="font-mono text-[11px] text-[#7D859B]">${escapeHtml(activeVersion)}</span>
+
+            <div
+              role="group"
+              aria-label="Preview platform"
+              class="inline-flex items-center rounded-md border border-white/10 bg-[#0B0D14] p-0.5"
+            >
+              <button
+                type="button"
+                data-preview-platform-btn="windows"
+                aria-pressed="${!isAndroid ? 'true' : 'false'}"
+                class="min-h-[30px] sm:min-h-0 whitespace-nowrap rounded px-2.5 py-1 text-[11px] font-medium cursor-pointer ${
+                  !isAndroid ? 'bg-[#6C52E8] text-white' : 'text-[#9EA5B8] hover:text-white'
+                }"
+              >
+                Windows
+              </button>
+              <button
+                type="button"
+                data-preview-platform-btn="android"
+                aria-pressed="${isAndroid ? 'true' : 'false'}"
+                class="min-h-[30px] sm:min-h-0 whitespace-nowrap rounded px-2.5 py-1 text-[11px] font-medium cursor-pointer ${
+                  isAndroid ? 'bg-[#6C52E8] text-white' : 'text-[#9EA5B8] hover:text-white'
+                }"
+              >
+                Android
+              </button>
+            </div>
           </div>
 
           <div class="flex flex-wrap items-center gap-2">
@@ -136,7 +178,7 @@ export function renderAppPreviewStage(state: PreviewState, releaseVersion: strin
                 <rect x="3" y="4" width="18" height="16" rx="2"/>
                 <rect x="11" y="10" width="8" height="7" rx="1"/>
               </svg>
-              <span>${state.floatingPreviewOpen ? 'Exit Float' : 'Floating Window'}</span>
+              <span>${state.floatingPreviewOpen ? 'Exit Float' : isAndroid ? 'Floating Bubble' : 'Floating Window'}</span>
             </button>
             <div
               role="tablist"
@@ -165,19 +207,19 @@ export function renderAppPreviewStage(state: PreviewState, releaseVersion: strin
           </div>
         </div>
 
-        <!-- Desktop window body -->
+        <!-- Workspace preview body -->
         <div class="grid gap-4 p-3.5 sm:gap-5 sm:p-6 md:grid-cols-[1.4fr_1fr]">
           <div class="min-w-0 space-y-3.5">
             <div class="min-w-0">
               <div class="mb-1.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-xs text-[#8D96AE]">
-                <span>Video or playlist link</span>
+                <span>${isAndroid ? 'Shared link or clipboard paste' : 'Video or playlist link'}</span>
                 <span class="font-mono text-[11px] text-[#A8B1C7]">${escapeHtml(preset.formatLabel)}</span>
               </div>
               <div class="flex min-w-0 items-center justify-between gap-3 rounded-lg border border-white/10 bg-[#090B11] px-3.5 py-2.5">
                 <span class="min-w-0 flex-1 truncate font-mono text-xs text-[#E4E9F5]" data-testid="preview-url">
                   ${escapeHtml(preset.url)}
                 </span>
-                <span class="shrink-0 text-[11px] font-medium text-[#8D96AE]">Paste</span>
+                <span class="shrink-0 text-[11px] font-medium text-[#8D96AE]">${isAndroid ? 'Share / Paste' : 'Paste'}</span>
               </div>
             </div>
 
@@ -189,7 +231,7 @@ export function renderAppPreviewStage(state: PreviewState, releaseVersion: strin
                 </div>
               </div>
               <div class="min-w-0 rounded-lg border border-white/8 bg-[#121622] px-3.5 py-2.5">
-                <div class="text-[11px] text-[#7E879E]">Output filename</div>
+                <div class="text-[11px] text-[#7E879E]">${isAndroid ? 'Media3 output' : 'Output filename'}</div>
                 <div class="mt-0.5 truncate font-mono text-xs font-medium text-[#F5F7FA]">
                   ${escapeHtml(preset.filename)}
                 </div>
@@ -198,19 +240,20 @@ export function renderAppPreviewStage(state: PreviewState, releaseVersion: strin
 
             <div class="min-w-0 rounded-lg border border-white/8 bg-[#121622] px-3.5 py-2.5">
               <div class="flex items-center justify-between gap-2 text-[11px] text-[#7E879E]">
-                <span>Destination folder</span>
-                <span>Slot 1 of 5</span>
+                <span>${isAndroid ? 'Android storage slot' : 'Destination folder'}</span>
+                <span>Slot 1 of 5 · Cloud synced</span>
               </div>
-              <div class="mt-0.5 truncate font-mono text-xs text-[#CBD2E4]">
-                ${escapeHtml(preset.folder)}
+              <div class="mt-0.5 truncate font-mono text-xs text-[#CBD2E4]" data-testid="preview-folder">
+                ${escapeHtml(activeFolder)}
               </div>
             </div>
           </div>
 
           <div class="min-w-0 flex flex-col justify-between rounded-lg border border-white/8 bg-[#111420] p-4">
             <div class="space-y-3">
-              <div class="text-[11px] font-medium uppercase tracking-[0.08em] text-[#8E96AD]">
-                Active queue
+              <div class="flex items-center justify-between gap-2 text-[11px] font-medium uppercase tracking-[0.08em] text-[#8E96AD]">
+                <span>${isAndroid ? 'Foreground Service Queue' : 'Active queue'}</span>
+                ${isAndroid ? '<span class="font-mono text-[10px] normal-case tracking-normal text-[#A293FB]">Media3 Ready</span>' : ''}
               </div>
               <div>
                 <div class="text-sm font-semibold text-white">${escapeHtml(preset.title)}</div>
@@ -234,7 +277,7 @@ export function renderAppPreviewStage(state: PreviewState, releaseVersion: strin
             </div>
 
             <div class="mt-5 flex items-center justify-between gap-3 border-t border-white/8 pt-4">
-              <span class="whitespace-nowrap font-mono text-[11px] text-[#7F889F]">1/2 PCs active</span>
+              <span class="whitespace-nowrap font-mono text-[11px] text-[#7F889F]">${isAndroid ? 'Android + PC synced' : '1/2 devices active'}</span>
               <button
                 type="button"
                 data-preview-run="true"
@@ -254,17 +297,21 @@ export function renderAppPreviewStage(state: PreviewState, releaseVersion: strin
                 <div class="mx-auto max-w-md rounded-xl border border-[#6C52E8]/55 bg-[#121626] p-3.5 shadow-[0_18px_40px_rgba(0,0,0,0.55)]">
                   <div class="flex items-center justify-between gap-2 border-b border-white/8 pb-2.5">
                     <div>
-                      <div class="text-xs font-semibold text-white">Floating Quick-Paste Window</div>
-                      <div class="text-[11px] text-[#9EA5B8]">Pinned always on top over your browser</div>
+                      <div class="text-xs font-semibold text-white">${isAndroid ? 'Android Floating Quick-Paste Overlay' : 'Floating Quick-Paste Window'}</div>
+                      <div class="text-[11px] text-[#9EA5B8]">${isAndroid ? 'Draggable overlay over YouTube, TikTok & Instagram' : 'Pinned always on top over your browser'}</div>
                     </div>
                     <button
                       type="button"
                       data-preview-floating="true"
-                      class="rounded border border-white/12 bg-white/5 px-2 py-1 text-[11px] font-medium text-[#E4E9F5] hover:bg-white/10 cursor-pointer"
-                    >Full window</button>
+                      class="rounded border border-white/12 bg-white/5 px-2 py-1 text-[11px] font-medium text-[#E4E9F5] hover:bg-white/10 cursor-pointer whitespace-nowrap shrink-0"
+                    >${isAndroid ? 'Full app' : 'Full window'}</button>
                   </div>
                   <p class="mt-2.5 text-xs leading-relaxed text-[#A3ABC0]">
-                    Keep this compact drop box over YouTube, TikTok, Instagram, or X — copy any link while browsing and paste or drop it straight here to save immediately.
+                    ${
+                      isAndroid
+                        ? 'Collapse into a single thumb-sized bubble while scrolling social apps, then tap once to paste, pick a slot or format, and download in the background.'
+                        : 'Keep this compact drop box over YouTube, TikTok, Instagram, or X — copy any link while browsing and paste or drop it straight here to save immediately.'
+                    }
                   </p>
                   <div class="mt-2.5 flex items-center gap-2 rounded-lg border border-dashed border-white/16 bg-[#0B0E16] px-2.5 py-2">
                     <span class="min-w-0 flex-1 truncate font-mono text-[11px] text-[#E4E9F5]">${escapeHtml(preset.url)}</span>
@@ -272,8 +319,8 @@ export function renderAppPreviewStage(state: PreviewState, releaseVersion: strin
                       type="button"
                       data-preview-run="true"
                       ${state.running ? 'disabled' : ''}
-                      class="shrink-0 rounded bg-[#6C52E8] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#7D65F0] disabled:opacity-60 cursor-pointer"
-                    >${state.running ? `${progressWidth}%` : 'Paste & Save'}</button>
+                      class="shrink-0 rounded bg-[#6C52E8] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#7D65F0] disabled:opacity-60 cursor-pointer whitespace-nowrap"
+                    >${state.running ? `${progressWidth}%` : isAndroid ? 'Paste & Go' : 'Paste & Save'}</button>
                   </div>
                 </div>
               </div>

@@ -64,6 +64,7 @@ assert.equal((await res.json()).version, '2.0.0');
 res = await call('/android/latest.json');
 assert.equal(res.status, 200);
 assert.equal(res.headers.get('cache-control'), 'no-store');
+assert.equal(res.headers.get('access-control-allow-origin'), '*');
 assert.equal((await res.json()).version, '2.1.0');
 
 res = await call('/engine/latest.json');

@@ -57,8 +57,8 @@ test('formatPlanDuration and formatDeviceLimit produce human-readable copy', () 
   assert.equal(formatPlanDuration(0), 'Lifetime · Never expires');
   assert.equal(formatPlanDuration(30), '30 days');
   assert.equal(formatPlanDuration(365), '365 days · 1 year');
-  assert.equal(formatDeviceLimit(1), '1 Windows PC');
-  assert.equal(formatDeviceLimit(3), '3 Windows PCs');
+  assert.equal(formatDeviceLimit(1), '1 device');
+  assert.equal(formatDeviceLimit(3), '3 devices');
 });
 
 test('sanitizeSafeHref permits safe links and blocks javascript/data URLs', () => {

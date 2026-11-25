@@ -195,6 +195,9 @@ export default {
     const headers = new Headers(SECURITY_HEADERS);
     headers.set('content-type', (object.httpMetadata && object.httpMetadata.contentType) || resolved.contentType);
     headers.set('cache-control', resolved.immutable ? 'public, max-age=31536000, immutable' : 'no-store');
+    if (!resolved.immutable) {
+      headers.set('access-control-allow-origin', '*');
+    }
     if (object.httpEtag) headers.set('etag', object.httpEtag);
     if (typeof object.size === 'number') headers.set('content-length', String(object.size));
 

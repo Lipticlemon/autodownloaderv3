@@ -19,6 +19,8 @@ export interface SiteConfig {
   releaseVersion: string;
   downloadUrl: string;
   downloadLabel: string;
+  androidDownloadUrl?: string;
+  androidVersion?: string;
   purchaseUrl: string;
   supportNote: string;
   baseCurrency: string;
@@ -171,17 +173,20 @@ export const COUNTRY_NAMES: Record<string, string> = {
 
 export const DEFAULT_SITE_CONFIG: SiteConfig = {
   brandName: 'Clip Downloader',
-  tagline: 'Fast, private video downloads for Windows.',
+  tagline: 'Fast, private video downloads for Windows & Android.',
   heroTitle: 'Save any clip in original quality, without the clutter.',
   heroSubtitle:
-    'Paste a link from YouTube, Instagram, or TikTok and save crisp MP4 video or MP3 audio straight to your folders. Native Windows app with signed automatic updates.',
+    'Paste or share a link from YouTube, Instagram, or TikTok and save crisp MP4 video or MP3 audio straight to your folders. Native apps for Windows and Android with signed updates.',
   releaseVersion: 'v2.1.0',
   downloadUrl:
     'https://autodownloader-r2.digital-world-9896a4.workers.dev/v2/packages/Clip-Downloader_2.1.0_x64-setup.exe',
   downloadLabel: 'Download for Windows',
+  androidDownloadUrl:
+    'https://autodownloader-r2.digital-world-9896a4.workers.dev/android/packages/Clip-Downloader-2.1.0-android.apk',
+  androidVersion: 'v2.1.0',
   purchaseUrl: '',
   supportNote:
-    'Windows 10 & 11 (64-bit) · Signed installer · Switch PCs anytime via in-app reset request',
+    'Windows 10 & 11 (64-bit) · Android 8.0+ APK · Signed releases · Switch devices anytime via in-app reset request',
   baseCurrency: 'USD',
   plans: [
     {
@@ -197,7 +202,7 @@ export const DEFAULT_SITE_CONFIG: SiteConfig = {
       features: [
         'YouTube, Instagram, TikTok & playlist support',
         'Original quality MP4 video and MP3 audio',
-        '1 Windows PC with in-app device reset requests',
+        '1 Windows or Android device with in-app reset requests',
         'Automatic signed app updates',
       ],
     },
@@ -212,9 +217,9 @@ export const DEFAULT_SITE_CONFIG: SiteConfig = {
       ctaLabel: 'Get Annual Pro',
       ctaUrl: '',
       features: [
-        'Full playlist downloads & custom file naming',
-        '5 saved download folder slots synced across PCs',
-        '2 Windows PCs with fast device transfer',
+        'Full playlist downloads, trimming & custom naming',
+        '5 saved download folder slots synced across devices',
+        '2 devices (Windows PC & Android) with fast transfer',
         'Automatic signed app & engine updates',
       ],
     },
@@ -230,8 +235,8 @@ export const DEFAULT_SITE_CONFIG: SiteConfig = {
       ctaUrl: '',
       features: [
         'Unlimited duration — never expires',
-        '3 Windows PCs with easy PC transfer',
-        'All future v2 desktop releases included',
+        '3 devices across Windows & Android with easy transfer',
+        'All future v2 Windows & Android releases included',
         'Priority support & device reset review',
       ],
     },
@@ -352,7 +357,7 @@ export function formatPlanDuration(days: number): string {
 
 export function formatDeviceLimit(maxDevices: number): string {
   const count = Math.max(1, Math.round(maxDevices || 1));
-  return count === 1 ? '1 Windows PC' : `${count} Windows PCs`;
+  return count === 1 ? '1 device' : `${count} devices`;
 }
 
 export function normalizeReferralConfig(

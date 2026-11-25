@@ -8,10 +8,12 @@ import {
   sanitizeSafeHref,
   SiteConfig,
 } from '../currency';
+import { AndroidReleaseInfo } from '../releases';
 
 export interface OrderModalParams {
   plan: PricingPlan;
   config: SiteConfig;
+  android: AndroidReleaseInfo;
   activeCurrency: string;
   rates: Record<string, number>;
 }
@@ -19,6 +21,7 @@ export interface OrderModalParams {
 export function renderOrderModalContent({
   plan,
   config,
+  android,
   activeCurrency,
   rates,
 }: OrderModalParams): string {
@@ -27,6 +30,7 @@ export function renderOrderModalContent({
   const showBaseRef = activeCurrency.toUpperCase() !== config.baseCurrency.toUpperCase();
   const basePrice = formatLocalPrice(plan.price, config.baseCurrency);
   const safeDownload = sanitizeSafeHref(config.downloadUrl) || '#download';
+  const safeAndroidDownload = sanitizeSafeHref(android.downloadUrl) || '#android';
   const safeExternal = sanitizeSafeHref(plan.ctaUrl) || sanitizeSafeHref(config.purchaseUrl);
 
   return `
@@ -80,7 +84,7 @@ export function renderOrderModalContent({
       <ol class="mt-5 space-y-2.5 text-sm leading-relaxed text-[#B9C1D4]">
         <li class="flex gap-3">
           <span class="font-mono text-xs text-[#9A89F4] pt-0.5 shrink-0">01.</span>
-          <span>Install ${escapeHtml(config.brandName)} on Windows using the signed installer below.</span>
+          <span>Install ${escapeHtml(config.brandName)} on Windows or Android using the signed download links below.</span>
         </li>
         <li class="flex gap-3">
           <span class="font-mono text-xs text-[#9A89F4] pt-0.5 shrink-0">02.</span>
@@ -88,14 +92,21 @@ export function renderOrderModalContent({
         </li>
         <li class="flex gap-3">
           <span class="font-mono text-xs text-[#9A89F4] pt-0.5 shrink-0">03.</span>
-          <span>Paste your key inside the app to activate. Switch PCs anytime via the built-in License Details reset request box.</span>
+          <span>Paste your key inside either app to activate. Switch Windows PCs or Android phones anytime via the built-in License Details reset request box.</span>
         </li>
       </ol>
 
       <div class="mt-6 flex flex-col-reverse gap-2.5 border-t border-white/8 pt-5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-end sm:gap-3">
         <a
+          href="${escapeHtml(safeAndroidDownload)}"
+          download="${escapeHtml(android.filename)}"
+          class="inline-flex min-h-[48px] sm:min-h-0 w-full sm:w-auto items-center justify-center whitespace-nowrap rounded-lg border border-white/12 bg-white/4 px-4 py-3 sm:py-2.5 text-sm font-semibold text-[#E6EBF7] hover:bg-white/8"
+        >
+          Download Android APK
+        </a>
+        <a
           href="${escapeHtml(safeDownload)}"
-          class="inline-flex min-h-[48px] sm:min-h-0 w-full sm:w-auto items-center justify-center rounded-lg ${
+          class="inline-flex min-h-[48px] sm:min-h-0 w-full sm:w-auto items-center justify-center whitespace-nowrap rounded-lg ${
             safeExternal
               ? 'border border-white/12 bg-white/4 text-[#E6EBF7] hover:bg-white/8'
               : 'bg-[#6C52E8] text-white hover:bg-[#7D65F0]'
@@ -109,7 +120,7 @@ export function renderOrderModalContent({
                 href="${escapeHtml(safeExternal)}"
                 target="_blank"
                 rel="noopener noreferrer"
-                class="inline-flex min-h-[48px] sm:min-h-0 w-full sm:w-auto items-center justify-center rounded-lg bg-[#6C52E8] px-4 py-3 sm:py-2.5 text-sm font-semibold text-white hover:bg-[#7D65F0]"
+                class="inline-flex min-h-[48px] sm:min-h-0 w-full sm:w-auto items-center justify-center whitespace-nowrap rounded-lg bg-[#6C52E8] px-4 py-3 sm:py-2.5 text-sm font-semibold text-white hover:bg-[#7D65F0]"
               >
                 Continue to checkout
               </a>`

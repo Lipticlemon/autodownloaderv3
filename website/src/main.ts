@@ -18,7 +18,18 @@ import {
   VisitorCurrencyState,
 } from './currency';
 import { resolveResellerPortalHref } from './domains';
+import {
+  AndroidReleaseInfo,
+  DEFAULT_ANDROID_RELEASE,
+  detectVisitorPlatform,
+  VisitorPlatform,
+} from './releases';
 import { loadSyncedSiteData } from './siteSync';
+import {
+  renderAndroidGlyph,
+  renderAndroidSection,
+  renderWindowsGlyph,
+} from './components/AndroidSection';
 import {
   PREVIEW_PRESETS,
   PreviewPreset,
@@ -29,6 +40,8 @@ import { renderOrderModalContent } from './components/OrderModal';
 
 interface AppState {
   config: SiteConfig;
+  android: AndroidReleaseInfo;
+  visitorPlatform: VisitorPlatform;
   referral: ReferralPublicConfig;
   visitor: VisitorCurrencyState;
   selectedCurrency: string;
@@ -38,8 +51,13 @@ interface AppState {
   selectedPlanId: string | null;
 }
 
+const initialVisitorPlatform: VisitorPlatform =
+  typeof navigator !== 'undefined' ? detectVisitorPlatform(navigator.userAgent) : 'other';
+
 const state: AppState = {
   config: DEFAULT_SITE_CONFIG,
+  android: { ...DEFAULT_ANDROID_RELEASE },
+  visitorPlatform: initialVisitorPlatform,
   referral: { ...DEFAULT_REFERRAL_CONFIG },
   visitor: {
     country: 'US',
@@ -52,6 +70,7 @@ const state: AppState = {
   userOverrodeCurrency: false,
   syncComplete: false,
   preview: {
+    platform: initialVisitorPlatform === 'android' ? 'android' : 'windows',
     activePresetId: 'youtube',
     running: false,
     progress: 0,
@@ -236,12 +255,12 @@ function renderPricingSection(): string {
     <section id="pricing" class="scroll-mt-14 sm:scroll-mt-16 mx-auto max-w-6xl px-4 py-14 sm:px-8 sm:py-24 md:py-28">
       <div class="flex flex-col justify-between gap-5 md:flex-row md:items-end md:gap-6">
         <div class="max-w-2xl">
-          <div class="font-mono text-xs tracking-wide text-[#9A89F4]">03. PRICING</div>
+          <div class="font-mono text-xs tracking-wide text-[#9A89F4]">04. PRICING</div>
           <h2 class="mt-2.5 font-display text-2xl font-semibold tracking-tight text-white sm:mt-3 sm:text-4xl">
             Simple licenses in your local currency.
           </h2>
           <p class="mt-2.5 text-sm leading-relaxed text-[#9EA5B8] sm:mt-3 sm:text-base" data-testid="currency-status">
-            ${escapeHtml(locationContext)}. One activation key per license — no recurring subscriptions unless you renew.
+            ${escapeHtml(locationContext)}. One activation key works on both Windows and Android — no recurring subscriptions unless you renew.
           </p>
         </div>
 
@@ -272,7 +291,7 @@ function renderPricingSection(): string {
       </div>
 
       <p class="mt-6 text-xs leading-relaxed text-[#7E879E] sm:mt-8">
-        Exchange rates update automatically based on your region. Need to move your license to a new computer later? Open License Details inside ${escapeHtml(config.brandName)} to send a device reset request directly to support.
+        Exchange rates update automatically based on your region. Need to move your license to a new Windows PC or Android phone later? Open License Details inside ${escapeHtml(config.brandName)} to send a device reset request directly to support.
       </p>
     </section>
   `;
@@ -280,8 +299,12 @@ function renderPricingSection(): string {
 
 function renderPage(): void {
   if (!root) return;
-  const { config, referral } = state;
+  const { config, android, referral, visitorPlatform } = state;
   const safeDownloadHref = sanitizeSafeHref(config.downloadUrl) || '#pricing';
+  const safeAndroidHref = sanitizeSafeHref(android.downloadUrl) || '#android';
+  const isAndroidVisitor = visitorPlatform === 'android';
+  const headerPrimaryHref = isAndroidVisitor ? safeAndroidHref : safeDownloadHref;
+  const headerPrimaryLabel = isAndroidVisitor ? 'Download for Android' : config.downloadLabel;
   const starterLabel = `${referral.starterClips} free starter ${referral.starterClips === 1 ? 'clip' : 'clips'}`;
   const referrerLabel = `+${referral.referrerRewardClips} bonus ${referral.referrerRewardClips === 1 ? 'clip' : 'clips'}`;
   const refereeLabel = `+${referral.refereeRewardClips} ${referral.refereeRewardClips === 1 ? 'clip' : 'clips'}`;
@@ -298,6 +321,7 @@ function renderPage(): void {
 
           <nav aria-label="Primary navigation" class="hidden md:flex items-center gap-7 text-sm font-medium text-[#A4ACC0]">
             <a href="#features" class="whitespace-nowrap hover:text-white">Features</a>
+            <a href="#android" class="whitespace-nowrap hover:text-white">Android</a>
             <a href="#workflow" class="whitespace-nowrap hover:text-white">Workflow</a>
             <a href="#pricing" class="whitespace-nowrap hover:text-white">Pricing</a>
             <a href="#faq" class="whitespace-nowrap hover:text-white">FAQ</a>
@@ -305,12 +329,13 @@ function renderPage(): void {
 
           <div class="flex shrink-0 items-center gap-2">
             <a
-              href="${escapeHtml(safeDownloadHref)}"
+              href="${escapeHtml(headerPrimaryHref)}"
+              ${isAndroidVisitor ? `download="${escapeHtml(android.filename)}"` : ''}
               class="inline-flex min-h-[40px] sm:min-h-0 shrink-0 items-center gap-1.5 sm:gap-2 whitespace-nowrap rounded-lg bg-[#6C52E8] px-3 sm:px-3.5 py-2 text-xs sm:text-sm font-semibold text-white hover:bg-[#7D65F0]"
             >
               ${renderDownloadIcon()}
               <span class="sm:hidden">Download</span>
-              <span class="hidden sm:inline">${escapeHtml(config.downloadLabel)}</span>
+              <span class="hidden sm:inline">${escapeHtml(headerPrimaryLabel)}</span>
             </a>
             <button
               id="mobile-menu-toggle"
@@ -336,17 +361,21 @@ function renderPage(): void {
               <span>Features</span>
               <span class="font-mono text-xs text-[#7E879E]">01</span>
             </a>
+            <a href="#android" data-mobile-nav-link class="flex min-h-[48px] items-center justify-between text-base font-medium text-[#E4E8F5] hover:text-white">
+              <span>Android Edition</span>
+              <span class="font-mono text-xs text-[#7E879E]">02</span>
+            </a>
             <a href="#workflow" data-mobile-nav-link class="flex min-h-[48px] items-center justify-between text-base font-medium text-[#E4E8F5] hover:text-white">
               <span>Workflow</span>
-              <span class="font-mono text-xs text-[#7E879E]">02</span>
+              <span class="font-mono text-xs text-[#7E879E]">03</span>
             </a>
             <a href="#pricing" data-mobile-nav-link class="flex min-h-[48px] items-center justify-between text-base font-medium text-[#E4E8F5] hover:text-white">
               <span>Pricing</span>
-              <span class="font-mono text-xs text-[#7E879E]">03</span>
+              <span class="font-mono text-xs text-[#7E879E]">04</span>
             </a>
             <a href="#faq" data-mobile-nav-link class="flex min-h-[48px] items-center justify-between text-base font-medium text-[#E4E8F5] hover:text-white">
               <span>FAQ</span>
-              <span class="font-mono text-xs text-[#7E879E]">04</span>
+              <span class="font-mono text-xs text-[#7E879E]">05</span>
             </a>
           </div>
         </nav>
@@ -357,7 +386,7 @@ function renderPage(): void {
         <section id="download" class="mx-auto max-w-6xl px-4 pt-8 pb-14 sm:px-8 sm:pt-14 sm:pb-20 md:pt-16 md:pb-24">
           <div class="mx-auto max-w-3xl text-center">
             <p class="font-mono text-xs tracking-wide text-[#9A89F4]">
-              ${escapeHtml(config.releaseVersion)} · Native Windows Desktop App
+              ${escapeHtml(config.releaseVersion)} · Native Windows &amp; Android Apps
             </p>
             <h1
               data-testid="hero-title"
@@ -374,16 +403,26 @@ function renderPage(): void {
 
             <div class="mt-6 flex flex-col items-stretch justify-center gap-3 sm:mt-7 sm:flex-row sm:flex-wrap sm:items-center sm:gap-3.5">
               <a
-                href="${escapeHtml(safeDownloadHref)}"
-                data-testid="hero-download-link"
-                class="inline-flex min-h-[48px] w-full sm:w-auto items-center justify-center gap-2.5 rounded-lg bg-[#6C52E8] px-6 py-3 text-sm font-semibold text-white hover:bg-[#7D65F0] shadow-[0_14px_34px_-12px_rgba(108,82,232,0.72)]"
+                href="${escapeHtml(isAndroidVisitor ? safeAndroidHref : safeDownloadHref)}"
+                ${isAndroidVisitor ? `download="${escapeHtml(android.filename)}"` : ''}
+                data-testid="${isAndroidVisitor ? 'hero-android-download-link' : 'hero-download-link'}"
+                class="inline-flex min-h-[48px] w-full sm:w-auto items-center justify-center gap-2.5 whitespace-nowrap rounded-lg bg-[#6C52E8] px-6 py-3 text-sm font-semibold text-white hover:bg-[#7D65F0] shadow-[0_14px_34px_-12px_rgba(108,82,232,0.72)]"
               >
-                ${renderDownloadIcon()}
-                <span>${escapeHtml(config.downloadLabel)}</span>
+                ${isAndroidVisitor ? renderAndroidGlyph(16) : renderWindowsGlyph(14)}
+                <span>${escapeHtml(isAndroidVisitor ? 'Download for Android (APK)' : config.downloadLabel)}</span>
+              </a>
+              <a
+                href="${escapeHtml(isAndroidVisitor ? safeDownloadHref : safeAndroidHref)}"
+                ${!isAndroidVisitor ? `download="${escapeHtml(android.filename)}"` : ''}
+                data-testid="${isAndroidVisitor ? 'hero-download-link' : 'hero-android-download-link'}"
+                class="inline-flex min-h-[48px] w-full sm:w-auto items-center justify-center gap-2.5 whitespace-nowrap rounded-lg border border-white/14 bg-white/[0.06] px-5 py-3 text-sm font-semibold text-[#F1F4FC] hover:border-white/24 hover:bg-white/10"
+              >
+                ${isAndroidVisitor ? renderWindowsGlyph(14) : renderAndroidGlyph(16)}
+                <span>${escapeHtml(isAndroidVisitor ? config.downloadLabel : 'Download for Android (APK)')}</span>
               </a>
               <a
                 href="#pricing"
-                class="inline-flex min-h-[48px] w-full sm:w-auto items-center justify-center rounded-lg border border-white/12 bg-white/4 px-5 py-3 text-sm font-semibold text-[#E8ECF7] hover:bg-white/8"
+                class="inline-flex min-h-[44px] sm:min-h-[48px] w-full sm:w-auto items-center justify-center whitespace-nowrap rounded-lg px-3.5 py-2.5 text-sm font-medium text-[#B3BCD3] hover:text-white"
               >
                 View pricing
               </a>
@@ -395,7 +434,7 @@ function renderPage(): void {
           </div>
 
           <div id="preview-stage-mount" class="mt-8 sm:mt-10 md:mt-12">
-            ${renderAppPreviewStage(state.preview, config.releaseVersion)}
+            ${renderAppPreviewStage(state.preview, config.releaseVersion, android.version)}
           </div>
         </section>
 
@@ -404,10 +443,10 @@ function renderPage(): void {
           <div class="max-w-2xl">
             <div class="font-mono text-xs tracking-wide text-[#9A89F4]">01. CAPABILITIES</div>
             <h2 class="mt-2.5 font-display text-2xl font-semibold tracking-tight text-white sm:mt-3 sm:text-4xl">
-              Built like a desktop utility, not a crowded browser converter.
+              Built like a native utility, not a crowded browser converter.
             </h2>
             <p class="mt-2.5 text-sm leading-relaxed text-[#9EA5B8] sm:mt-3 sm:text-base">
-              Everything runs natively on your Windows machine — no browser extensions, pop-up ads, or terminal commands.
+              Everything runs natively on Windows and Android — no browser extensions, pop-up ads, or terminal commands.
             </p>
           </div>
 
@@ -538,10 +577,17 @@ function renderPage(): void {
           </div>
         </section>
 
+        <!-- Android Edition Showcase & Direct Downloads -->
+        ${renderAndroidSection({
+          config,
+          android,
+          windowsDownloadHref: safeDownloadHref,
+        })}
+
         <!-- 3-Step Workflow Section -->
         <section id="workflow" class="scroll-mt-14 sm:scroll-mt-16 mx-auto max-w-6xl border-t border-white/8 px-4 py-14 sm:px-8 sm:py-24 md:py-28">
           <div class="max-w-2xl">
-            <div class="font-mono text-xs tracking-wide text-[#9A89F4]">02. WORKFLOW</div>
+            <div class="font-mono text-xs tracking-wide text-[#9A89F4]">03. WORKFLOW</div>
             <h2 class="mt-2.5 font-display text-2xl font-semibold tracking-tight text-white sm:mt-3 sm:text-4xl">
               From copied link to local file in three steps.
             </h2>
@@ -550,23 +596,23 @@ function renderPage(): void {
           <div class="mt-8 grid gap-6 sm:mt-12 md:grid-cols-3 md:gap-8">
             <div class="border-t border-white/12 pt-5 sm:pt-6">
               <div class="font-mono text-xs text-[#9A89F4]">01.</div>
-              <h3 class="mt-2.5 font-display text-lg font-semibold text-white sm:mt-3 sm:text-xl">Install on Windows</h3>
+              <h3 class="mt-2.5 font-display text-lg font-semibold text-white sm:mt-3 sm:text-xl">Install on Windows or Android</h3>
               <p class="mt-2 text-sm leading-relaxed text-[#9EA5B8] sm:mt-2.5">
-                Download the lightweight Windows 10/11 installer and activate your license key. No Python, Node, or manual FFmpeg setup required.
+                Download the signed Windows 10/11 installer or the Android 8.0+ APK and activate your license key. No Python, Node, or manual FFmpeg setup required.
               </p>
             </div>
             <div class="border-t border-white/12 pt-5 sm:pt-6">
               <div class="font-mono text-xs text-[#9A89F4]">02.</div>
-              <h3 class="mt-2.5 font-display text-lg font-semibold text-white sm:mt-3 sm:text-xl">Paste and pick format</h3>
+              <h3 class="mt-2.5 font-display text-lg font-semibold text-white sm:mt-3 sm:text-xl">Paste or share your link</h3>
               <p class="mt-2 text-sm leading-relaxed text-[#9EA5B8] sm:mt-2.5">
-                Drop any supported link or playlist, choose your resolution or MP3 audio mode, and optionally set a clean custom filename.
+                Drop any supported link or playlist — or tap Share on Android — choose your resolution or MP3 audio mode, trim ranges, and set a clean filename.
               </p>
             </div>
             <div class="border-t border-white/12 pt-5 sm:pt-6">
               <div class="font-mono text-xs text-[#9A89F4]">03.</div>
-              <h3 class="mt-2.5 font-display text-lg font-semibold text-white sm:mt-3 sm:text-xl">Save directly to disk</h3>
+              <h3 class="mt-2.5 font-display text-lg font-semibold text-white sm:mt-3 sm:text-xl">Save directly to your folders</h3>
               <p class="mt-2 text-sm leading-relaxed text-[#9EA5B8] sm:mt-2.5">
-                Track live speed and progress right inside the desktop window, then open the saved folder immediately when the file finishes.
+                Track live speed and progress inside the main app or Floating Quick-Paste overlay, then play, trim, or open the saved file immediately.
               </p>
             </div>
           </div>
@@ -580,13 +626,23 @@ function renderPage(): void {
         <!-- FAQ Section -->
         <section id="faq" class="scroll-mt-14 sm:scroll-mt-16 mx-auto max-w-4xl border-t border-white/8 px-4 py-14 sm:px-8 sm:py-24 md:py-28">
           <div class="max-w-2xl">
-            <div class="font-mono text-xs tracking-wide text-[#9A89F4]">04. QUESTIONS</div>
+            <div class="font-mono text-xs tracking-wide text-[#9A89F4]">05. QUESTIONS</div>
             <h2 class="mt-2.5 font-display text-2xl font-semibold tracking-tight text-white sm:mt-3 sm:text-4xl">
               Frequently asked questions
             </h2>
           </div>
 
           <div class="mt-7 divide-y divide-white/8 border-y border-white/8 sm:mt-10">
+            <details class="group py-4 sm:py-5" data-testid="android-faq">
+              <summary class="flex min-h-[44px] cursor-pointer items-center justify-between gap-4 text-left text-[15px] sm:text-base font-medium text-white">
+                <span>How do I install Clip Downloader on Android, and does my license work on both?</span>
+                <span class="faq-chevron shrink-0 font-mono text-lg text-[#9EA5B8] transition-transform" aria-hidden="true">+</span>
+              </summary>
+              <p class="mt-2.5 pr-2 sm:mt-3 sm:pr-8 text-sm leading-relaxed text-[#9EA5B8]">
+                Tap Download for Android (APK) to save ${escapeHtml(android.filename)} on any Android 8.0+ device, open it, and allow &ldquo;Install unknown apps&rdquo; for your browser once. Your license key works on both Windows and Android up to your plan&rsquo;s device limit, and your five folder slots and preferences stay synced.
+              </p>
+            </details>
+
             <details class="group py-4 sm:py-5">
               <summary class="flex min-h-[44px] cursor-pointer items-center justify-between gap-4 text-left text-[15px] sm:text-base font-medium text-white">
                 <span>How does automatic currency pricing work?</span>
@@ -599,11 +655,11 @@ function renderPage(): void {
 
             <details class="group py-4 sm:py-5">
               <summary class="flex min-h-[44px] cursor-pointer items-center justify-between gap-4 text-left text-[15px] sm:text-base font-medium text-white">
-                <span>What happens if I switch to a new Windows PC?</span>
+                <span>What happens if I switch to a new Windows PC or Android phone?</span>
                 <span class="faq-chevron shrink-0 font-mono text-lg text-[#9EA5B8] transition-transform" aria-hidden="true">+</span>
               </summary>
               <p class="mt-2.5 pr-2 sm:mt-3 sm:pr-8 text-sm leading-relaxed text-[#9EA5B8]">
-                Open the License button inside ${escapeHtml(config.brandName)}, write a short reason in the device reset box, and submit it. Once reviewed and approved, you will receive an in-app notification and your license slots will reset for your new computer.
+                Open the License button inside ${escapeHtml(config.brandName)} on Windows or Android, write a short reason in the device reset box, and submit it. Once reviewed and approved, you will receive an in-app notification and your license slots will reset for your new device.
               </p>
             </details>
 
@@ -613,7 +669,7 @@ function renderPage(): void {
                 <span class="faq-chevron shrink-0 font-mono text-lg text-[#9EA5B8] transition-transform" aria-hidden="true">+</span>
               </summary>
               <p class="mt-2.5 pr-2 sm:mt-3 sm:pr-8 text-sm leading-relaxed text-[#9EA5B8]">
-                No. Everything needed to download MP4 videos, playlists, and MP3 audio is handled automatically by the desktop installer for Windows 10 and Windows 11 (64-bit).
+                No. Everything needed to download MP4 videos, playlists, and MP3 audio is bundled inside the Windows 10/11 (64-bit) installer and the Android 8.0+ APK automatically.
               </p>
             </details>
 
@@ -625,7 +681,7 @@ function renderPage(): void {
                       <span class="faq-chevron shrink-0 font-mono text-lg text-[#9EA5B8] transition-transform" aria-hidden="true">+</span>
                     </summary>
                     <p class="mt-2.5 pr-2 sm:mt-3 sm:pr-8 text-sm leading-relaxed text-[#9EA5B8]">
-                      Yes. Install ${escapeHtml(config.brandName)} on Windows and choose &ldquo;Use free referral clips&rdquo; on the activation screen to start with ${escapeHtml(starterLabel)}. Share your personal referral code to earn ${escapeHtml(referrerLabel)} whenever friends join (and they receive ${escapeHtml(refereeLabel)}), or activate a full license key anytime for unlimited downloads.
+                      Yes. Install ${escapeHtml(config.brandName)} on Windows or Android and choose &ldquo;Use free referral clips&rdquo; on the activation screen to start with ${escapeHtml(starterLabel)}. Share your personal referral code to earn ${escapeHtml(referrerLabel)} whenever friends join (and they receive ${escapeHtml(refereeLabel)}), or activate a full license key anytime for unlimited downloads.
                     </p>
                   </details>`
                 : ''
@@ -637,7 +693,7 @@ function renderPage(): void {
                 <span class="faq-chevron shrink-0 font-mono text-lg text-[#9EA5B8] transition-transform" aria-hidden="true">+</span>
               </summary>
               <p class="mt-2.5 pr-2 sm:mt-3 sm:pr-8 text-sm leading-relaxed text-[#9EA5B8]">
-                You can check for updates directly inside the app. Every release is cryptographically verified before installation so you always get authentic builds.
+                You can check for updates directly inside both the Windows and Android apps. Every release is cryptographically verified with Ed25519 signatures and SHA-256 digests before installation.
               </p>
             </details>
           </div>
@@ -645,22 +701,33 @@ function renderPage(): void {
 
         <!-- Final Quiet CTA Band -->
         <section class="mx-auto max-w-6xl border-t border-white/8 px-4 py-14 sm:px-8 sm:py-20">
-          <div class="hairline-panel flex flex-col items-start justify-between gap-5 rounded-2xl p-6 sm:flex-row sm:items-center sm:gap-6 sm:p-10">
+          <div class="hairline-panel flex flex-col items-start justify-between gap-5 rounded-2xl p-6 lg:flex-row lg:items-center lg:gap-6 sm:p-10">
             <div>
               <h2 class="font-display text-2xl font-semibold tracking-tight text-white sm:text-3xl">
-                Ready for cleaner Windows downloads?
+                Ready for cleaner downloads on Windows &amp; Android?
               </h2>
               <p class="mt-2 text-sm text-[#9EA5B8]">
-                Install ${escapeHtml(config.brandName)} ${escapeHtml(config.releaseVersion)} in under a minute.
+                Install ${escapeHtml(config.brandName)} ${escapeHtml(config.releaseVersion)} on desktop or mobile in under a minute.
               </p>
             </div>
-            <a
-              href="${escapeHtml(safeDownloadHref)}"
-              class="inline-flex min-h-[48px] w-full sm:w-auto shrink-0 items-center justify-center gap-2.5 rounded-lg bg-[#6C52E8] px-5 py-3 text-sm font-semibold text-white hover:bg-[#7D65F0]"
-            >
-              ${renderDownloadIcon()}
-              <span>${escapeHtml(config.downloadLabel)}</span>
-            </a>
+            <div class="flex w-full flex-col gap-2.5 sm:w-auto sm:flex-row sm:items-center">
+              <a
+                href="${escapeHtml(safeDownloadHref)}"
+                class="inline-flex min-h-[48px] w-full sm:w-auto shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-[#6C52E8] px-5 py-3 text-sm font-semibold text-white hover:bg-[#7D65F0]"
+              >
+                ${renderWindowsGlyph(14)}
+                <span>${escapeHtml(config.downloadLabel)}</span>
+              </a>
+              <a
+                href="${escapeHtml(safeAndroidHref)}"
+                download="${escapeHtml(android.filename)}"
+                data-testid="footer-cta-android-link"
+                class="inline-flex min-h-[48px] w-full sm:w-auto shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-white/14 bg-white/[0.06] px-5 py-3 text-sm font-semibold text-[#F1F4FC] hover:bg-white/10"
+              >
+                ${renderAndroidGlyph(16)}
+                <span>Download Android APK</span>
+              </a>
+            </div>
           </div>
         </section>
       </main>
@@ -676,10 +743,12 @@ function renderPage(): void {
           </div>
           <div class="flex flex-wrap items-center gap-x-5 gap-y-1">
             <a href="#features" class="inline-flex min-h-[44px] sm:min-h-0 items-center hover:text-white">Features</a>
+            <a href="#android" class="inline-flex min-h-[44px] sm:min-h-0 items-center hover:text-white">Android</a>
             <a href="#workflow" class="inline-flex min-h-[44px] sm:min-h-0 items-center hover:text-white">Workflow</a>
             <a href="#pricing" class="inline-flex min-h-[44px] sm:min-h-0 items-center hover:text-white">Pricing</a>
             <a href="#faq" class="inline-flex min-h-[44px] sm:min-h-0 items-center hover:text-white">FAQ</a>
             <a href="${escapeHtml(safeDownloadHref)}" class="inline-flex min-h-[44px] sm:min-h-0 items-center hover:text-white">Windows Installer</a>
+            <a href="${escapeHtml(safeAndroidHref)}" download="${escapeHtml(android.filename)}" class="inline-flex min-h-[44px] sm:min-h-0 items-center hover:text-white">Android APK</a>
             <a
               href="${escapeHtml(
                 resolveResellerPortalHref({
@@ -708,7 +777,11 @@ function renderPage(): void {
 function rerenderPreviewOnly(): void {
   const mount = document.getElementById('preview-stage-mount');
   if (!mount) return;
-  mount.innerHTML = renderAppPreviewStage(state.preview, state.config.releaseVersion);
+  mount.innerHTML = renderAppPreviewStage(
+    state.preview,
+    state.config.releaseVersion,
+    state.android.version
+  );
   bindPreviewEvents();
 }
 
@@ -726,6 +799,7 @@ function openOrderModal(plan: PricingPlan): void {
   dialog.innerHTML = renderOrderModalContent({
     plan,
     config: state.config,
+    android: state.android,
     activeCurrency: state.selectedCurrency,
     rates: state.visitor.rates,
   });
@@ -740,6 +814,23 @@ function openOrderModal(plan: PricingPlan): void {
 }
 
 function bindPreviewEvents(): void {
+  document.querySelectorAll<HTMLButtonElement>('[data-preview-platform-btn]').forEach((button) => {
+    button.addEventListener('click', () => {
+      const nextPlatform = button.dataset.previewPlatformBtn as 'windows' | 'android' | undefined;
+      if (!nextPlatform || (nextPlatform !== 'windows' && nextPlatform !== 'android')) return;
+      if (state.preview.platform === nextPlatform) return;
+      stopPreviewTimer();
+      state.preview = {
+        ...state.preview,
+        platform: nextPlatform,
+        running: false,
+        progress: 0,
+        completed: false,
+      };
+      rerenderPreviewOnly();
+    });
+  });
+
   document.querySelectorAll<HTMLButtonElement>('[data-preview-floating]').forEach((button) => {
     button.addEventListener('click', () => {
       state.preview = {
@@ -875,6 +966,7 @@ async function bootstrap(): Promise<void> {
 
   const synced = await loadSyncedSiteData();
   state.config = synced.config;
+  state.android = synced.android;
   state.referral = synced.referral;
   state.visitor = synced.visitor;
   if (!state.userOverrodeCurrency) {
