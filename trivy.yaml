@@ -44,8 +44,5 @@ pkg:
 misconfiguration:
   include-non-failures: false
 
-secret:
-  config: ""
-
 db:
   no-progress: true

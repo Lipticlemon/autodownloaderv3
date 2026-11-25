@@ -510,7 +510,7 @@ r=await request('/api/admin/resellers-list');
 assert.equal(r.parsed.resellers.find(x=>x.id===rslA.id).licenseKey,rotatedKeyA,'Admin resellers list must reflect rotated RS- key');
 
 // Regenerate customer key (admin + reseller) preserves exact remaining time, invalidates old key, charges 0 reseller points, and enforces isolation
-const cust1Before=records.get(rslCust1.id);
+const [cust1Before]=store.sql.exec('SELECT * FROM licenses WHERE id=?',rslCust1.id);
 assert.ok(cust1Before,'Reseller A customer license must exist');
 // Activate rslCust1 on a device so expires_at is populated, then regenerate via reseller A
 r=await request('/api/validate',{key:rslCust1.key,deviceId:one},{ip:'198.51.100.75'});

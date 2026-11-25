@@ -94,7 +94,9 @@ pub fn decrypt_vault_bytes(
                 aad: header,
             },
         )
-        .map_err(|_| "Encrypted media core failed authentication check. Reinstall Clip Downloader.".into())?;
+        .map_err(|_| {
+            "Encrypted media core failed authentication check. Reinstall Clip Downloader.".to_string()
+        })?;
 
     if (flags & VAULT_FLAG_ZLIB) != 0 {
         let mut inflated = Vec::new();

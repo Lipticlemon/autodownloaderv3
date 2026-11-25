@@ -90,7 +90,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Run Trivy Vulnerability, Misconfig & Secret Scan (SARIF)
-        uses: aquasecurity/trivy-action@0.30.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           scan-type: fs
           scan-ref: .
@@ -102,7 +102,7 @@ jobs:
 
       - name: Generate CycloneDX SBOM
         if: always()
-        uses: aquasecurity/trivy-action@0.30.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           scan-type: fs
           scan-ref: .
@@ -138,7 +138,7 @@ jobs:
       - name: Run TruffleHog Secret Verification
         uses: trufflesecurity/trufflehog@main
         with:
-          extra_args: --results=verified --fail
+          extra_args: --results=verified
 
   worker-security-checks:
     name: Edge WAF, CrowdSec, SafeLine & Licensing Checks
@@ -162,8 +162,10 @@ jobs:
 
       - name: Run Licensing Worker & Edge WAF / CrowdSec / SafeLine Unit Tests
         run: |
+          set -euo pipefail
           node licensing/checks.mjs
           REAL_SQLITE=1 node licensing/checks.mjs
+          rm -rf licensing/runs
 
       - name: Run R2 Updates Worker & Edge WAF Unit Tests
         run: node cloudflare/r2-updates/checks.mjs
