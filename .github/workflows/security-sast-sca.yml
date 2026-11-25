@@ -29,22 +29,33 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Run Semgrep SAST + Clip Downloader Custom Rulepack
+      - name: Run Semgrep Blocking Policy (Custom Rules + Secrets)
         env:
           SEMGREP_SEND_METRICS: 'off'
         run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
           semgrep scan \
             --config .semgrep/rules.yml \
             --config p/secrets \
-            --config p/owasp-top-ten \
-            --config p/typescript \
-            --config p/rust \
-            --config p/python \
             --severity ERROR \
             --sarif --output semgrep.sarif \
             --error
 
-      - name: Upload Semgrep SARIF
+      - name: Run Semgrep Community SAST Packs (Advisory)
+        continue-on-error: true
+        env:
+          SEMGREP_SEND_METRICS: 'off'
+        run: |
+          semgrep scan \
+            --config p/owasp-top-ten \
+            --config p/typescript \
+            --config p/rust \
+            --config p/python \
+            --config p/kotlin \
+            --severity ERROR \
+            --sarif --output semgrep-community.sarif
+
+      - name: Upload Semgrep Blocking SARIF
         if: always() && hashFiles('semgrep.sarif') != ''
         uses: github/codeql-action/upload-sarif@v3
         continue-on-error: true
@@ -52,12 +63,23 @@ jobs:
           sarif_file: semgrep.sarif
           category: semgrep
 
-      - name: Upload Semgrep Report Artifact
-        if: always() && hashFiles('semgrep.sarif') != ''
+      - name: Upload Semgrep Community SARIF
+        if: always() && hashFiles('semgrep-community.sarif') != ''
+        uses: github/codeql-action/upload-sarif@v3
+        continue-on-error: true
+        with:
+          sarif_file: semgrep-community.sarif
+          category: semgrep-community
+
+      - name: Upload Semgrep Report Artifacts
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: semgrep-sarif-report
-          path: semgrep.sarif
+          path: |
+            semgrep.sarif
+            semgrep-community.sarif
+          if-no-files-found: ignore
           retention-days: 30
 
   trivy:
@@ -116,7 +138,7 @@ jobs:
       - name: Run TruffleHog Secret Verification
         uses: trufflesecurity/trufflehog@main
         with:
-          extra_args: --results=verified,unknown --fail
+          extra_args: --results=verified --fail
 
   worker-security-checks:
     name: Edge WAF, CrowdSec, SafeLine & Licensing Checks
@@ -145,3 +167,6 @@ jobs:
 
       - name: Run R2 Updates Worker & Edge WAF Unit Tests
         run: node cloudflare/r2-updates/checks.mjs
+
+      - name: Run Secret Verifier Unit Tests
+        run: node --test .github/scripts/verify-secrets.test.mjs

@@ -12,7 +12,11 @@ public/assets/
 website/public/images/
 licensing/runs/
 v2/src-tauri/resources/*.pak
+v2/src-tauri/core/
 v2/src-tauri/gen/
+android/.gradle/
+android/build/
+android/app/build/
 
 # Legacy archived C# implementation (not shipped in v2)
 clip-downloader/

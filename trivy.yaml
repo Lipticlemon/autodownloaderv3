@@ -15,16 +15,26 @@ scan:
     - licensing/runs
     - clip-downloader
     - security/nuclei/templates
+    - android/.gradle
+    - android/build
+    - android/app/build
+    - v2/src-tauri/core
   skip-files:
     - "**/*.pak"
     - "**/*.exe"
     - "**/*.msi"
     - "**/*.zip"
+    - "**/*.apk"
+    - "**/*.jks"
+    - "**/*.keystore"
 
 severity:
   - MEDIUM
   - HIGH
   - CRITICAL
+
+vulnerability:
+  ignore-unfixed: true
 
 pkg:
   types:

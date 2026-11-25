@@ -14,6 +14,13 @@ on:
         default: true
         type: boolean
 
+permissions:
+  contents: read
+
+concurrency:
+  group: reseller-deploy-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   reseller:
     runs-on: ubuntu-latest
@@ -26,22 +33,29 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Install dependencies and build reseller portal
+      - name: Install dependencies, test, lint, and build reseller portal
         env:
           VITE_MAIN_SITE_URL: ${{ vars.MAIN_SITE_URL }}
           VITE_LICENSE_API_BASE: ${{ vars.LICENSE_API_URL }}
         run: |
+          set -euo pipefail
           npm install
-          npx --yes tsx --test reseller/tests/resellerLogic.test.ts
+          npx --yes tsx --test reseller/tests/*.test.ts
+          npm run lint --workspace=clip-downloader-reseller
           npm run build --workspace=clip-downloader-reseller
+          if [ ! -f reseller/dist/_headers ]; then
+            echo "Missing reseller/dist/_headers security headers file after build." >&2
+            exit 1
+          fi
 
       - name: Deploy reseller portal to Cloudflare
         if: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.deploy) }}
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: '9896a4c0c345223437f41149b497c25e'
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || '9896a4c0c345223437f41149b497c25e' }}
         run: |
-          if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
+          set -euo pipefail
+          if [ -z "${CLOUDFLARE_API_TOKEN:-}" ]; then
             echo "Missing GitHub Actions secret: CLOUDFLARE_API_TOKEN" >&2
             exit 1
           fi

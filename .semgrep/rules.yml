@@ -1,6 +1,6 @@
 rules:
   - id: clip-no-upstream-engine-brand-leak
-    languages: [typescript, javascript, rust, python]
+    languages: [typescript, javascript, rust, python, kotlin]
     severity: ERROR
     message: >
       Do not expose upstream downloader identifiers or raw engine filenames in
@@ -11,6 +11,7 @@ rules:
         - /website/src/**
         - /reseller/src/**
         - /licensing/ui-src/**
+        - /android/app/src/main/java/com/lipticlemon/clipdownloader/ui/**
       exclude:
         - "**/*test*"
         - "**/*.spec.*"

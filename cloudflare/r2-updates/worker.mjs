@@ -114,6 +114,9 @@ function resolveKey(rawPathname) {
   if (pathname === '/v2/latest.json') {
     return { key: 'v2/latest.json', contentType: 'application/json; charset=utf-8', immutable: false };
   }
+  if (pathname === '/android/latest.json') {
+    return { key: 'android/latest.json', contentType: 'application/json; charset=utf-8', immutable: false };
+  }
   if (pathname === '/engine/latest.json') {
     return { key: 'engine/latest.json', contentType: 'application/json; charset=utf-8', immutable: false };
   }
@@ -121,6 +124,14 @@ function resolveKey(rawPathname) {
     const file = pathname.slice('/v2/packages/'.length);
     if (!SAFE_SEGMENT.test(file)) return { error: 400 };
     return { key: `v2/packages/${file}`, contentType: 'application/octet-stream', immutable: true };
+  }
+  if (pathname.startsWith('/android/packages/')) {
+    const file = pathname.slice('/android/packages/'.length);
+    if (!SAFE_SEGMENT.test(file)) return { error: 400 };
+    const contentType = file.toLowerCase().endsWith('.apk')
+      ? 'application/vnd.android.package-archive'
+      : 'application/octet-stream';
+    return { key: `android/packages/${file}`, contentType, immutable: true };
   }
   if (pathname.startsWith('/engine/')) {
     const file = pathname.slice('/engine/'.length);

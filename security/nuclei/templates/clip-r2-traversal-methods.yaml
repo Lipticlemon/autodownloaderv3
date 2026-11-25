@@ -40,3 +40,18 @@ http:
       - type: dsl
         dsl:
           - "status_code != 405 && status_code != 403"
+
+  - raw:
+      - |
+        GET /v2/latest.json?next=http://169.254.169.254/latest/meta-data/ HTTP/1.1
+        Host: {{Hostname}}
+        User-Agent: Mozilla/5.0 ClipWafAudit/1.0
+      - |
+        GET /v2/latest.json HTTP/1.1
+        Host: {{Hostname}}
+        User-Agent: sqlmap/1.8.4#stable
+
+    matchers:
+      - type: dsl
+        dsl:
+          - "status_code != 403"

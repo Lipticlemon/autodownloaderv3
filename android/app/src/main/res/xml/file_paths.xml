@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <cache-path name="updates_cache" path="updates/" />
+    <files-path name="app_files" path="." />
+    <external-files-path name="external_app_files" path="." />
+    <external-path name="external_movies" path="Movies/ClipDownloader/" />
+    <external-path name="external_music" path="Music/ClipDownloader/" />
+    <external-path name="external_downloads" path="Download/ClipDownloader/" />
+</paths>

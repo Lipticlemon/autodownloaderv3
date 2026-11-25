@@ -42,6 +42,8 @@ targets:
         - /health
         - /v2/latest.json
         - /v2/packages/*
+        - /android/latest.json
+        - /android/packages/*
         - /engine/*
     notes: >
       Verify GET/HEAD-only enforcement, path traversal rejection, manifest
@@ -63,7 +65,8 @@ targets:
       - cloudflare/r2-updates/
       - v2/src/
       - v2/src-tauri/src/
-      - v2/media-core/
+      - v2/engine-core/
+      - android/app/src/main/
       - website/src/
       - reseller/src/
 

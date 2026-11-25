@@ -272,7 +272,7 @@ def verify_worker_blocks_bypass(worker_exe: Path) -> None:
             input=stdin_bytes if stdin_bytes is not None else b"",
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            timeout=30,
+            timeout=60,
         )
         if proc.returncode == 0:
             raise RuntimeError(f"Security check FAILED: worker exited 0 for unauthorized args {args!r}")

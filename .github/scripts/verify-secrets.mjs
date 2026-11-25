@@ -224,7 +224,8 @@ async function main() {
   const results = [];
 
   // 1. CLOUDFLARE_API_TOKEN
-  const cfResult = await verifyCloudflareToken(process.env.CLOUDFLARE_API_TOKEN);
+  const cfAccountId = (process.env.CLOUDFLARE_ACCOUNT_ID || '').trim() || CLOUDFLARE_ACCOUNT_ID;
+  const cfResult = await verifyCloudflareToken(process.env.CLOUDFLARE_API_TOKEN, cfAccountId);
   results.push({ name: 'CLOUDFLARE_API_TOKEN', ...cfResult });
 
   // 2. TAURI_SIGNING_PRIVATE_KEY (+ optional password)

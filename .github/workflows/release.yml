@@ -23,6 +23,13 @@ on:
         default: true
         type: boolean
 
+permissions:
+  contents: read
+
+concurrency:
+  group: v1-release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build-and-release:
     runs-on: windows-latest
@@ -33,14 +40,28 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-      - name: Install yt-dlp for checks
+
+      - name: Install engine binary for v1 legacy checks
         run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
           [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
           $toolsDir = Join-Path $env:RUNNER_TEMP 'tools'
           New-Item -ItemType Directory -Force -Path $toolsDir | Out-Null
-          Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe' -OutFile (Join-Path $toolsDir 'yt-dlp.exe')
+          $dest = Join-Path $toolsDir 'yt-dlp.exe'
+          $ok = $false
+          for ($i = 1; $i -le 3; $i++) {
+            try {
+              Invoke-WebRequest -UseBasicParsing -MaximumRedirection 5 -TimeoutSec 120 -Uri 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe' -OutFile $dest
+              if ((Test-Path $dest) -and ((Get-Item $dest).Length -gt 1MB)) { $ok = $true; break }
+            } catch {
+              Write-Warning "Download attempt $i failed: $_"
+              Start-Sleep -Seconds 5
+            }
+          }
+          if (-not $ok) { throw 'Failed to download test binary for v1 legacy checks.' }
           Add-Content -Path $env:GITHUB_PATH -Value $toolsDir
-          
+
       - name: Build and run application checks
         run: .\clip-downloader\checks\run-checks.ps1
 
@@ -49,6 +70,7 @@ jobs:
 
       - name: Obfuscate release binaries
         run: |
+          $ErrorActionPreference = 'Stop'
           $obfTools = Join-Path $env:RUNNER_TEMP 'obfuscar'
           dotnet tool install --tool-path $obfTools Obfuscar.GlobalTool
           if ($LASTEXITCODE -ne 0) { throw 'Failed to install Obfuscar.GlobalTool.' }
@@ -62,7 +84,7 @@ jobs:
           } finally {
             Pop-Location
           }
-          
+
       - name: Upload built binaries
         uses: actions/upload-artifact@v4
         with:
@@ -76,6 +98,7 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           RELEASE_NOTES: ${{ inputs.notes }}
         run: |
+          $ErrorActionPreference = 'Stop'
           if ([string]::IsNullOrWhiteSpace($env:UPDATE_SIGNING_KEY_XML)) {
             throw 'Missing GitHub Actions secret: UPDATE_SIGNING_KEY_XML (only used by this v1 Legacy C# workflow). For the v2 desktop app run "Build and Release Clip Downloader v2"; for the promotional site run "Build and Deploy Clip Downloader Website".'
           }

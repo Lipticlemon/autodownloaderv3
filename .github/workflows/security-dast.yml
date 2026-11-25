@@ -30,43 +30,92 @@ jobs:
   nuclei-dast:
     name: Nuclei Live Edge & API Security Scan
     runs-on: ubuntu-latest
+    if: ${{ github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Build target list
+      - name: Prepare target-scoped Nuclei manifests
         run: |
-          cat <<'EOF' > nuclei-targets.txt
+          set -euo pipefail
+          cat <<'EOF' > nuclei-targets-all.txt
           https://autodownloader-license.digital-world-9896a4.workers.dev
           https://autodownloader-r2.digital-world-9896a4.workers.dev
           https://clip-downloader.digital-world-9896a4.workers.dev
           https://clip-downloader-reseller.digital-world-9896a4.workers.dev
           EOF
 
-      - name: Run Nuclei Custom Clip Downloader Templates
+          cat <<'EOF' > nuclei-targets-licensing.txt
+          https://autodownloader-license.digital-world-9896a4.workers.dev
+          EOF
+
+          cat <<'EOF' > nuclei-targets-r2.txt
+          https://autodownloader-r2.digital-world-9896a4.workers.dev
+          EOF
+
+          mkdir -p nuclei-templates-licensing
+          cp security/nuclei/templates/clip-auth-boundary.yaml nuclei-templates-licensing/
+          cp security/nuclei/templates/clip-cors-policy.yaml nuclei-templates-licensing/
+          cp security/nuclei/templates/clip-edge-waf-enforcement.yaml nuclei-templates-licensing/
+
+      - name: Nuclei Scan - Security Headers (All 4 Origins)
         uses: projectdiscovery/nuclei-action@main
         with:
-          target-list: nuclei-targets.txt
-          templates: security/nuclei/templates
-          sarif-export: nuclei-custom.sarif
-          markdown-export: nuclei-custom-md
+          target-list: nuclei-targets-all.txt
+          templates: security/nuclei/templates/clip-security-headers.yaml
+          sarif-export: nuclei-headers.sarif
+          markdown-export: nuclei-headers-md
+          flags: -severity medium,high,critical -timeout 10 -retries 1
+
+      - name: Nuclei Scan - Licensing API Auth, CORS & L7 WAF
+        uses: projectdiscovery/nuclei-action@main
+        with:
+          target-list: nuclei-targets-licensing.txt
+          templates: nuclei-templates-licensing
+          sarif-export: nuclei-licensing.sarif
+          markdown-export: nuclei-licensing-md
+          flags: -severity medium,high,critical -timeout 10 -retries 1
+
+      - name: Nuclei Scan - R2 Proxy Traversal, Methods & L7 WAF
+        uses: projectdiscovery/nuclei-action@main
+        with:
+          target-list: nuclei-targets-r2.txt
+          templates: security/nuclei/templates/clip-r2-traversal-methods.yaml
+          sarif-export: nuclei-r2.sarif
+          markdown-export: nuclei-r2-md
           flags: -severity medium,high,critical -timeout 10 -retries 1
 
       - name: Run Nuclei Official Misconfiguration & Exposure Templates
         uses: projectdiscovery/nuclei-action@main
         continue-on-error: true
         with:
-          target-list: nuclei-targets.txt
+          target-list: nuclei-targets-all.txt
           sarif-export: nuclei-official.sarif
           flags: -tags misconfig,exposure,takeover,ssl -severity high,critical -timeout 10 -retries 1
 
-      - name: Upload Nuclei SARIF
-        if: always() && hashFiles('nuclei-custom.sarif') != ''
+      - name: Upload Nuclei Headers SARIF
+        if: always() && hashFiles('nuclei-headers.sarif') != ''
         uses: github/codeql-action/upload-sarif@v3
         continue-on-error: true
         with:
-          sarif_file: nuclei-custom.sarif
-          category: nuclei-custom
+          sarif_file: nuclei-headers.sarif
+          category: nuclei-headers
+
+      - name: Upload Nuclei Licensing SARIF
+        if: always() && hashFiles('nuclei-licensing.sarif') != ''
+        uses: github/codeql-action/upload-sarif@v3
+        continue-on-error: true
+        with:
+          sarif_file: nuclei-licensing.sarif
+          category: nuclei-licensing
+
+      - name: Upload Nuclei R2 SARIF
+        if: always() && hashFiles('nuclei-r2.sarif') != ''
+        uses: github/codeql-action/upload-sarif@v3
+        continue-on-error: true
+        with:
+          sarif_file: nuclei-r2.sarif
+          category: nuclei-r2
 
       - name: Upload Nuclei Reports
         if: always()
@@ -74,16 +123,20 @@ jobs:
         with:
           name: nuclei-dast-reports
           path: |
-            nuclei-custom.sarif
+            nuclei-headers.sarif
+            nuclei-licensing.sarif
+            nuclei-r2.sarif
             nuclei-official.sarif
-            nuclei-custom-md
+            nuclei-headers-md
+            nuclei-licensing-md
+            nuclei-r2-md
           if-no-files-found: ignore
           retention-days: 30
 
   strix-pentest:
     name: Strix Autonomous AI Pentest
     runs-on: ubuntu-latest
-    if: ${{ github.event_name != 'workflow_dispatch' || github.event.inputs.run_strix != 'false' }}
+    if: ${{ (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success') && (github.event_name != 'workflow_dispatch' || inputs.run_strix != 'false') }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -96,7 +149,7 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           STRIX_LLM_API_KEY: ${{ secrets.STRIX_LLM_API_KEY }}
         run: |
-          if [[ -n "$STRIX_LLM_API_KEY" || -n "$OPENAI_API_KEY" || -n "$ANTHROPIC_API_KEY" || -n "$GEMINI_API_KEY" ]]; then
+          if [[ -n "${STRIX_LLM_API_KEY:-}" || -n "${OPENAI_API_KEY:-}" || -n "${ANTHROPIC_API_KEY:-}" || -n "${GEMINI_API_KEY:-}" ]]; then
             echo "enabled=true" >> "$GITHUB_OUTPUT"
           else
             echo "enabled=false" >> "$GITHUB_OUTPUT"

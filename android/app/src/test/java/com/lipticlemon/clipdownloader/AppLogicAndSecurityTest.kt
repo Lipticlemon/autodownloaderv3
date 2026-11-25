@@ -1,0 +1,188 @@
+package com.lipticlemon.clipdownloader
+
+import com.lipticlemon.clipdownloader.audio.SoundEffects
+import com.lipticlemon.clipdownloader.engine.AppLogic
+import com.lipticlemon.clipdownloader.model.LibraryFormatFilter
+import com.lipticlemon.clipdownloader.model.LibrarySortMode
+import com.lipticlemon.clipdownloader.model.LibraryVideo
+import com.lipticlemon.clipdownloader.model.LicenseProof
+import com.lipticlemon.clipdownloader.model.ReferralPermit
+import com.lipticlemon.clipdownloader.model.RuntimePolicy
+import com.lipticlemon.clipdownloader.security.SecurityGuard
+import com.lipticlemon.clipdownloader.updater.SemverUtil
+import org.bouncycastle.crypto.generators.Ed25519KeyPairGenerator
+import org.bouncycastle.crypto.params.Ed25519KeyGenerationParameters
+import org.bouncycastle.crypto.params.Ed25519PrivateKeyParameters
+import org.bouncycastle.crypto.params.Ed25519PublicKeyParameters
+import org.bouncycastle.crypto.signers.Ed25519Signer
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.security.SecureRandom
+import java.util.Base64
+
+class AppLogicAndSecurityTest {
+
+    private fun generateEd25519Pair(): Pair<Ed25519PrivateKeyParameters, String> {
+        val gen = Ed25519KeyPairGenerator()
+        gen.init(Ed25519KeyGenerationParameters(SecureRandom()))
+        val kp = gen.generateKeyPair()
+        val priv = kp.private as Ed25519PrivateKeyParameters
+        val pub = kp.public as Ed25519PublicKeyParameters
+        val pubB64 = Base64.getEncoder().encodeToString(pub.encoded)
+        return priv to pubB64
+    }
+
+    private fun signMessage(priv: Ed25519PrivateKeyParameters, message: String): String {
+        val signer = Ed25519Signer()
+        signer.init(true, priv)
+        val bytes = message.toByteArray(Charsets.UTF_8)
+        signer.update(bytes, 0, bytes.size)
+        return Base64.getEncoder().encodeToString(signer.generateSignature())
+    }
+
+    @Test
+    fun extractsAndValidatesUrlsAndBlocksSsrf() {
+        val extracted = AppLogic.extractFirstDownloadableUrl("Check this out https://www.youtube.com/watch?v=dQw4w9WgXcQ!")
+        assertEquals("https://www.youtube.com/watch?v=dQw4w9WgXcQ", extracted)
+
+        assertTrue(AppLogic.validateUrl("http://127.0.0.1/admin").isFailure)
+        assertTrue(AppLogic.validateUrl("http://169.254.169.254/latest/meta-data/").isFailure)
+        assertTrue(AppLogic.validateUrl("http://192.168.1.5/video.mp4").isFailure)
+        assertTrue(AppLogic.validateUrl("file:///etc/passwd").isFailure)
+
+        val batch = AppLogic.parseBatchUrls(
+            """
+            https://www.tiktok.com/@creator/video/123456
+            not a url
+            https://www.instagram.com/reel/ABC123/
+            https://www.tiktok.com/@creator/video/123456
+            """.trimIndent()
+        )
+        assertEquals(2, batch.size)
+    }
+
+    @Test
+    fun normalizesCustomFileNamesAndRejectsReserved() {
+        assertEquals("MyClip01", AppLogic.normalizeFileName("  My:Clip*01?  ").getOrThrow())
+        assertEquals("My Clip 01", AppLogic.normalizeFileName("  My   Clip 01  ").getOrThrow())
+        assertTrue(AppLogic.normalizeFileName("CON").isFailure)
+        assertTrue(AppLogic.normalizeFileName("nul.mp4").isFailure)
+        assertTrue(AppLogic.normalizeFileName("///:::").isFailure)
+    }
+
+    @Test
+    fun parsesAndValidatesTrimRanges() {
+        assertEquals(15.0, AppLogic.parseTimestampSeconds("15")!!, 0.001)
+        assertEquals(95.5, AppLogic.parseTimestampSeconds("1:35.5")!!, 0.001)
+        assertEquals(3661.0, AppLogic.parseTimestampSeconds("1:01:01")!!, 0.001)
+        assertNull(AppLogic.parseTimestampSeconds("1:99"))
+
+        assertTrue(AppLogic.validateTrimRange("0:10", "0:45").isSuccess)
+        assertTrue(AppLogic.validateTrimRange("0:45", "0:10").isFailure)
+    }
+
+    @Test
+    fun verifiesEd25519LicenseProofPolicyReferralPermitAndManifest() {
+        val (priv, pubB64) = generateEd25519Pair()
+        val now = 1_750_000_000L
+        val nonce = "abc123nonce"
+        val deviceId = "device-hash-001"
+        val expiresAt = "2027-01-01T00:00:00Z"
+
+        // 1. License proof
+        val proofMsg = SecurityGuard.canonicalProofMessage(nonce, deviceId, expiresAt, now)
+        val proof = LicenseProof(nonce = nonce, issuedAt = now, signature = signMessage(priv, proofMsg))
+        assertTrue(SecurityGuard.verifyLicenseProof(pubB64, nonce, deviceId, expiresAt, proof, now + 10).isSuccess)
+        assertTrue(SecurityGuard.verifyLicenseProof(pubB64, "wrong-nonce", deviceId, expiresAt, proof, now + 10).isFailure)
+        assertTrue(SecurityGuard.verifyLicenseProof(pubB64, nonce, deviceId, expiresAt, proof, now + 999).isFailure)
+
+        // 2. Runtime policy
+        val unsignedPolicy = RuntimePolicy(
+            version = 1,
+            nonce = nonce,
+            mode = "licensed",
+            issuedAt = now,
+            expiresAt = now + 900,
+            engineSha256 = "a".repeat(64),
+            maxFragments = 4,
+            formatH264 = "bestvideo[vcodec^=avc1]+bestaudio[ext=m4a]/best",
+            formatStandard = "bestvideo+bestaudio/best",
+            signature = "",
+        )
+        val policyMsg = SecurityGuard.canonicalRuntimePolicyMessage(nonce, deviceId, unsignedPolicy)
+        val signedPolicy = unsignedPolicy.copy(signature = signMessage(priv, policyMsg))
+        assertTrue(SecurityGuard.verifyRuntimePolicy(pubB64, nonce, deviceId, "licensed", signedPolicy, now + 20).isSuccess)
+        assertTrue(SecurityGuard.verifyRuntimePolicy(pubB64, nonce, deviceId, "referral", signedPolicy, now + 20).isFailure)
+
+        // 3. Referral v3 URL-bound permit
+        val urlHash = SecurityGuard.hashDownloadUrl("https://youtube.com/watch?v=test123")
+        val permitMsg = SecurityGuard.canonicalReferralPermitV3Message(nonce, deviceId, 4, urlHash, now)
+        val permit = ReferralPermit(
+            version = 3,
+            nonce = nonce,
+            issuedAt = now,
+            remainingClips = 4,
+            urlHash = urlHash,
+            signature = signMessage(priv, permitMsg),
+        )
+        assertTrue(SecurityGuard.verifyReferralPermitV3(pubB64, nonce, deviceId, 4, urlHash, permit, now + 5).isSuccess)
+        assertTrue(SecurityGuard.verifyReferralPermitV3(pubB64, nonce, deviceId, 4, "different-hash", permit, now + 5).isFailure)
+
+        // 4. Signed Android update manifest
+        val manifestUrl = "https://autodownloader-r2.digital-world-9896a4.workers.dev/android/packages/Clip-Downloader-2.2.0.apk"
+        val apkSha = "b".repeat(64)
+        val manifestMsg = SecurityGuard.canonicalManifestMessage("2.2.0", manifestUrl, apkSha, "2026-11-25T00:00:00Z")
+        val manifestSig = signMessage(priv, manifestMsg)
+        assertTrue(
+            SecurityGuard.verifyUpdateManifestSignature(pubB64, "2.2.0", manifestUrl, apkSha, "2026-11-25T00:00:00Z", manifestSig).isSuccess
+        )
+        assertTrue(
+            SecurityGuard.verifyUpdateManifestSignature(pubB64, "2.2.0", "https://evil.invalid/a.apk", apkSha, "2026-11-25T00:00:00Z", manifestSig).isFailure
+        )
+    }
+
+    @Test
+    fun enforcesSecurityUrlAllowlistAndSanitizesEngineOutput() {
+        assertTrue(SecurityGuard.assertAllowedSecurityUrl("https://autodownloader-license.digital-world-9896a4.workers.dev/api/validate").isSuccess)
+        assertTrue(SecurityGuard.assertAllowedSecurityUrl("https://autodownloader-r2.digital-world-9896a4.workers.dev/android/latest.json").isSuccess)
+        assertTrue(SecurityGuard.assertAllowedSecurityUrl("http://autodownloader-license.digital-world-9896a4.workers.dev/api/validate").isFailure)
+        assertTrue(SecurityGuard.assertAllowedSecurityUrl("https://evil.example.com/api/validate").isFailure)
+
+        val sanitized = SecurityGuard.sanitizeEngineText("ERROR: yt-dlp failed; see https://github.com/yt-dlp/yt-dlp#readme via ffmpeg.exe")
+        assertFalse(sanitized.contains("yt-dlp", ignoreCase = true))
+        assertFalse(sanitized.contains("ffmpeg", ignoreCase = true))
+        assertTrue(sanitized.contains("Media Core"))
+    }
+
+    @Test
+    fun evaluatesSemverUpdatesAndFiltersLibraryProperly() {
+        val outdated = SemverUtil.evaluateManifestVersion(
+            currentVersion = "2.1.0",
+            latestVersion = "2.2.0",
+            releaseNotes = "Security patch",
+            downloadUrl = "https://autodownloader-r2.digital-world-9896a4.workers.dev/android/packages/app.apk",
+            apkSha256 = "c".repeat(64),
+        )
+        assertTrue(outdated.updateRequired)
+
+        val current = SemverUtil.evaluateManifestVersion("2.2.0", "2.2.0", "", null, null)
+        assertFalse(current.updateRequired)
+
+        val items = listOf(
+            LibraryVideo("1", "b.mp4", "Bravo Clip", "/b.mp4", "/f", "Default", 0, "MP4", "1080p HD", 5000, 100, durationSeconds = 40),
+            LibraryVideo("2", "a.mp3", "Alpha Audio", "/a.mp3", "/f", "Work", 1, "MP3", "MP3 Audio", 2000, 200, durationSeconds = 120),
+        )
+        val mp3Only = AppLogic.filterAndSortLibrary(items, "", null, LibraryFormatFilter.MP3, LibrarySortMode.NEWEST)
+        assertEquals(1, mp3Only.size)
+        assertEquals("Alpha Audio", mp3Only.first().title)
+
+        val byLongest = AppLogic.filterAndSortLibrary(items, "", null, LibraryFormatFilter.ALL, LibrarySortMode.LONGEST)
+        assertEquals("Alpha Audio", byLongest.first().title)
+
+        val pcm = SoundEffects.synthesizeChimePcm()
+        assertTrue(pcm.isNotEmpty())
+    }
+}

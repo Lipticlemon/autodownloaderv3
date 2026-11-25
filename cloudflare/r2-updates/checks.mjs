@@ -32,6 +32,8 @@ const env = {
   RELEASES: makeMockR2({
     'v2/latest.json': { body: JSON.stringify({ version: '2.0.0' }), etag: '"v2-manifest"' },
     'v2/packages/ClipDownloader-2.0.0-x64.nsis.zip': { body: new Uint8Array([1, 2, 3, 4]), etag: '"v2-pkg"' },
+    'android/latest.json': { body: JSON.stringify({ version: '2.1.0' }), etag: '"android-manifest"' },
+    'android/packages/Clip-Downloader-2.1.0-android.apk': { body: new Uint8Array([5, 6, 7, 8, 9]), etag: '"android-apk"' },
     'engine/latest.json': { body: JSON.stringify({ version: '2026.11.20', sha256: 'a'.repeat(64) }), etag: '"eng-manifest"' },
     'engine/clip-engine-2026.11.20.exe': { body: new Uint8Array([9, 8, 7]), etag: '"eng-bin"' },
   }),
@@ -59,6 +61,11 @@ assert.equal(res.status, 200);
 assert.equal(res.headers.get('cache-control'), 'no-store');
 assert.equal((await res.json()).version, '2.0.0');
 
+res = await call('/android/latest.json');
+assert.equal(res.status, 200);
+assert.equal(res.headers.get('cache-control'), 'no-store');
+assert.equal((await res.json()).version, '2.1.0');
+
 res = await call('/engine/latest.json');
 assert.equal(res.status, 200);
 assert.equal(res.headers.get('cache-control'), 'no-store');
@@ -70,6 +77,12 @@ assert.equal(res.status, 200);
 assert.equal(res.headers.get('cache-control'), 'public, max-age=31536000, immutable');
 assert.equal(res.headers.get('etag'), '"v2-pkg"');
 assert.equal((await res.arrayBuffer()).byteLength, 4);
+
+res = await call('/android/packages/Clip-Downloader-2.1.0-android.apk');
+assert.equal(res.status, 200);
+assert.equal(res.headers.get('content-type'), 'application/vnd.android.package-archive');
+assert.equal(res.headers.get('cache-control'), 'public, max-age=31536000, immutable');
+assert.equal((await res.arrayBuffer()).byteLength, 5);
 
 res = await call('/engine/clip-engine-2026.11.20.exe', 'HEAD');
 assert.equal(res.status, 200);
@@ -83,7 +96,7 @@ res = await call('/unknown');
 assert.equal(res.status, 404);
 
 // 6. Path traversal and encoded slash rejection
-for (const bad of ['/v2/packages/..%2Fsecret.txt', '/v2/packages/sub%2Ffile.zip', '/engine/..%5Csecret.exe', '/v2/packages/.hidden']) {
+for (const bad of ['/v2/packages/..%2Fsecret.txt', '/v2/packages/sub%2Ffile.zip', '/android/packages/..%2Fevil.apk', '/engine/..%5Csecret.exe', '/v2/packages/.hidden']) {
   res = await call(bad);
   assert.ok(res.status === 400 || res.status === 404, `Expected 400/404 for ${bad}, got ${res.status}`);
 }

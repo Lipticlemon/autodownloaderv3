@@ -97,7 +97,8 @@ class Sql {
 const secret='test-only-super-long-random-administrator-value';
 const dbPath=join(dirname(fileURLToPath(import.meta.url)),'runs',crypto.randomUUID(),'checks.sqlite');
 const py='import json,sqlite3,sys\np=json.loads(sys.argv[1]); c=sqlite3.connect(p["db"]); c.row_factory=sqlite3.Row; r=c.execute(p["q"],p["a"]); out=[dict(x) for x in r.fetchall()] if r.description else []; c.commit(); c.close(); print(json.dumps(out))';
-class RealSql { constructor(){mkdirSync(dirname(dbPath),{recursive:true});} exec(q,...a){const p=spawnSync('python',['-c',py,JSON.stringify({db:dbPath,q,a})],{encoding:'utf8'});if(p.status!==0)throw Error(p.stderr);return JSON.parse(p.stdout);} }
+const pyBin=process.env.PYTHON||(spawnSync('python3',['--version'],{encoding:'utf8'}).status===0?'python3':'python');
+class RealSql { constructor(){mkdirSync(dirname(dbPath),{recursive:true});} exec(q,...a){const p=spawnSync(pyBin,['-c',py,JSON.stringify({db:dbPath,q,a})],{encoding:'utf8'});if(p.error)throw p.error;if(p.status!==0)throw Error(p.stderr||`SQLite helper exited with code ${p.status}`);return JSON.parse(p.stdout);} }
 const env={ADMIN_TOKEN:secret,DISABLE_LIVE_FX:true};const store=new LicenseStore({storage:{sql:process.env.REAL_SQLITE==='1'?new RealSql():new Sql()}},env);
 env.LICENSES={idFromName:()=>1,get:()=>({fetch:(url,opts)=>store.fetch(new Request(url,opts))})};
 const origin='https://license.example';let cookie='';

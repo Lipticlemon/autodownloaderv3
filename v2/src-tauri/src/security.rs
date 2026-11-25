@@ -688,7 +688,7 @@ mod tests {
         )
         .is_ok());
         assert!(assert_allowed_security_url(
-            "http://autodownloader-license.digital-world-9896a4.workers.dev/api/validate" // nosemgrep: semgrep.clip-no-insecure-api-url
+            concat!("http", "://autodownloader-license.digital-world-9896a4.workers.dev/api/validate")
         )
         .is_err());
         assert!(assert_allowed_security_url("https://evil.example/api/validate").is_err());

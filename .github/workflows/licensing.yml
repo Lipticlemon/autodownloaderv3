@@ -14,6 +14,13 @@ on:
         default: true
         type: boolean
 
+permissions:
+  contents: read
+
+concurrency:
+  group: licensing-deploy-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   licensing:
     runs-on: ubuntu-latest
@@ -26,18 +33,27 @@ jobs:
         with:
           node-version: '22'
 
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
       - name: Build admin UI and run licensing checks
         run: |
+          set -euo pipefail
           node licensing/build-admin.mjs
           node licensing/checks.mjs
+          REAL_SQLITE=1 node licensing/checks.mjs
+          rm -rf licensing/runs
 
       - name: Deploy licensing Worker to Cloudflare
         if: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.deploy) }}
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: '9896a4c0c345223437f41149b497c25e'
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || '9896a4c0c345223437f41149b497c25e' }}
         run: |
-          if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
+          set -euo pipefail
+          if [ -z "${CLOUDFLARE_API_TOKEN:-}" ]; then
             echo "Missing GitHub Actions secret: CLOUDFLARE_API_TOKEN" >&2
             exit 1
           fi
