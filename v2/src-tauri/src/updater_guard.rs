@@ -490,7 +490,7 @@ pub fn cleanup_old_update_files() -> UpdateCleanupReport {
     let mut download_folders: Vec<PathBuf> = current_settings
         .folder_slots
         .iter()
-        .map(|s| s.path.trim())
+        .map(|s| s.trim())
         .filter(|p| !p.is_empty())
         .map(PathBuf::from)
         .collect();

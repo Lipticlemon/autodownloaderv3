@@ -376,8 +376,21 @@ jobs:
           if ($pkgName -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$') {
             throw "Sanitized package name '$pkgName' is invalid for autodownloader-r2."
           }
-          npx --yes wrangler r2 object put "autodownloader/v2/packages/$pkgName" --file $payload.FullName --content-type 'application/octet-stream' --remote
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          function Upload-R2Object([string]$ObjKey, [string]$LocalFile, [string]$ContentType) {
+            npx --yes wrangler r2 object put "autodownloader/$ObjKey" --file $LocalFile --content-type $ContentType --remote
+            if ($LASTEXITCODE -eq 0) { return }
+            Write-Warning "Wrangler R2 put failed for $ObjKey; retrying via direct Cloudflare R2 REST API..."
+            $url = "https://api.cloudflare.com/client/v4/accounts/$($env:CLOUDFLARE_ACCOUNT_ID)/r2/buckets/autodownloader/objects/$ObjKey"
+            & curl.exe --fail-with-body --silent --show-error --retry 3 --retry-delay 2 `
+              -X PUT `
+              -H "Authorization: Bearer $($env:CLOUDFLARE_API_TOKEN)" `
+              -H "Content-Type: $ContentType" `
+              --data-binary "@$LocalFile" `
+              $url | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "Direct Cloudflare R2 REST upload failed for $ObjKey (exit $LASTEXITCODE)" }
+          }
+
+          Upload-R2Object "v2/packages/$pkgName" $payload.FullName 'application/octet-stream'
           $conf = Get-Content 'v2/src-tauri/tauri.conf.json' -Raw | ConvertFrom-Json
           $manifestObj = [ordered]@{
             version = $conf.version
@@ -408,7 +421,8 @@ jobs:
           } else {
             Write-Host 'LICENSE_SIGNING_PRIVATE_KEY not set — publishing unsigned manifest metadata (updater .sig still active).'
           }
-          npx --yes wrangler r2 object put 'autodownloader/v2/latest.json' --file 'latest-v2.json' --content-type 'application/json; charset=utf-8' --remote
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Upload-R2Object 'v2/latest.json' 'latest-v2.json' 'application/json; charset=utf-8'
           node cloudflare/r2-updates/prune-old-releases.mjs --bucket autodownloader --prefix v2/packages/ --keep "v2/packages/$pkgName"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($LASTEXITCODE -ne 0) {
+            Write-Warning 'Old v2 package pruning skipped after publish (new bundle and manifest are live).'
+          }

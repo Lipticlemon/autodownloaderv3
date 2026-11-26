@@ -171,19 +171,33 @@ jobs:
             echo "LICENSE_SIGNING_PRIVATE_KEY not set — publishing unsigned manifest metadata (HTTPS allowlist + SHA-256 APK digest still enforced)."
           fi
 
-          npx --yes wrangler r2 object put "autodownloader/android/packages/${APK_FILENAME}" \
-            --file "android-dist/${APK_FILENAME}" \
-            --content-type "application/vnd.android.package-archive" \
-            --remote
+          upload_r2_object() {
+            local obj_key="$1"
+            local local_file="$2"
+            local content_type="$3"
+            if npx --yes wrangler r2 object put "autodownloader/${obj_key}" \
+              --file "${local_file}" \
+              --content-type "${content_type}" \
+              --remote; then
+              return 0
+            fi
+            echo "Wrangler R2 put failed for ${obj_key}; retrying via direct Cloudflare R2 REST API..."
+            curl --fail-with-body --silent --show-error --retry 3 --retry-delay 2 \
+              -X PUT \
+              -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
+              -H "Content-Type: ${content_type}" \
+              --data-binary "@${local_file}" \
+              "https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/r2/buckets/autodownloader/objects/${obj_key}" >/dev/null
+          }
 
-          npx --yes wrangler r2 object put "autodownloader/android/latest.json" \
-            --file "android-dist/latest.json" \
-            --content-type "application/json; charset=utf-8" \
-            --remote
+          upload_r2_object "android/packages/${APK_FILENAME}" "android-dist/${APK_FILENAME}" "application/vnd.android.package-archive"
+          upload_r2_object "android/latest.json" "android-dist/latest.json" "application/json; charset=utf-8"
 
-          node cloudflare/r2-updates/prune-old-releases.mjs \
+          if ! node cloudflare/r2-updates/prune-old-releases.mjs \
             --bucket autodownloader \
             --prefix android/packages/ \
-            --keep "android/packages/${APK_FILENAME}"
+            --keep "android/packages/${APK_FILENAME}"; then
+            echo "::warning::Old Android APK pruning skipped after publish (new APK and manifest are live)."
+          fi
 
-          echo "Published Clip Downloader Android v${APK_VERSION} to Cloudflare R2 and pruned old APK packages."
+          echo "Published Clip Downloader Android v${APK_VERSION} to Cloudflare R2."

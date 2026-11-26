@@ -173,6 +173,8 @@ assert.throws(
   const mockFetch = async (url, init = {}) => {
     if ((init.method || 'GET') === 'GET') {
       listCalls += 1;
+      assert.ok(String(url).includes('per_page=1000'), `Expected per_page=1000 in R2 list URL, got ${url}`);
+      assert.ok(!String(url).includes('limit='), `Unexpected legacy limit= param in R2 list URL: ${url}`);
       if (listCalls === 1) {
         return new Response(
           JSON.stringify({

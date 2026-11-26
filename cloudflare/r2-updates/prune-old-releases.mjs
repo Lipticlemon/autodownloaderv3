@@ -94,7 +94,7 @@ export async function pruneOldR2Objects({
 
   while (pageCount < 50) {
     pageCount += 1;
-    const params = new URLSearchParams({ prefix, limit: '1000' });
+    const params = new URLSearchParams({ prefix, per_page: '1000' });
     if (cursor) params.set('cursor', cursor);
     const listUrl = `${baseUrl}?${params.toString()}`;
     const res = await fetchImpl(listUrl, { method: 'GET', headers });
