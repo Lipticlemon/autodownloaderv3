@@ -207,7 +207,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $venvPy -m pip install --quiet --disable-pip-version-check 'yt-dlp[default]' pyinstaller cryptography
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & $venvPy -m py_compile 'v2/engine-core/build_vault.py' 'v2/engine-core/core_runner.py'
+          & $venvPy -m py_compile 'v2/engine-core/build_vault.py' 'v2/engine-core/core_runner.py' 'v2/engine-core/test_core_runner.py'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $venvPy -m unittest discover -s 'v2/engine-core' -p 'test_*.py' -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           $conf = Get-Content 'v2/src-tauri/tauri.conf.json' -Raw | ConvertFrom-Json
@@ -266,11 +268,11 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           WINDOWS_CERT_BASE64: ${{ secrets.WINDOWS_CERT_BASE64 }}
           WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
-          SHOULD_DEPLOY: ${{ github.event_name == 'workflow_dispatch' && inputs.deploy }}
+          SHOULD_DEPLOY: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.deploy) }}
         run: |
           $ErrorActionPreference = 'Stop'
           if ([string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY) -and $env:SHOULD_DEPLOY -eq 'true') {
-            throw 'Missing GitHub Actions secret: TAURI_SIGNING_PRIVATE_KEY is required when deploy=true.'
+            throw 'Missing GitHub Actions secret: TAURI_SIGNING_PRIVATE_KEY is required when publishing a release.'
           }
 
           foreach ($pak in @('media-core.pak', 'av-suite.pak')) {
@@ -351,13 +353,13 @@ jobs:
           path: v2/src-tauri/target/release/bundle/nsis/
 
       - name: Publish signed v2 bundle to Cloudflare R2 (autodownloader)
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.deploy }}
+        if: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.deploy) }}
         shell: pwsh
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || '9896a4c0c345223437f41149b497c25e' }}
           LICENSE_SIGNING_PRIVATE_KEY: ${{ secrets.LICENSE_SIGNING_PRIVATE_KEY }}
-          RELEASE_NOTES: ${{ inputs.notes }}
+          RELEASE_NOTES: ${{ inputs.notes || 'Clip Downloader v2 native release with long-format YouTube anti-bot resilience.' }}
           ENGINE_SHA256: ${{ inputs.engine_sha256 }}
         run: |
           $ErrorActionPreference = 'Stop'

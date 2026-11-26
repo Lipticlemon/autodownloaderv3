@@ -1073,10 +1073,12 @@ class MediaCoreEngine(context: Context) {
             addOption("--restrict-filenames")
             addOption("--geo-bypass")
             addOption("--newline")
-            addOption("--socket-timeout", if (profile.forceIpv4) "40" else "25")
-            addOption("--retries", "5")
-            addOption("--fragment-retries", "5")
-            addOption("--extractor-retries", "3")
+            addOption("--socket-timeout", if (profile.forceIpv4) "40" else "30")
+            addOption("--retries", "10")
+            addOption("--fragment-retries", "10")
+            addOption("--extractor-retries", "5")
+            addOption("--file-access-retries", "5")
+            addOption("--http-chunk-size", "10M")
             addOption("--retry-sleep", "1")
             addOption("-N", maxFragments.toString())
 
@@ -1087,12 +1089,12 @@ class MediaCoreEngine(context: Context) {
                 addOption("--no-playlist")
             }
 
-            // Platform-tuned extractor arguments for maximum mobile reliability
+            // Platform-tuned extractor arguments for maximum mobile & long-format reliability
             if (AppLogic.isYouTubeUrl(profile.targetUrl)) {
                 val clients = if (profile.useYouTubeFallbackClients) {
-                    "youtube:player_client=android_vr,ios,mweb,web"
+                    "youtube:player_client=tv_embedded,mweb,web_safari,ios,android_vr"
                 } else {
-                    "youtube:player_client=android,web"
+                    "youtube:player_client=android_vr,android,ios,web"
                 }
                 addOption("--extractor-args", clients)
             }

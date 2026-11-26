@@ -78,7 +78,7 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || '9896a4c0c345223437f41149b497c25e' }}
           LICENSE_SIGNING_PRIVATE_KEY: ${{ secrets.LICENSE_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          REQUIRE_RELEASE_SIGNING: ${{ github.event_name == 'workflow_dispatch' && inputs.deploy == true }}
+          REQUIRE_RELEASE_SIGNING: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.deploy == true) }}
         run: |
           set -euo pipefail
           node .github/scripts/android-keystore-vault.mjs
@@ -132,7 +132,7 @@ jobs:
           retention-days: 14
 
       - name: Publish signed Android APK and manifest to Cloudflare R2
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.deploy == true }}
+        if: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.deploy == true) }}
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || '9896a4c0c345223437f41149b497c25e' }}
@@ -140,7 +140,7 @@ jobs:
           APK_VERSION: ${{ steps.apk.outputs.version }}
           APK_FILENAME: ${{ steps.apk.outputs.filename }}
           APK_SHA256: ${{ steps.apk.outputs.sha256 }}
-          RELEASE_NOTES: ${{ inputs.notes }}
+          RELEASE_NOTES: ${{ inputs.notes || 'Clip Downloader Android release with production download engine, persistent license sync, and Media3 player.' }}
         run: |
           set -euo pipefail
           if [ -z "${CLOUDFLARE_API_TOKEN:-}" ] || [ -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then

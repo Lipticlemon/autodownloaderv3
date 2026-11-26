@@ -282,6 +282,13 @@ pub fn extract_clean_error_detail(last_stderr: Option<&str>) -> String {
     if trimmed.is_empty() {
         return "Download failed. Open Engine details for more information.".into();
     }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.contains("confirm you're not a bot")
+        || lower.contains("confirm you\u{2019}re not a bot")
+        || lower.contains("--cookies-from-browser")
+    {
+        return "Download failed: YouTube temporarily requested bot verification for this video. Wait a moment and retry, or stay signed into YouTube in Firefox/Edge and try again.".into();
+    }
     let truncated: String = trimmed.chars().take(220).collect();
     if trimmed.chars().count() > 220 {
         format!("Download failed: {truncated}…")
@@ -982,6 +989,13 @@ mod tests {
         assert!(!msg.to_ascii_lowercase().contains("yt-dlp"));
         assert!(msg.contains("media core"));
         assert!(msg.starts_with("Download failed: "));
+
+        let bot_msg = extract_clean_error_detail(Some(
+            "ERROR: [youtube] gicEOsFtMxw: Sign in to confirm you're not a bot. Use --cookies-from-browser or --cookies for the authentication.",
+        ));
+        assert!(!bot_msg.contains("--cookies-from-browser"));
+        assert!(!bot_msg.contains("--cookies"));
+        assert!(bot_msg.contains("YouTube"));
     }
 
     #[test]

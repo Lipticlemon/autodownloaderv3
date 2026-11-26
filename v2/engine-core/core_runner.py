@@ -297,6 +297,10 @@ def _emit_line(stream: Any, line: str) -> None:
 
 
 class _CoreLogger:
+    def __init__(self, suppress_errors: bool = False) -> None:
+        self.suppress_errors = suppress_errors
+        self.captured_errors: list[str] = []
+
     def debug(self, msg: str) -> None:
         if not msg:
             return
@@ -313,15 +317,407 @@ class _CoreLogger:
 
     def warning(self, msg: str) -> None:
         clean = scrub_output(msg).strip()
-        if clean:
-            _emit_line(sys.stderr, f"WARNING: {clean}")
+        if not clean:
+            return
+        low = clean.lower()
+        if (
+            "older than 90 days" in low
+            or "--update" in low
+            or "--no-update" in low
+            or "cookies-from-browser" in low
+        ):
+            return
+        _emit_line(sys.stderr, f"WARNING: {clean}")
 
     def error(self, msg: str) -> None:
         clean = scrub_output(msg).strip()
-        if clean:
-            if not clean.startswith("ERROR:"):
-                clean = f"ERROR: {clean}"
-            _emit_line(sys.stderr, clean)
+        if not clean:
+            return
+        self.captured_errors.append(clean)
+        if self.suppress_errors:
+            return
+        if not clean.startswith("ERROR:"):
+            clean = f"ERROR: {clean}"
+        _emit_line(sys.stderr, clean)
+
+
+_TRACKING_PARAMS = frozenset(
+    {
+        "_r",
+        "_t",
+        "is_from_webapp",
+        "sender_device",
+        "sender_web_id",
+        "web_id",
+        "share_app_id",
+        "share_item_id",
+        "share_link_id",
+        "u_code",
+        "checksum",
+        "sec_uid",
+        "sec_user_id",
+        "social_sharing",
+        "tt_from",
+        "ug_btm",
+        "igsh",
+        "igshid",
+        "img_index",
+        "fbclid",
+        "gclid",
+        "si",
+        "pp",
+        "feature",
+        "utm_source",
+        "utm_medium",
+        "utm_campaign",
+        "utm_term",
+        "utm_content",
+        "ref_src",
+        "ref_url",
+    }
+)
+
+_HOST_REWRITES = {
+    "vxtwitter.com": "x.com",
+    "fxtwitter.com": "x.com",
+    "fixupx.com": "x.com",
+    "mobile.twitter.com": "x.com",
+    "twitter.com": "x.com",
+    "ddinstagram.com": "www.instagram.com",
+    "kkinstagram.com": "www.instagram.com",
+    "m.instagram.com": "www.instagram.com",
+    "m.tiktok.com": "www.tiktok.com",
+}
+
+_RE_TIKTOK_PHOTO = re.compile(
+    r"^https?://(?:www\.|m\.)?tiktok\.com/(?:@([^/]+)/)?photo/(\d+)",
+    re.IGNORECASE,
+)
+_RE_TIKTOK_MOBILE_VIDEO = re.compile(
+    r"^https?://m\.tiktok\.com/v/(\d+)(?:\.html)?",
+    re.IGNORECASE,
+)
+_RE_CLI_FLAGS_NOISE = re.compile(
+    r"(?:use\s+--cookies-from-browser\b.*|use\s+--cookies\b.*|--cookies-from-browser\s+\S*|--cookies\s+\S*|--no-update\b|--update\b)",
+    re.IGNORECASE,
+)
+_RE_URL_STRIP = re.compile(r"https?://\S+", re.IGNORECASE)
+
+_WINDOWS_COOKIE_BROWSERS: tuple[str, ...] = ("firefox", "edge", "chrome", "brave", "opera")
+
+
+def is_youtube_url(url: str) -> bool:
+    from urllib.parse import urlsplit
+
+    try:
+        host = (urlsplit(url.strip()).hostname or "").lower()
+    except Exception:
+        return False
+    return host == "youtu.be" or host == "youtube.com" or host.endswith(".youtube.com")
+
+
+def extract_tiktok_photo_to_video_url(url: str) -> str | None:
+    match = _RE_TIKTOK_PHOTO.search(url.strip())
+    if not match:
+        return None
+    user = match.group(1) or "_"
+    vid = match.group(2)
+    return f"https://www.tiktok.com/@{user}/video/{vid}"
+
+
+def normalize_download_url(raw_url: str) -> str:
+    from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
+    trimmed = raw_url.strip()
+    if not trimmed:
+        return trimmed
+
+    mob = _RE_TIKTOK_MOBILE_VIDEO.search(trimmed)
+    if mob:
+        return f"https://www.tiktok.com/@_/video/{mob.group(1)}"
+
+    try:
+        parts = urlsplit(trimmed)
+    except Exception:
+        return trimmed
+
+    scheme = (parts.scheme or "https").lower()
+    raw_host = (parts.hostname or "").lower()
+    if not raw_host:
+        return trimmed
+
+    host = _HOST_REWRITES.get(raw_host, raw_host)
+    port = parts.port
+    netloc = host
+    if port is not None and not ((scheme == "http" and port == 80) or (scheme == "https" and port == 443)):
+        netloc = f"{host}:{port}"
+
+    yt = host == "youtu.be" or host == "youtube.com" or host.endswith(".youtube.com")
+    filtered_pairs: list[tuple[str, str]] = []
+    if parts.query:
+        for k, v in parse_qsl(parts.query, keep_blank_values=True):
+            kl = k.lower()
+            if kl in _TRACKING_PARAMS:
+                continue
+            if not yt and kl in ("s", "t"):
+                continue
+            filtered_pairs.append((k, v))
+
+    query = urlencode(filtered_pairs, doseq=True)
+    return urlunsplit((scheme, netloc, parts.path, query, ""))
+
+
+def classify_error(raw_msg: str) -> str:
+    low = (raw_msg or "").lower()
+    if "no space left on device" in low or "enospc" in low:
+        return "storage_full"
+    if "drm" in low or "widevine" in low or "protected stream" in low:
+        return "drm_protected"
+    if (
+        "sign in to confirm you're not a bot" in low
+        or "sign in to confirm you\u2019re not a bot" in low
+        or "confirm you're not a bot" in low
+        or "confirm you\u2019re not a bot" in low
+        or "http error 429" in low
+        or "too many requests" in low
+    ):
+        return "bot_check"
+    if (
+        "private video" in low
+        or "video unavailable" in low
+        or "has been removed" in low
+        or "account is private" in low
+        or "members-only" in low
+        or "join this channel" in low
+        or "this video is age-restricted" in low
+    ):
+        return "private_or_deleted"
+    if "download_ranges" in low or "download-sections" in low or ("section" in low and "not supported" in low):
+        return "trim_unsupported"
+    if (
+        "requested format is not available" in low
+        or "no video formats found" in low
+        or "requested format" in low
+        or "remux" in low
+        or "merger" in low
+    ):
+        return "format_unavailable"
+    if (
+        "timed out" in low
+        or "timeout" in low
+        or "connection reset" in low
+        or "connection aborted" in low
+        or "remote end closed connection" in low
+        or "unexpected eof" in low
+        or "temporary failure in name resolution" in low
+        or "getaddrinfo failed" in low
+        or "incomplete read" in low
+    ):
+        return "network_timeout"
+    if (
+        "http error 403" in low
+        or "unable to extract" in low
+        or "signature extraction" in low
+        or "unsupported url" in low
+        or "nsig" in low
+    ):
+        return "extractor_or_blocked"
+    return "unknown"
+
+
+def format_user_facing_error(raw_msg: str, url: str = "") -> str:
+    sanitized = scrub_output(raw_msg or "")
+    lines = [ln.strip() for ln in sanitized.splitlines() if ln.strip()]
+    meaningful = [
+        ln
+        for ln in lines
+        if not ln.lower().startswith("warning:")
+        and "older than 90 days" not in ln.lower()
+        and "--no-update" not in ln.lower()
+    ]
+    primary = ""
+    for ln in reversed(meaningful):
+        if ln.lower().startswith("error:"):
+            primary = ln[6:].strip()
+            break
+    if not primary:
+        primary = meaningful[-1] if meaningful else sanitized.strip()
+    if primary.lower().startswith("error:"):
+        primary = primary[6:].strip()
+
+    kind = classify_error(primary or sanitized)
+    low = primary.lower()
+
+    if kind == "storage_full":
+        return "Not enough disk space in the selected folder. Free up space and try again."
+    if kind == "drm_protected":
+        return "This media is DRM-protected and cannot be downloaded."
+    if kind == "bot_check":
+        if is_youtube_url(url) or "[youtube]" in low:
+            return (
+                "YouTube temporarily requested bot verification for this video. "
+                "Wait a moment and retry, or stay signed into YouTube in Firefox/Edge and try again."
+            )
+        return "Platform temporarily rate-limited requests. Wait a moment and try again."
+    if kind == "private_or_deleted":
+        return "This video is private, age-restricted, deleted, or members-only."
+    if kind == "network_timeout":
+        return "Network connection dropped while downloading. Check your connection and try again."
+    if kind == "format_unavailable":
+        return "Requested quality is unavailable for this video. Try Best available or MP3 audio."
+    if _RE_TIKTOK_PHOTO.search(url or "") and ("unsupported url" in low or "no video" in low):
+        return "This TikTok link is a photo slideshow without a video stream. Try a direct video link."
+    if "unsupported url" in low:
+        return "This link is not a supported video post. Paste a direct video URL."
+    if "http error 403" in low:
+        return "The platform blocked this stream temporarily. Check for updates or try again shortly."
+
+    cleaned = _RE_CLI_FLAGS_NOISE.sub("", primary)
+    cleaned = _RE_URL_STRIP.sub("", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" :;-.")
+    if not cleaned:
+        return "Media download failed. Check the link and try again."
+    if len(cleaned) > 180:
+        return cleaned[:177].rstrip() + "..."
+    return cleaned
+
+
+def _universal_fallback_format(primary_format: str, audio_only: bool) -> str:
+    if audio_only:
+        return "bestaudio[ext=m4a]/bestaudio/best"
+    m = re.search(r"\[height<=(\d+)\]", primary_format or "")
+    if m:
+        h = m.group(1)
+        return f"best[height<={h}][ext=mp4]/bestvideo[height<={h}]+bestaudio/best[height<={h}]/best"
+    return "best[ext=mp4]/bestvideo+bestaudio/best"
+
+
+def build_attempt_plan(
+    url: str,
+    primary_format: str,
+    audio_only: bool,
+    error_kind: str | None = None,
+    enable_browser_cookies: bool = False,
+    browsers: tuple[str, ...] = _WINDOWS_COOKIE_BROWSERS,
+) -> list[dict[str, Any]]:
+    """
+    Produces an ordered list of download strategies.
+    When `error_kind` is None, returns the initial primary strategy.
+    When `error_kind` is provided, returns targeted recovery strategies for that failure mode.
+    """
+    yt = is_youtube_url(url)
+    tt_video = extract_tiktok_photo_to_video_url(url)
+    initial_url = tt_video or url
+    uni_fmt = _universal_fallback_format(primary_format, audio_only)
+
+    if error_kind is None:
+        strategy: dict[str, Any] = {
+            "label": "primary",
+            "url": initial_url,
+            "format": "bestaudio/best" if audio_only else primary_format,
+            "remux": not audio_only,
+            "allow_trim": True,
+            "ipv4": False,
+            "browser_cookie": None,
+        }
+        if yt:
+            strategy["extractor_args"] = {
+                "youtube": {"player_client": ["android_vr", "android", "ios", "web"]}
+            }
+        return [strategy]
+
+    if error_kind in ("storage_full", "drm_protected", "private_or_deleted"):
+        return []
+
+    recoveries: list[dict[str, Any]] = []
+
+    if error_kind == "trim_unsupported":
+        rec: dict[str, Any] = {
+            "label": "full_without_trim",
+            "url": initial_url,
+            "format": "bestaudio/best" if audio_only else primary_format,
+            "remux": not audio_only,
+            "allow_trim": False,
+            "ipv4": False,
+            "browser_cookie": None,
+        }
+        if yt:
+            rec["extractor_args"] = {
+                "youtube": {"player_client": ["android_vr", "android", "ios", "web"]}
+            }
+        recoveries.append(rec)
+        return recoveries
+
+    if error_kind == "network_timeout":
+        rec_net: dict[str, Any] = {
+            "label": "ipv4_resilient",
+            "url": initial_url,
+            "format": "bestaudio/best" if audio_only else primary_format,
+            "remux": not audio_only,
+            "allow_trim": True,
+            "ipv4": True,
+            "max_fragments_override": 2,
+            "browser_cookie": None,
+        }
+        if yt:
+            rec_net["extractor_args"] = {
+                "youtube": {"player_client": ["android_vr", "tv_embedded", "ios", "mweb"]}
+            }
+        recoveries.append(rec_net)
+        return recoveries
+
+    if error_kind == "format_unavailable":
+        rec_fmt: dict[str, Any] = {
+            "label": "universal_format",
+            "url": url,
+            "format": uni_fmt,
+            "remux": False,
+            "allow_trim": True,
+            "ipv4": False,
+            "browser_cookie": None,
+        }
+        if yt:
+            rec_fmt["extractor_args"] = {
+                "youtube": {"player_client": ["android_vr", "tv_embedded", "mweb", "ios", "web"]}
+            }
+        recoveries.append(rec_fmt)
+        return recoveries
+
+    # bot_check, extractor_or_blocked, or unknown
+    alt_url = url if tt_video else initial_url
+    alt_strategy: dict[str, Any] = {
+        "label": "alternate_client_fallback",
+        "url": alt_url,
+        "format": uni_fmt,
+        "remux": False,
+        "allow_trim": True,
+        "ipv4": False,
+        "browser_cookie": None,
+    }
+    if yt:
+        alt_strategy["extractor_args"] = {
+            "youtube": {"player_client": ["tv_embedded", "mweb", "web_safari", "ios", "android_vr"]}
+        }
+    recoveries.append(alt_strategy)
+
+    if yt and error_kind in ("bot_check", "extractor_or_blocked") and enable_browser_cookies:
+        for browser in browsers:
+            recoveries.append(
+                {
+                    "label": f"browser_session_{browser}",
+                    "url": alt_url,
+                    "format": uni_fmt,
+                    "remux": False,
+                    "allow_trim": True,
+                    "ipv4": False,
+                    "browser_cookie": browser,
+                    "extractor_args": {
+                        "youtube": {"player_client": ["web", "mweb", "android_vr"]}
+                    },
+                }
+            )
+
+    return recoveries
 
 
 _MEDIA_FALLBACK_EXTS = (".mp4", ".mp3", ".m4a", ".mkv", ".webm", ".mov")
@@ -438,7 +834,8 @@ def _walk_and_emit_meta(info: Any, emitted_paths: set[str], fallback_folder: str
 
 
 def _execute_download_job(payload: dict[str, Any]) -> int:
-    url = str(payload.get("url") or "").strip()
+    raw_url = str(payload.get("url") or "").strip()
+    url = normalize_download_url(raw_url)
     folder = str(payload.get("folder") or "").strip()
     template = str(payload.get("template") or "%(title).180B [%(id)s].%(ext)s")
     audio_only = bool(payload.get("audio_only", False))
@@ -500,81 +897,147 @@ def _execute_download_job(payload: dict[str, Any]) -> int:
                 emitted_paths.add(norm_key)
                 _emit_line(sys.stdout, _build_meta_line(info, fp))
 
-    ydl_opts: dict[str, Any] = {
-        "ignoreconfig": True,
-        "simulate": False,
-        "concurrent_fragment_downloads": max_fragments,
-        "noprogress": True,
-        "nocolor": True,
-        "updatetime": False,
-        "windowsfilenames": True,
-        "paths": {"home": folder},
-        "outtmpl": {"default": template},
-        "noplaylist": not allow_playlist,
-        "quiet": True,
-        "no_warnings": False,
-        "logger": _CoreLogger(),
-        "progress_hooks": [progress_hook],
-        "postprocessor_hooks": [postprocessor_hook],
-    }
+    def build_ydl_opts(strategy: dict[str, Any], logger: _CoreLogger) -> dict[str, Any]:
+        frags = int(strategy.get("max_fragments_override") or max_fragments)
+        opts: dict[str, Any] = {
+            "ignoreconfig": True,
+            "simulate": False,
+            "concurrent_fragment_downloads": max(1, min(8, frags)),
+            "noprogress": True,
+            "nocolor": True,
+            "updatetime": False,
+            "windowsfilenames": True,
+            "paths": {"home": folder},
+            "outtmpl": {"default": template},
+            "noplaylist": not allow_playlist,
+            "quiet": True,
+            "no_warnings": False,
+            "geo_bypass": True,
+            "continuedl": True,
+            "check_formats": False,
+            "socket_timeout": 40 if strategy.get("ipv4") else 30,
+            "retries": 10,
+            "fragment_retries": 10,
+            "extractor_retries": 5,
+            "file_access_retries": 5,
+            "http_chunk_size": 10 * 1024 * 1024,
+            "retry_sleep_functions": {
+                "http": lambda n: min(8, 1 + n),
+                "fragment": lambda n: min(8, 1 + n),
+                "extractor": lambda n: min(6, 1 + n),
+            },
+            "logger": logger,
+            "progress_hooks": [progress_hook],
+            "postprocessor_hooks": [postprocessor_hook],
+        }
 
-    if isinstance(ffmpeg_dir, str) and ffmpeg_dir.strip():
-        ydl_opts["ffmpeg_location"] = ffmpeg_dir.strip()
+        if strategy.get("ipv4"):
+            opts["source_address"] = "0.0.0.0"
 
-    if isinstance(max_downloads, int) and max_downloads > 0:
-        ydl_opts["max_downloads"] = max_downloads
+        ext_args = strategy.get("extractor_args")
+        if isinstance(ext_args, dict) and ext_args:
+            opts["extractor_args"] = ext_args
 
-    if isinstance(playlist_items, str) and playlist_items.strip():
-        ydl_opts["playlist_items"] = playlist_items.strip()
+        browser_cookie = strategy.get("browser_cookie")
+        if isinstance(browser_cookie, str) and browser_cookie:
+            opts["cookiesfrombrowser"] = (browser_cookie,)
 
-    if trim_start is not None and trim_end is not None:
-        s_val = float(trim_start)
-        e_val = float(trim_end)
-        if e_val > s_val >= 0.0:
-            ydl_opts["download_ranges"] = download_range_func(None, [(s_val, e_val)])
-            ydl_opts["force_keyframes_at_cuts"] = True
+        if isinstance(ffmpeg_dir, str) and ffmpeg_dir.strip():
+            opts["ffmpeg_location"] = ffmpeg_dir.strip()
 
-    if audio_only:
-        ydl_opts["format"] = "bestaudio/best"
-        ydl_opts["postprocessors"] = [
-            {
-                "key": "FFmpegExtractAudio",
-                "preferredcodec": "mp3",
-                "preferredquality": "0",
-            }
-        ]
-    else:
-        ydl_opts["format"] = format_selector
-        ydl_opts["merge_output_format"] = "mp4"
-        ydl_opts["postprocessors"] = [
-            {
-                "key": "FFmpegVideoRemuxer",
-                "preferedformat": "mp4",
-            }
-        ]
+        if isinstance(max_downloads, int) and max_downloads > 0:
+            opts["max_downloads"] = max_downloads
 
-    try:
-        with YoutubeDL(ydl_opts) as ydl:
-            info = ydl.extract_info(url, download=True)
-            _walk_and_emit_meta(info, emitted_paths, folder)
-        return 0
-    except MaxDownloadsReached:
-        if not emitted_paths and last_final_candidate:
-            cand_info, cand_fp = last_final_candidate[0]
-            resolved_fp = _resolve_existing_filepath(cand_fp, folder)
-            if resolved_fp and os.path.isfile(resolved_fp):
-                emitted_paths.add(os.path.normcase(os.path.abspath(resolved_fp)))
-                _emit_line(sys.stdout, _build_meta_line(cand_info, resolved_fp))
-        return 101
-    except Exception as exc:
-        clean = scrub_output(str(exc)).strip()
-        if clean:
-            if not clean.startswith("ERROR:"):
-                clean = f"ERROR: {clean}"
-            _emit_line(sys.stderr, clean)
+        if isinstance(playlist_items, str) and playlist_items.strip():
+            opts["playlist_items"] = playlist_items.strip()
+
+        if strategy.get("allow_trim", True) and trim_start is not None and trim_end is not None:
+            s_val = float(trim_start)
+            e_val = float(trim_end)
+            if e_val > s_val >= 0.0:
+                opts["download_ranges"] = download_range_func(None, [(s_val, e_val)])
+                opts["force_keyframes_at_cuts"] = True
+
+        if audio_only:
+            opts["format"] = strategy.get("format") or "bestaudio/best"
+            opts["postprocessors"] = [
+                {
+                    "key": "FFmpegExtractAudio",
+                    "preferredcodec": "mp3",
+                    "preferredquality": "0",
+                }
+            ]
         else:
-            _emit_line(sys.stderr, "ERROR: Media download failed.")
-        return 1
+            opts["format"] = strategy.get("format") or format_selector
+            opts["merge_output_format"] = "mp4"
+            if strategy.get("remux", True):
+                opts["postprocessors"] = [
+                    {
+                        "key": "FFmpegVideoRemuxer",
+                        "preferedformat": "mp4",
+                    }
+                ]
+        return opts
+
+    def run_strategy(strategy: dict[str, Any]) -> tuple[int, str]:
+        logger = _CoreLogger(suppress_errors=True)
+        opts = build_ydl_opts(strategy, logger)
+        target = str(strategy.get("url") or url)
+        try:
+            with YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(target, download=True)
+                _walk_and_emit_meta(info, emitted_paths, folder)
+            return (0, "")
+        except MaxDownloadsReached:
+            if not emitted_paths and last_final_candidate:
+                cand_info, cand_fp = last_final_candidate[0]
+                resolved_fp = _resolve_existing_filepath(cand_fp, folder)
+                if resolved_fp and os.path.isfile(resolved_fp):
+                    emitted_paths.add(os.path.normcase(os.path.abspath(resolved_fp)))
+                    _emit_line(sys.stdout, _build_meta_line(cand_info, resolved_fp))
+            return (101, "")
+        except Exception as exc:
+            err_text = str(exc).strip()
+            if not err_text and logger.captured_errors:
+                err_text = logger.captured_errors[-1]
+            return (1, err_text)
+
+    primary_plan = build_attempt_plan(url, format_selector, audio_only, error_kind=None)
+    code, last_err = run_strategy(primary_plan[0])
+    if code in (0, 101):
+        return code
+
+    first_kind = classify_error(last_err)
+    recovery_plan = build_attempt_plan(
+        url,
+        format_selector,
+        audio_only,
+        error_kind=first_kind,
+        enable_browser_cookies=(os.name == "nt"),
+    )
+
+    best_err = last_err
+    for strat in recovery_plan:
+        label = strat.get("label", "fallback")
+        if label.startswith("browser_session_"):
+            _emit_line(sys.stdout, "Retrying with local browser session...")
+        else:
+            _emit_line(sys.stdout, f"Primary attempt hit {first_kind}; retrying with {label}...")
+        r_code, r_err = run_strategy(strat)
+        if r_code in (0, 101):
+            return r_code
+        # Keep the primary meaningful error if a browser cookie reader failed due to missing/locked DB
+        if not label.startswith("browser_session_") and r_err:
+            best_err = r_err
+        elif r_err and not any(
+            tok in r_err.lower()
+            for tok in ("could not find", "cookie", "dpapi", "permission", "decrypt", "database", "locked", "sqlite")
+        ):
+            best_err = r_err
+
+    friendly = format_user_facing_error(best_err, url)
+    _emit_line(sys.stderr, f"ERROR: {friendly}")
+    return 1
 
 
 def main() -> int:
