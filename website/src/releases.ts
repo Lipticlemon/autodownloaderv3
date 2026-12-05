@@ -1,5 +1,5 @@
 export const DEFAULT_R2_ORIGIN = 'https://autodownloader-r2.digital-world-9896a4.workers.dev';
-export const DEFAULT_ANDROID_VERSION = '2.2.0';
+export const DEFAULT_ANDROID_VERSION = '2.2.1';
 export const DEFAULT_ANDROID_APK_FILENAME = `Clip-Downloader-${DEFAULT_ANDROID_VERSION}-android.apk`;
 export const DEFAULT_ANDROID_DOWNLOAD_URL = `${DEFAULT_R2_ORIGIN}/android/packages/${DEFAULT_ANDROID_APK_FILENAME}`;
 export const ANDROID_MANIFEST_URL = `${DEFAULT_R2_ORIGIN}/android/latest.json`;

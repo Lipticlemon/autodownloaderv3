@@ -177,13 +177,13 @@ export const DEFAULT_SITE_CONFIG: SiteConfig = {
   heroTitle: 'Save any clip in original quality, without the clutter.',
   heroSubtitle:
     'Paste or share a link from YouTube, Instagram, or TikTok and save crisp MP4 video or MP3 audio straight to your folders. Native apps for Windows and Android with signed updates.',
-  releaseVersion: 'v2.2.0',
+  releaseVersion: 'v2.2.1',
   downloadUrl:
-    'https://autodownloader-r2.digital-world-9896a4.workers.dev/v2/packages/Clip-Downloader_2.2.0_x64-setup.exe',
+    'https://autodownloader-r2.digital-world-9896a4.workers.dev/v2/packages/Clip-Downloader_2.2.1_x64-setup.exe',
   downloadLabel: 'Download for Windows',
   androidDownloadUrl:
-    'https://autodownloader-r2.digital-world-9896a4.workers.dev/android/packages/Clip-Downloader-2.2.0-android.apk',
-  androidVersion: 'v2.2.0',
+    'https://autodownloader-r2.digital-world-9896a4.workers.dev/android/packages/Clip-Downloader-2.2.1-android.apk',
+  androidVersion: 'v2.2.1',
   purchaseUrl: '',
   supportNote:
     'Windows 10 & 11 (64-bit) · Android 8.0+ APK · Signed releases · Switch devices anytime via in-app reset request',

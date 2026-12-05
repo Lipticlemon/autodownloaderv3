@@ -970,7 +970,7 @@ function getSimulatedUpdateVersionFromUrl(): string | null {
   const params = new URLSearchParams(window.location.search);
   const raw = params.get('simulateUpdate');
   if (!raw) return null;
-  return raw === '1' || raw === 'true' ? '2.2.0' : raw;
+  return raw === '1' || raw === 'true' ? '2.2.2' : raw;
 }
 
 export const webRuntime = {
