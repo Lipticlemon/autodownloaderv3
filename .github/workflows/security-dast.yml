@@ -59,43 +59,56 @@ jobs:
           cp security/nuclei/templates/clip-edge-waf-enforcement.yaml nuclei-templates-licensing/
 
       - name: Nuclei Scan - Security Headers (All 4 Origins)
-        uses: projectdiscovery/nuclei-action@main
+        uses: projectdiscovery/nuclei-action@v3.1.1
         with:
-          target-list: nuclei-targets-all.txt
-          templates: security/nuclei/templates/clip-security-headers.yaml
-          sarif-export: nuclei-headers.sarif
-          markdown-export: nuclei-headers-md
-          flags: -severity medium,high,critical -timeout 10 -retries 1
+          args: >-
+            -l nuclei-targets-all.txt
+            -t security/nuclei/templates/clip-security-headers.yaml
+            -severity medium,high,critical
+            -timeout 10
+            -retries 1
+            -sarif-export nuclei-headers.sarif
+            -markdown-export nuclei-headers-md
 
       - name: Nuclei Scan - Licensing API Auth, CORS & L7 WAF
-        uses: projectdiscovery/nuclei-action@main
+        uses: projectdiscovery/nuclei-action@v3.1.1
         with:
-          target-list: nuclei-targets-licensing.txt
-          templates: nuclei-templates-licensing
-          sarif-export: nuclei-licensing.sarif
-          markdown-export: nuclei-licensing-md
-          flags: -severity medium,high,critical -timeout 10 -retries 1
+          args: >-
+            -l nuclei-targets-licensing.txt
+            -t nuclei-templates-licensing
+            -severity medium,high,critical
+            -timeout 10
+            -retries 1
+            -sarif-export nuclei-licensing.sarif
+            -markdown-export nuclei-licensing-md
 
       - name: Nuclei Scan - R2 Proxy Traversal, Methods & L7 WAF
-        uses: projectdiscovery/nuclei-action@main
+        uses: projectdiscovery/nuclei-action@v3.1.1
         with:
-          target-list: nuclei-targets-r2.txt
-          templates: security/nuclei/templates/clip-r2-traversal-methods.yaml
-          sarif-export: nuclei-r2.sarif
-          markdown-export: nuclei-r2-md
-          flags: -severity medium,high,critical -timeout 10 -retries 1
+          args: >-
+            -l nuclei-targets-r2.txt
+            -t security/nuclei/templates/clip-r2-traversal-methods.yaml
+            -severity medium,high,critical
+            -timeout 10
+            -retries 1
+            -sarif-export nuclei-r2.sarif
+            -markdown-export nuclei-r2-md
 
       - name: Run Nuclei Official Misconfiguration & Exposure Templates
-        uses: projectdiscovery/nuclei-action@main
+        uses: projectdiscovery/nuclei-action@v3.1.1
         continue-on-error: true
         with:
-          target-list: nuclei-targets-all.txt
-          sarif-export: nuclei-official.sarif
-          flags: -tags misconfig,exposure,takeover,ssl -severity high,critical -timeout 10 -retries 1
+          args: >-
+            -l nuclei-targets-all.txt
+            -tags misconfig,exposure,takeover,ssl
+            -severity high,critical
+            -timeout 10
+            -retries 1
+            -sarif-export nuclei-official.sarif
 
       - name: Upload Nuclei Headers SARIF
         if: always() && hashFiles('nuclei-headers.sarif') != ''
-        uses: github/codeql-action/upload-sarif@v3
+        uses: github/codeql-action/upload-sarif@v4
         continue-on-error: true
         with:
           sarif_file: nuclei-headers.sarif
@@ -103,7 +116,7 @@ jobs:
 
       - name: Upload Nuclei Licensing SARIF
         if: always() && hashFiles('nuclei-licensing.sarif') != ''
-        uses: github/codeql-action/upload-sarif@v3
+        uses: github/codeql-action/upload-sarif@v4
         continue-on-error: true
         with:
           sarif_file: nuclei-licensing.sarif
@@ -111,7 +124,7 @@ jobs:
 
       - name: Upload Nuclei R2 SARIF
         if: always() && hashFiles('nuclei-r2.sarif') != ''
-        uses: github/codeql-action/upload-sarif@v3
+        uses: github/codeql-action/upload-sarif@v4
         continue-on-error: true
         with:
           sarif_file: nuclei-r2.sarif

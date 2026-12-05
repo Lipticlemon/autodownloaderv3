@@ -11,6 +11,7 @@
 **/test-output/
 **/cancel-output/
 # Generated binaries and build tools
+**/node_modules/
 **/bin/
 **/dist/
 **/tools/

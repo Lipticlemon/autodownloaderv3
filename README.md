@@ -49,7 +49,7 @@ See [application documentation](clip-downloader/README.md), [installer documenta
 
 ## Audit status
 
-The baseline audit found a reproducible collision between concurrent app instances using the same custom filename. **Do not run concurrent downloads with the same custom filename until this is fixed.** This release retains that warning; the collision is not fixed. The dated [full audit report](docs/AUDIT-2026-11-15.md) records the original findings and validation limits. The compact/scrollable window layout, version-derived installer output, and isolated .NET Framework GUI checks address F2, F3, and F5 in the current source; see [current audit status](docs/AUDIT-STATUS.md).
+The baseline audit found a reproducible collision between concurrent app instances using the same custom filename. The current source addresses that finding with an atomic `.clip-reserve` filename reservation in `DownloaderEngine.cs`. The dated [full audit report](docs/AUDIT-2026-11-15.md) records the original findings and validation limits. The compact/scrollable window layout, version-derived installer output, and isolated .NET Framework GUI checks address F2, F3, and F5; see [current audit status](docs/AUDIT-STATUS.md).
 
 ## Repository contents
 
