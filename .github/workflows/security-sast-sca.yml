@@ -11,6 +11,7 @@ on:
 
 permissions:
   contents: read
+  actions: write
   security-events: write
 
 concurrency:
@@ -73,6 +74,7 @@ jobs:
 
       - name: Upload Semgrep Report Artifacts
         if: always()
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: semgrep-sarif-report
@@ -80,7 +82,7 @@ jobs:
             semgrep.sarif
             semgrep-community.sarif
           if-no-files-found: ignore
-          retention-days: 30
+          retention-days: 3
 
   trivy:
     name: Trivy SCA, Misconfig, Secrets & SBOM
@@ -120,11 +122,12 @@ jobs:
 
       - name: Upload CycloneDX SBOM Artifact
         if: always() && hashFiles('sbom-cyclonedx.json') != ''
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: trivy-cyclonedx-sbom
           path: sbom-cyclonedx.json
-          retention-days: 30
+          retention-days: 3
 
   trufflehog:
     name: TruffleHog Verified Secret Scan
@@ -170,5 +173,15 @@ jobs:
       - name: Run R2 Updates Worker & Edge WAF Unit Tests
         run: node cloudflare/r2-updates/checks.mjs
 
-      - name: Run Secret Verifier Unit Tests
-        run: node --test .github/scripts/verify-secrets.test.mjs
+      - name: Run Secret Verifier & Artifact Pruner Unit Tests
+        run: |
+          set -euo pipefail
+          node --test .github/scripts/verify-secrets.test.mjs
+          node --test .github/scripts/prune-gh-artifacts.test.mjs
+
+      - name: Prune stale GitHub Actions artifacts
+        if: ${{ github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node .github/scripts/prune-gh-artifacts.mjs

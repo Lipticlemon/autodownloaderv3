@@ -324,8 +324,15 @@ fun MandatoryUpdateLockoutOverlay(
     info: MandatoryUpdateInfo,
     progress: Float?,
     statusMessage: String?,
+    requiresCleanReinstall: Boolean = false,
+    exportedDownloadsPath: String? = null,
+    savedLicenseKey: String? = null,
     onDownloadAndInstall: () -> Unit,
+    onUninstallOldVersion: () -> Unit = {},
 ) {
+    val clipboard = LocalClipboardManager.current
+    var copiedKey by remember { mutableStateOf(false) }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -339,7 +346,9 @@ fun MandatoryUpdateLockoutOverlay(
             modifier = Modifier.fillMaxWidth(),
         ) {
             Column(
-                modifier = Modifier.padding(22.dp),
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(22.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 Row(
@@ -348,7 +357,10 @@ fun MandatoryUpdateLockoutOverlay(
                 ) {
                     Icon(Icons.Rounded.Security, contentDescription = null, tint = AccentAmber, modifier = Modifier.size(28.dp))
                     Column {
-                        Text("Security Update Required", style = MaterialTheme.typography.titleLarge)
+                        Text(
+                            text = if (requiresCleanReinstall) "One-Time Certificate Migration" else "Security Update Required",
+                            style = MaterialTheme.typography.titleLarge,
+                        )
                         Text(
                             text = "v${info.currentVersion} → v${info.latestVersion}",
                             style = MaterialTheme.typography.labelMedium,
@@ -382,21 +394,59 @@ fun MandatoryUpdateLockoutOverlay(
                     Text(
                         text = statusMessage,
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary,
+                        color = if (requiresCleanReinstall) AccentAmber else MaterialTheme.colorScheme.primary,
                     )
                 }
 
-                Button(
-                    onClick = onDownloadAndInstall,
-                    enabled = progress == null && !info.downloadUrl.isNullOrBlank(),
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                ) {
-                    Icon(Icons.Rounded.SystemUpdate, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.size(8.dp))
-                    Text("Download & Install Update", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (requiresCleanReinstall) {
+                    if (!exportedDownloadsPath.isNullOrBlank()) {
+                        Text(
+                            text = "Installer saved to: $exportedDownloadsPath",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = AccentEmerald,
+                        )
+                    }
+                    if (!savedLicenseKey.isNullOrBlank()) {
+                        OutlinedButton(
+                            onClick = {
+                                clipboard.setText(AnnotatedString(savedLicenseKey))
+                                copiedKey = true
+                            },
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                        ) {
+                            Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.size(8.dp))
+                            Text(
+                                text = if (copiedKey) "License Key Copied" else "Copy License Key Before Reinstall",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    Button(
+                        onClick = onUninstallOldVersion,
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                    ) {
+                        Text("Uninstall Old Version", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                } else {
+                    Button(
+                        onClick = onDownloadAndInstall,
+                        enabled = progress == null && !info.downloadUrl.isNullOrBlank(),
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                    ) {
+                        Icon(Icons.Rounded.SystemUpdate, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.size(8.dp))
+                        Text("Download & Install Update", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                 }
             }
         }

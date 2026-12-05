@@ -346,12 +346,6 @@ jobs:
             Remove-Item -Force -ErrorAction SilentlyContinue $pfxPath
           }
 
-      - name: Upload v2 build artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: clip-downloader-v2-win64
-          path: v2/src-tauri/target/release/bundle/nsis/
-
       - name: Publish signed v2 bundle to Cloudflare R2 (autodownloader)
         if: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.deploy) }}
         shell: pwsh
@@ -426,3 +420,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) {
             Write-Warning 'Old v2 package pruning skipped after publish (new bundle and manifest are live).'
           }
+
+      - name: Upload v2 build artifacts (non-deploy preview builds only)
+        if: ${{ !((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.deploy)) }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: clip-downloader-v2-win64
+          path: v2/src-tauri/target/release/bundle/nsis/
+          retention-days: 1

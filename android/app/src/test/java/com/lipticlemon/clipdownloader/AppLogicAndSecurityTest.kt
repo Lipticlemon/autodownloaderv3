@@ -11,6 +11,7 @@ import com.lipticlemon.clipdownloader.model.ReferralPermit
 import com.lipticlemon.clipdownloader.model.RuntimePolicy
 import com.lipticlemon.clipdownloader.security.SecurityGuard
 import com.lipticlemon.clipdownloader.security.VaultCrypto
+import com.lipticlemon.clipdownloader.updater.ApkSignatureInspector
 import com.lipticlemon.clipdownloader.updater.SemverUtil
 import org.bouncycastle.crypto.generators.Ed25519KeyPairGenerator
 import org.bouncycastle.crypto.params.Ed25519KeyGenerationParameters
@@ -22,6 +23,9 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.security.SecureRandom
 import java.util.Base64
 
@@ -311,5 +315,59 @@ class AppLogicAndSecurityTest {
 
         // Public folder routing for slideshow images
         assertEquals("Pictures/ClipDownloader/Default", AppLogic.publicRelativeFolderFor("jpg", "Default"))
+    }
+
+    @Test
+    fun extractsV2SigningCertificateSha256FromApkSigningBlock() {
+        val sampleCert = "CLIP-DOWNLOADER-SAMPLE-X509-DER-CERT-BYTES".toByteArray(Charsets.UTF_8)
+        val expectedSha = SecurityGuard.sha256Hex(sampleCert)
+
+        // Build minimal valid APK Signature Scheme v2 Signing Block
+        fun lenPrefixed(payload: ByteArray): ByteArray {
+            val out = ByteBuffer.allocate(4 + payload.size).order(ByteOrder.LITTLE_ENDIAN)
+            out.putInt(payload.size)
+            out.put(payload)
+            return out.array()
+        }
+
+        val digestsSeq = lenPrefixed(ByteArray(0))
+        val certsSeq = lenPrefixed(lenPrefixed(sampleCert))
+        val signedData = lenPrefixed(digestsSeq + certsSeq)
+        val signer = lenPrefixed(signedData)
+        val signers = lenPrefixed(signer)
+
+        val pairLen = 4L + signers.size.toLong()
+        val blockSize = 8L + pairLen + 8L + 16L
+        val blockBuf = ByteBuffer.allocate(8 + blockSize.toInt()).order(ByteOrder.LITTLE_ENDIAN)
+        blockBuf.putLong(blockSize)
+        blockBuf.putLong(pairLen)
+        blockBuf.putInt(0x7109871a) // APK Signature Scheme v2 ID
+        blockBuf.put(signers)
+        blockBuf.putLong(blockSize)
+        blockBuf.put("APK Sig Block 42".toByteArray(Charsets.US_ASCII))
+
+        val tmpApk = File.createTempFile("clip-sig-test-", ".apk")
+        try {
+            tmpApk.writeBytes(ByteArray(64) + blockBuf.array() + ByteArray(32))
+            val digests = ApkSignatureInspector.extractCertSha256Digests(tmpApk)
+            assertEquals(setOf(expectedSha), digests)
+        } finally {
+            tmpApk.delete()
+        }
+
+        val colonFormatted = expectedSha.uppercase().chunked(2).joinToString(":")
+        assertEquals(expectedSha, ApkSignatureInspector.normalizeCertSha256(colonFormatted))
+        assertNull(ApkSignatureInspector.normalizeCertSha256("not-a-valid-sha"))
+
+        val evaluated = SemverUtil.evaluateManifestVersion(
+            currentVersion = "2.2.1",
+            latestVersion = "2.2.2",
+            releaseNotes = "Update",
+            downloadUrl = "https://autodownloader-r2.digital-world-9896a4.workers.dev/android/packages/Clip-Downloader-2.2.2-android.apk",
+            apkSha256 = "d".repeat(64),
+            signingCertSha256 = colonFormatted,
+        )
+        assertTrue(evaluated.updateRequired)
+        assertEquals(expectedSha, evaluated.signingCertSha256)
     }
 }

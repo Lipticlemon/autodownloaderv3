@@ -248,6 +248,7 @@ data class MandatoryUpdateInfo(
     val releaseNotes: String = "",
     val downloadUrl: String? = null,
     val apkSha256: String? = null,
+    val signingCertSha256: String? = null,
     val reason: String = "",
 )
 
@@ -265,6 +266,7 @@ data class AndroidUpdateManifest(
     val url: String = "",
     val apkSha256: String? = null,
     val engineSha256: String? = null,
+    val signingCertSha256: String? = null,
     val manifestVersion: Int? = null,
     val manifestSignature: String? = null,
 )

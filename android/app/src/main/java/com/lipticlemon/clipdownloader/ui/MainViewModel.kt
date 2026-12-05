@@ -27,6 +27,7 @@ import com.lipticlemon.clipdownloader.security.SecurityGuard
 import com.lipticlemon.clipdownloader.service.CoordinatorState
 import com.lipticlemon.clipdownloader.service.DownloadCoordinator
 import com.lipticlemon.clipdownloader.service.FloatingQuickPasteService
+import com.lipticlemon.clipdownloader.updater.ApkInstallCompatibility
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -48,6 +49,10 @@ data class UiState(
     val mandatoryUpdate: MandatoryUpdateInfo? = null,
     val updateDownloadProgress: Float? = null,
     val updateStatusMessage: String? = null,
+    val updateRequiresCleanReinstall: Boolean = false,
+    val updateExportedDownloadsPath: String? = null,
+    val updateSavedLicenseKey: String? = null,
+    val pendingUpdateApkPath: String? = null,
     val lastCleanupReport: UpdateCleanupReport? = null,
     val section: WorkspaceSection = WorkspaceSection.DOWNLOADER,
     val activePlatform: PlatformFilter = PlatformFilter.ALL,
@@ -704,23 +709,70 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun downloadAndInstallMandatoryUpdate(context: Context) {
         val info = _ui.value.mandatoryUpdate ?: return
         viewModelScope.launch {
-            _ui.update { it.copy(updateDownloadProgress = 0.02f, updateStatusMessage = "Downloading verified APK...") }
+            _ui.update {
+                it.copy(
+                    updateDownloadProgress = 0.02f,
+                    updateRequiresCleanReinstall = false,
+                    updateExportedDownloadsPath = null,
+                    pendingUpdateApkPath = null,
+                    updateStatusMessage = "Downloading verified APK...",
+                )
+            }
             app.updater.downloadAndVerifyApk(info) { progress ->
                 _ui.update { it.copy(updateDownloadProgress = progress) }
             }.onSuccess { apkFile ->
-                if (!app.updater.doesApkMatchInstalledSignature(apkFile)) {
+                when (app.updater.checkInstallCompatibility(apkFile, info.signingCertSha256)) {
+                    ApkInstallCompatibility.SIGNATURE_MISMATCH -> {
+                        val fileName = "Clip-Downloader-${info.latestVersion}-android.apk"
+                        val exported = app.updater.exportApkToPublicDownloads(apkFile, fileName).getOrNull()
+                        val savedKey = withContext(Dispatchers.IO) { app.vault.loadLicenseKey() }
+                        val savedHint = if (exported != null) {
+                            "Saved verified v${info.latestVersion} APK to $exported. Tap 'Uninstall Old Version' below, then open your Downloads folder and tap $fileName. All future updates will install automatically in place."
+                        } else {
+                            "This release uses our permanent signing certificate. Uninstall your old version once, then install v${info.latestVersion} from the website — all future updates will install automatically in place."
+                        }
+                        _ui.update {
+                            it.copy(
+                                updateDownloadProgress = null,
+                                updateRequiresCleanReinstall = true,
+                                updateExportedDownloadsPath = exported,
+                                updateSavedLicenseKey = savedKey,
+                                updateStatusMessage = savedHint,
+                            )
+                        }
+                        return@onSuccess
+                    }
+                    ApkInstallCompatibility.PACKAGE_OR_VERSION_CONFLICT -> {
+                        _ui.update {
+                            it.copy(
+                                updateDownloadProgress = null,
+                                updateStatusMessage = "Downloaded package conflicts with your installed version. Please check for a newer release.",
+                            )
+                        }
+                        return@onSuccess
+                    }
+                    ApkInstallCompatibility.COMPATIBLE -> Unit
+                }
+
+                if (!app.updater.canRequestPackageInstalls()) {
                     _ui.update {
                         it.copy(
                             updateDownloadProgress = null,
-                            updateStatusMessage = "This release uses a new permanent signing certificate. Uninstall your old version once, then install v${info.latestVersion} from the website — all future updates will install automatically.",
+                            pendingUpdateApkPath = apkFile.absolutePath,
+                            updateStatusMessage = "Enable 'Allow from this source' for Clip Downloader — the installer will open automatically when you return.",
                         )
+                    }
+                    runCatching {
+                        context.startActivity(app.updater.buildUnknownSourcesSettingsIntent())
                     }
                     return@onSuccess
                 }
+
                 _ui.update {
                     it.copy(
                         updateDownloadProgress = 1f,
-                        updateStatusMessage = "SHA-256 verified. Opening Android installer...",
+                        pendingUpdateApkPath = null,
+                        updateStatusMessage = "SHA-256 & certificate verified. Opening Android installer...",
                     )
                 }
                 runCatching {
@@ -740,6 +792,45 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         updateStatusMessage = err.message ?: "Update download failed.",
                     )
                 }
+            }
+        }
+    }
+
+    fun resumePendingUpdateInstall(context: Context) {
+        val pendingPath = _ui.value.pendingUpdateApkPath ?: return
+        if (!app.updater.canRequestPackageInstalls()) return
+        val apkFile = File(pendingPath)
+        if (!apkFile.exists()) {
+            _ui.update { it.copy(pendingUpdateApkPath = null) }
+            return
+        }
+        _ui.update {
+            it.copy(
+                pendingUpdateApkPath = null,
+                updateDownloadProgress = 1f,
+                updateStatusMessage = "Permission granted. Opening Android installer...",
+            )
+        }
+        runCatching {
+            context.startActivity(app.updater.buildInstallIntent(apkFile))
+        }.onFailure { err ->
+            _ui.update {
+                it.copy(
+                    updateDownloadProgress = null,
+                    updateStatusMessage = err.message ?: "Could not open Android package installer.",
+                )
+            }
+        }
+    }
+
+    fun launchUninstallForCleanUpdate(context: Context) {
+        runCatching {
+            context.startActivity(app.updater.buildUninstallSelfIntent())
+        }.onFailure { err ->
+            _ui.update {
+                it.copy(
+                    updateStatusMessage = err.message ?: "Please uninstall Clip Downloader from Android Settings, then install the APK from Downloads.",
+                )
             }
         }
     }

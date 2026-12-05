@@ -38,7 +38,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
@@ -85,13 +85,18 @@ jobs:
 
       - name: Build Android release APK
         working-directory: android
+        env:
+          REQUIRE_RELEASE_SIGNING: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.deploy == true) }}
         run: gradle assembleRelease --stacktrace
 
-      - name: Package versioned APK and compute SHA-256
+      - name: Package versioned APK and verify signing certificate
         id: apk
+        env:
+          EXPECTED_CERT_SHA256: ${{ steps.keystore.outputs.cert_sha256 }}
+          REQUIRE_RELEASE_SIGNING: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.deploy == true) }}
         run: |
           set -euo pipefail
-          VERSION=$(grep -oP 'versionName\s*=\s*"\K[^"]+' android/app/build.gradle.kts | head -n1)
+          VERSION=$(grep -oP '(?:versionName|appVersionName)\s*=\s*"\K[^"]+' android/app/build.gradle.kts | head -n1)
           if [ -z "$VERSION" ]; then
             echo "Failed to parse versionName from android/app/build.gradle.kts" >&2
             exit 1
@@ -115,21 +120,29 @@ jobs:
             exit 1
           fi
           SHA256=$(sha256sum "android-dist/${OUT_NAME}" | awk '{print $1}')
+          CERT_INFO=$(keytool -printcert -jarfile "android-dist/${OUT_NAME}" 2>&1 || true)
+          ACTUAL_CERT_SHA256=$(printf '%s\n' "$CERT_INFO" | grep -oP 'SHA256:\s*\K[0-9A-Fa-f:]+' | head -n1 | tr -d ':' | tr '[:upper:]' '[:lower:]' || true)
+          if [ -z "$ACTUAL_CERT_SHA256" ] && [ -n "${EXPECTED_CERT_SHA256:-}" ]; then
+            ACTUAL_CERT_SHA256=$(printf '%s' "$EXPECTED_CERT_SHA256" | tr -d ':' | tr '[:upper:]' '[:lower:]')
+          fi
+          if [ "${REQUIRE_RELEASE_SIGNING:-}" = "true" ]; then
+            if printf '%s\n' "$CERT_INFO" | grep -qi 'CN=Android Debug'; then
+              echo "FATAL: Release APK was signed with an ephemeral Android Debug certificate. Aborting to prevent package conflicts." >&2
+              exit 1
+            fi
+            NORM_EXPECTED=$(printf '%s' "${EXPECTED_CERT_SHA256:-}" | tr -d ':' | tr '[:upper:]' '[:lower:]')
+            if [ -n "$NORM_EXPECTED" ] && [ -n "$ACTUAL_CERT_SHA256" ] && [ "$ACTUAL_CERT_SHA256" != "$NORM_EXPECTED" ]; then
+              echo "FATAL: APK signing certificate (${ACTUAL_CERT_SHA256}) does not match persistent keystore (${NORM_EXPECTED}). Aborting." >&2
+              exit 1
+            fi
+          fi
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "filename=${OUT_NAME}" >> "$GITHUB_OUTPUT"
           echo "sha256=${SHA256}" >> "$GITHUB_OUTPUT"
+          echo "cert_sha256=${ACTUAL_CERT_SHA256}" >> "$GITHUB_OUTPUT"
           echo "SHA-256: ${SHA256}"
-          if command -v keytool >/dev/null 2>&1; then
-            echo "APK Signing Certificate:"
-            keytool -printcert -jarfile "android-dist/${OUT_NAME}" | grep -E 'Owner:|SHA256:' || true
-          fi
-
-      - name: Upload Android APK build artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: clip-downloader-android-${{ steps.apk.outputs.version }}
-          path: android-dist/${{ steps.apk.outputs.filename }}
-          retention-days: 14
+          echo "Signing Cert SHA-256: ${ACTUAL_CERT_SHA256}"
+          printf '%s\n' "$CERT_INFO" | grep -E 'Owner:|SHA256:' || true
 
       - name: Publish signed Android APK and manifest to Cloudflare R2
         if: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.deploy == true) }}
@@ -140,7 +153,8 @@ jobs:
           APK_VERSION: ${{ steps.apk.outputs.version }}
           APK_FILENAME: ${{ steps.apk.outputs.filename }}
           APK_SHA256: ${{ steps.apk.outputs.sha256 }}
-          RELEASE_NOTES: ${{ inputs.notes || 'Clip Downloader Android release with production download engine, persistent license sync, and Media3 player.' }}
+          SIGNING_CERT_SHA256: ${{ steps.apk.outputs.cert_sha256 }}
+          RELEASE_NOTES: ${{ inputs.notes || 'Clip Downloader Android release with seamless in-place updates, production download engine, and persistent license sync.' }}
         run: |
           set -euo pipefail
           if [ -z "${CLOUDFLARE_API_TOKEN:-}" ] || [ -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then
@@ -160,7 +174,8 @@ jobs:
               pub_date: new Date().toISOString(),
               url: `https://autodownloader-r2.digital-world-9896a4.workers.dev/android/packages/${process.env.APK_FILENAME}`,
               apkSha256: process.env.APK_SHA256,
-              engineSha256: process.env.APK_SHA256
+              engineSha256: process.env.APK_SHA256,
+              ...(process.env.SIGNING_CERT_SHA256 ? { signingCertSha256: process.env.SIGNING_CERT_SHA256 } : {})
             };
             fs.writeFileSync("android-dist/latest.json", JSON.stringify(manifest, null, 2) + "\n");
           '
@@ -201,3 +216,12 @@ jobs:
           fi
 
           echo "Published Clip Downloader Android v${APK_VERSION} to Cloudflare R2."
+
+      - name: Upload Android APK build artifact (non-deploy preview builds only)
+        if: ${{ !((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.deploy == true)) }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: clip-downloader-android-${{ steps.apk.outputs.version }}
+          path: android-dist/${{ steps.apk.outputs.filename }}
+          retention-days: 1

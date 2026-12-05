@@ -1,3 +1,4 @@
+import org.gradle.api.GradleException
 import java.io.File
 
 plugins {
@@ -21,16 +22,25 @@ android {
     namespace = "com.lipticlemon.clipdownloader"
     compileSdk = 35
 
+    val appVersionName = "2.2.2"
+    val semverParts = appVersionName.split(".").map { it.toIntOrNull() ?: 0 }
+    val ciRunNumber = (System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 0).coerceIn(0, 9999)
+    val computedVersionCode =
+        semverParts.getOrElse(0) { 2 } * 100_000_000 +
+            semverParts.getOrElse(1) { 0 } * 1_000_000 +
+            semverParts.getOrElse(2) { 0 } * 10_000 +
+            ciRunNumber
+
     defaultConfig {
         applicationId = "com.lipticlemon.clipdownloader"
         minSdk = 26
         targetSdk = 35
-        versionCode = 221
-        versionName = "2.2.1"
+        versionCode = computedVersionCode
+        versionName = appVersionName
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
-        buildConfigField("String", "APP_VERSION_NAME", "\"2.2.1\"")
+        buildConfigField("String", "APP_VERSION_NAME", "\"$appVersionName\"")
         buildConfigField("String", "PINNED_PUBKEY_B64", "\"$pinnedPubkeyB64\"")
         buildConfigField(
             "String",
@@ -59,6 +69,9 @@ android {
                 storePassword = storePasswordEnv ?: ""
                 keyAlias = keyAliasEnv ?: ""
                 keyPassword = keyPasswordEnv ?: storePasswordEnv ?: ""
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
             }
         }
     }
@@ -72,10 +85,17 @@ android {
                 "proguard-rules.pro"
             )
             val releaseConfig = signingConfigs.findByName("release")
-            signingConfig = if (releaseConfig?.storeFile != null) {
-                releaseConfig
+            val requireReleaseSigning = System.getenv("REQUIRE_RELEASE_SIGNING")
+                .equals("true", ignoreCase = true)
+            if (releaseConfig?.storeFile != null) {
+                signingConfig = releaseConfig
+            } else if (requireReleaseSigning) {
+                throw GradleException(
+                    "Refusing to build an unsigned/debug-signed release APK when REQUIRE_RELEASE_SIGNING=true. " +
+                        "Ensure ANDROID_KEYSTORE_PATH is resolved from the persistent keystore vault."
+                )
             } else {
-                signingConfigs.getByName("debug")
+                signingConfig = signingConfigs.getByName("debug")
             }
         }
         debug {

@@ -100,6 +100,7 @@ class MainActivity : ComponentActivity() {
                     onShowVideoFolder = { openVideoFolder(it) },
                     onShareLibraryFile = { shareMediaFile(it) },
                     onInstallUpdate = { viewModel.downloadAndInstallMandatoryUpdate(this) },
+                    onUninstallOldVersion = { viewModel.launchUninstallForCleanUpdate(this) },
                 )
             }
         }
@@ -112,6 +113,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        // Resume pending APK install if user just granted "Install unknown apps" permission
+        viewModel.resumePendingUpdateInstall(this)
         // Automatically sync Library whenever user returns from Files / Gallery
         viewModel.syncLibraryNow()
     }
@@ -215,6 +218,7 @@ private fun ClipDownloaderRoot(
     onShowVideoFolder: (LibraryVideo) -> Unit,
     onShareLibraryFile: (LibraryVideo) -> Unit,
     onInstallUpdate: () -> Unit,
+    onUninstallOldVersion: () -> Unit,
 ) {
     val snackbarHost = remember { SnackbarHostState() }
 
@@ -250,7 +254,11 @@ private fun ClipDownloaderRoot(
             info = mandatory,
             progress = ui.updateDownloadProgress,
             statusMessage = ui.updateStatusMessage,
+            requiresCleanReinstall = ui.updateRequiresCleanReinstall,
+            exportedDownloadsPath = ui.updateExportedDownloadsPath,
+            savedLicenseKey = ui.updateSavedLicenseKey,
             onDownloadAndInstall = onInstallUpdate,
+            onUninstallOldVersion = onUninstallOldVersion,
         )
         return
     }
